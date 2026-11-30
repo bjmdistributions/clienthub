@@ -123,7 +123,7 @@ const LEGACY_TAB_IDS: Record<string, Tab> = { deals: "completed", health: "tiers
  *  1280 is the principled number - it is where the `xl:` breakpoints across the
  *  screens fire, and they were authored as if they owned the whole window when in
  *  fact they live in a column of `viewport - 216 - 56` (that 56 is the pane's own
- *  p-7, not the rail). The 96px rail hands back 120px of that - it was 160px while
+ *  p-7, not the rail). The 84px rail hands back 132px of that - it was 160px while
  *  the rail was 56px wide, and R-224 spent 40px of it on labels. 1240 rather than
  *  1280 because a 1280 window reports innerWidth ~1264 once Windows chrome is
  *  subtracted, and a fresh install must not launch collapsed.
@@ -157,8 +157,7 @@ const SECTION_LAST_KEY = "clienthub_section_last";
  *  nav's `space-y-0.5` writes margin-top on every sibling at a higher specificity
  *  than an arbitrary `my-[…]`, so margins there are silently overridden and the
  *  number here would be a guess. A height cannot be argued with. */
-const RAIL_ROW = 46;   // h-[44px] + the 2px space-y gap
-const RAIL_KID = 26;   // h-[24px] + the 2px space-y gap
+const RAIL_ROW = 56;   // h-[54px] + the 2px space-y gap
 const RAIL_SEP = 13;   // h-[11px] + the 2px space-y gap
 
 /** Shared class for the account flyout's rows. */
@@ -166,17 +165,6 @@ const RAIL_MENU_ROW =
   "w-full flex items-center gap-2.5 px-2.5 h-8 rounded-lg text-[13px] font-medium " +
   "text-muted hover:text-ink hover:bg-surface-3 transition-colors";
 
-/** Collapsed rail: the open section lists at most this many of its screens (always including the one on
- *  screen). The rail may not scroll, and Deals alone has ten. The rest are in the tab bar and All screens. */
-const RAIL_KIDS_MAX = 6;
-
-/** A window of at most `max` screens that always contains `activeId`, centred on it where it can be. */
-function kidWindow(list: TabDef[], activeId: string, max: number): TabDef[] {
-  if (list.length <= max) return list;
-  const at = Math.max(0, list.findIndex((t) => t.id === activeId));
-  const start = Math.min(Math.max(0, at - Math.floor(max / 2)), list.length - max);
-  return list.slice(start, start + max);
-}
 
 /** The shell's frame around a screen (R-583). Every screen sits in the main panel's 32px padding. When its
  *  section groups several screens the frame also draws the header: the section's name, a slot on the right
@@ -980,60 +968,38 @@ export default function App() {
 
   // ── The collapsed rail (R-224) ────────────────────────────────────────────────────────────────────
   // It is not a narrower copy of the sidebar. Open, the sidebar shows the whole map; closed, it keeps you
-  // oriented and lets you move fast inside the section you are already in. So every row carries its name,
-  // the current section opens INLINE rather than in a flyout, and nothing scrolls.
+  // oriented: every row carries its name, and nothing scrolls. R-691: the section you are in no longer lists
+  // its screens under its row. At this width their names were cut to "Release l..." and they repeated the
+  // tab bar the page already draws above itself, which has room for them in full.
 
-  /** A top-level rail row: icon above its own name. */
+  /** What every rail row draws: the icon in a pill, lit where you are (or while its menu is open), the name
+   *  in full under it, and the row's count on the pill's corner rather than floating in the row's. */
+  const railFace = (label: string, Icon: any, lit: boolean, count: { n: number; tone: CountTone } | null) => (
+    <>
+      <span className={`relative flex items-center justify-center w-12 h-[30px] rounded-[10px] transition-colors duration-150 ${
+        lit ? "text-ink rail-active" : "group-hover:text-ink group-hover:bg-surface-2"
+      }`}>
+        <Icon size={18} />
+        {count && (
+          <span className="absolute -top-1.5 -right-2 flex rounded-full ring-2 ring-[rgb(var(--c-side))]">{countChip(count, true)}</span>
+        )}
+      </span>
+      <span className={`max-w-full truncate text-[12px] leading-4 font-medium ${lit ? "text-ink" : "group-hover:text-ink"}`}>{label}</span>
+    </>
+  );
+  const RAIL_BTN = "group w-full flex flex-col items-center justify-center gap-0.5 h-[54px] px-0.5 text-muted";
+
+  /** A top-level rail row: a section, or Settings. */
   const railRow = (key: string, label: string, Icon: any, active: boolean, count: { n: number; tone: CountTone } | null, onClick: () => void) => (
-    <button
-      key={key}
-      onClick={onClick}
-      title={label}
-      aria-current={active ? "page" : undefined}
-      className={`relative w-full flex flex-col items-center justify-center gap-[3px] h-[44px] px-1 rounded-lg transition-colors duration-150 ${
-        active ? "text-ink rail-active" : "text-muted hover:text-ink hover:bg-surface-2"
-      }`}
-    >
-      <Icon size={16} />
-      <span className="max-w-full truncate text-[10px] font-medium leading-none">{label}</span>
-      {count && <span className="absolute top-0.5 right-1">{countChip(count, true)}</span>}
+    <button key={key} onClick={onClick} title={label} aria-current={active ? "page" : undefined} className={RAIL_BTN}>
+      {railFace(label, Icon, active, count)}
     </button>
   );
 
-  /** A screen inside the open section. Text only: at 96px an icon would cost the label its room, and the
-   *  spine beside it already says these belong to the row above. */
-  const railKid = (t: { id: Tab; label: string }) => {
-    const active = tab === t.id;
-    const c = tabCount(t.id);
-    return (
-      <button
-        key={t.id}
-        onClick={() => setTab(t.id)}
-        title={t.label}
-        aria-current={active ? "page" : undefined}
-        className={`relative w-full flex items-center justify-center h-[24px] px-1.5 rounded-md text-[10.5px] font-medium transition-colors duration-150 ${
-          active ? "text-ink rail-active" : "text-muted hover:text-ink hover:bg-surface-2"
-        }`}
-      >
-        <span className="truncate">{t.label}</span>
-        {c && <span className="pl-1 flex-shrink-0">{countChip(c, true)}</span>}
-      </button>
-    );
-  };
-
   /** A rail row that is not a destination: Search and All screens. */
   const railAction = (key: string, label: string, Icon: any, onClick: (e: React.MouseEvent) => void, open?: boolean) => (
-    <button
-      key={key}
-      onClick={onClick}
-      title={label}
-      aria-expanded={open}
-      className={`relative w-full flex flex-col items-center justify-center gap-[3px] h-[44px] px-1 rounded-lg transition-colors duration-150 ${
-        open ? "text-ink rail-active" : "text-muted hover:text-ink hover:bg-surface-2"
-      }`}
-    >
-      <Icon size={16} />
-      <span className="max-w-full truncate text-[10px] font-medium leading-none">{label}</span>
+    <button key={key} onClick={onClick} title={label} aria-expanded={open} className={RAIL_BTN}>
+      {railFace(label, Icon, !!open, null)}
     </button>
   );
 
@@ -1044,13 +1010,12 @@ export default function App() {
    *  the rail may not scroll, so something has to go, and it goes to All screens rather than below the fold.
    *  A pin outranks a count because a pin is a choice you made and a count is the app being helpful.
    *  Whatever survives is drawn in section order regardless, so a row arriving or leaving never reshuffles
-   *  the ones around it. The open section lists at most RAIL_KIDS_MAX of its screens (always including the
-   *  one you are on); the rest are one click away in the tab bar and in All screens. */
+   *  the ones around it. A section's screens are in the tab bar above the page and in All screens. */
   const railPlan = (() => {
     const sectionId: string | null =
       currentSection && currentSection.id !== "settings" && sectionShown(currentSection) ? currentSection.id : null;
 
-    type Row = { section: SectionDef; kids: TabDef[]; rank: number; at: number; h: number };
+    type Row = { section: SectionDef; rank: number; at: number; h: number };
     const rows: Row[] = [];
     sections.filter((s) => s.id !== "settings").forEach((section, at) => {
       if (!sectionShown(section)) return;
@@ -1060,13 +1025,7 @@ export default function App() {
       const pinned = railPins.includes(section.id);
       const counted = !!sectionCount(section);
       if (!isSection && !pinned && !counted) return;
-      const open = visibleTabs(section, visible);
-      const kids = isSection && open.length > 1 ? kidWindow(open, tab, RAIL_KIDS_MAX) : [];
-      rows.push({
-        section, kids, at,
-        rank: isSection ? 0 : pinned ? 1 : 2,
-        h: RAIL_ROW + (kids.length ? kids.length * RAIL_KID + 8 : 0),
-      });
+      rows.push({ section, at, rank: isSection ? 0 : pinned ? 1 : 2, h: RAIL_ROW });
     });
 
     // Search + All screens + their two rules, plus the nav's own py-2.
@@ -1253,7 +1212,7 @@ export default function App() {
   return (
     <div className="flex h-screen bg-side text-ink">
       {/* Sidebar */}
-      <aside className={`${navCollapsed ? "w-[96px] px-1.5 py-2" : "w-[256px] p-4"} flex flex-col flex-shrink-0 relative transition-[width] motion-reduce:transition-none`}>
+      <aside className={`${navCollapsed ? "w-[84px] px-1 py-2" : "w-[256px] p-4"} flex flex-col flex-shrink-0 relative transition-[width] motion-reduce:transition-none`}>
         {/* Brand. The mark and the name, then (open only) the organisation as the mockup's outlined box.
             The rail toggle is NOT here: it lives at the bottom of the footer in both states, so it is
             always in the same place. */}
@@ -1294,17 +1253,9 @@ export default function App() {
               {!logisticsOnly && railAction("__search", "Search", Search, () => { setFlyout(null); setPaletteOpen(true); })}
               {!logisticsOnly && <div className="h-[11px] mx-1 flex items-center" aria-hidden><div className="w-full border-t border-line" /></div>}
 
-              {railPlan.rows.map(({ section, kids }) => (
-                <div key={section.id} className="space-y-0.5">
-                  {railRow(section.id, section.label, sectionIcon(section), section.id === railPlan.sectionId, sectionCount(section), () => openSection(section))}
-                  {kids.length > 0 && (
-                    <div className="relative px-[9px] mt-[3px] mb-[5px] space-y-0.5">
-                      <span className="rail-spine absolute left-[3px] top-0.5 bottom-0.5 w-[1.5px] rounded-full" aria-hidden />
-                      {kids.map((c) => railKid(c))}
-                    </div>
-                  )}
-                </div>
-              ))}
+              {railPlan.rows.map(({ section }) =>
+                railRow(section.id, section.label, sectionIcon(section), section.id === railPlan.sectionId, sectionCount(section), () => openSection(section)),
+              )}
 
               <div className="h-[11px] mx-1 flex items-center" aria-hidden><div className="w-full border-t border-line" /></div>
               {railAction("__all", "All screens", Ellipsis, (e) => openFlyout("__all", e), flyout?.id === "__all")}
@@ -1451,7 +1402,7 @@ export default function App() {
             <div
               ref={flyRef}
               className="fixed z-50 w-[204px] p-1 rounded-xl bg-surface"
-              style={{ left: 102, top: flyout.top, boxShadow: "var(--shadow-panel)" }}
+              style={{ left: 90, top: flyout.top, boxShadow: "var(--shadow-panel)" }}
             >
               {flyout.id === "__account" ? (
                 <>
