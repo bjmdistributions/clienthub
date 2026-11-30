@@ -65,6 +65,25 @@ pub async fn outreach_request(method: String, path: String, body: Option<Value>)
     Ok(value)
 }
 
+/// R-694: the warehouses picked as a call sheet with a Done tick box on each row, built by the server (so the
+/// phone's is the same file) and written to the path he chose in the save dialog. Answers how many rows.
+#[tauri::command]
+pub async fn outreach_export(lead_ids: Vec<String>, path: String) -> Result<u64, String> {
+    use base64::Engine;
+    if !path.to_ascii_lowercase().ends_with(".xlsx") {
+        return Err("Save it as an .xlsx file.".into());
+    }
+    let v = outreach_request("POST".into(), "/api/outreach/export".into(), Some(json!({ "lead_ids": lead_ids }))).await?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(v.get("data").and_then(|d| d.as_str()).unwrap_or(""))
+        .map_err(|_| "The server sent a sheet that could not be read. Try again.".to_string())?;
+    if bytes.is_empty() {
+        return Err("The server sent an empty sheet. Try again.".into());
+    }
+    std::fs::write(&path, bytes).map_err(|e| format!("Could not save the sheet: {e}"))?;
+    Ok(v.get("rows").and_then(|r| r.as_u64()).unwrap_or(lead_ids.len() as u64))
+}
+
 // ---------------------------------------------------------------------------------------
 // The pump
 // ---------------------------------------------------------------------------------------

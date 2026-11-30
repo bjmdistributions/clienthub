@@ -21,6 +21,7 @@ const LEADS: any[] = [
   lead({ id: "l5", company: "Old Mill Warehousing", email: "info@oldmill.example" }),
   lead({ id: "l6", company: "Garment Row 3PL", email: "info@garmentrow.example", source: "PA list", list: "PA list", replied: true, status: "supplier", supplier_id: "s3", supplier_name: "Garment Row" }),
   lead({ id: "l7", company: "Seaside Storage", source: "PA list", list: "PA list", emailed: false, status: "new" }),
+  lead({ id: "l8", company: "Pine Hollow Storage", phone: "6095550133", website: "pinehollow.example", source: "PA list", list: "PA list", emailed: false, status: "new" }),
 ];
 const SUPPLIERS: any[] = [
   { id: "s1", name: "Dock 9 Logistics LLC", contact_name: "Rita Vega", email: "rita@docknine.example", phone: "555-010-0101" },
@@ -49,6 +50,8 @@ const list = () => {
   if (cmd === "employee_me") return { id: "u1", name: "Invented Admin", email: "admin@example.invalid", role: "admin", permissions: ["*"] };
   if (cmd === "outreach_pump_get") return { on: true, login: "sam@example.test", inboxes: [], last_error: "", last_sent_at: ago(14), watching: "" };
   if (cmd === "list_suppliers") return SUPPLIERS;
+  if (cmd === "plugin:dialog|save") return "C:/Invented/Cold calls.xlsx";
+  if (cmd === "outreach_export") return args.leadIds.length;
   if (cmd.startsWith("list_") || cmd.startsWith("get_")) return [];
   if (cmd !== "outreach_request") return cmd.startsWith("outreach_pump") ? null : [];
   const { method, path, body } = args;
@@ -56,6 +59,10 @@ const list = () => {
   if (method === "GET" && path === "/api/outreach/supplier-leads") return { leads: [], waiting: 0 };
   if (method === "GET" && path === "/api/outreach/supplier-links")
     return { links: LEADS.filter((l) => l.supplier_id).map((l) => ({ supplier_id: l.supplier_id, lead_id: l.id, company: l.company, list: l.list, status: l.status })) };
+  if (path === "/api/outreach/attempted") {
+    for (const id of body.lead_ids) { const l = LEADS.find((x) => x.id === id); if (l) l.attempted = body.attempted ? { at: ago(0), by: "Invented Admin" } : null; }
+    return { attempted: body.attempted, marked: body.lead_ids.length };
+  }
   const ln = path.match(/^\/api\/outreach\/leads\/([^/]+)\/link-supplier$/);
   if (ln) {
     const l = LEADS.find((x) => x.id === ln[1])!;

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, Copy, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, X } from "lucide-react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, X } from "lucide-react";
 import StatusPill from "./StatusPill";
 import { PageActions, Tabs, useCountUp } from "./ui";
 import ColdCallsMap from "./ColdCallsMap";
@@ -68,6 +69,45 @@ function Overlay({ title, onClose, children, footer, wide }: { title: string; on
       </div>
     </div>
   );
+}
+
+/** R-694: the ticked warehouses as a call sheet (a Done tick box on each row strikes it through). Once it is saved it
+ *  offers to mark the ones not yet attempted in one go; each warehouse keeps its own Mark attempted on No email. */
+function useSheetExport(onMarked: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState<Lead[] | null>(null);
+  const run = async (picked: Lead[]) => {
+    if (busy || !picked.length) return;
+    const path = await saveDialog({ filters: [{ name: "Excel", extensions: ["xlsx"] }], defaultPath: `Cold calls ${new Date().toLocaleDateString("en-CA")}.xlsx` });
+    if (!path) return;
+    setBusy(true);
+    try {
+      const n = await outreach.exportSheet(picked.map((l) => l.id), path as string);
+      toast(n === 1 ? "Exported 1 warehouse" : `Exported ${n} warehouses`);
+      const open = picked.filter((l) => !l.attempted);
+      if (open.length) setSaved(open);
+    } catch (e) { toast(msg(e), "error"); }
+    setBusy(false);
+  };
+  const mark = async () => {
+    if (!saved || busy) return;
+    setBusy(true);
+    try {
+      const r = await outreach.attempted(saved.map((l) => l.id), true);
+      toast(r.marked === 1 ? "1 marked attempted" : `${r.marked} marked attempted`);
+      setSaved(null);
+      onMarked();
+    } catch (e) { toast(msg(e), "error"); }
+    setBusy(false);
+  };
+  const n = saved?.length ?? 0;
+  const overlay = saved && (
+    <Overlay title={n === 1 ? "Mark it attempted?" : `Mark these ${n} attempted?`} onClose={() => setSaved(null)}
+      footer={<><button className={ghost} onClick={() => setSaved(null)}>Not yet</button><button className={solid} disabled={busy} onClick={mark}><Check size={14} /> Mark {n} attempted</button></>}>
+      <p className="text-[13.5px] text-ink-2">The sheet is saved. Mark {n === 1 ? "it" : "them"} now if you are reaching out today, so No email stops counting {n === 1 ? "it" : "them"} as not attempted. You can also mark each one later on No email.</p>
+    </Overlay>
+  );
+  return { run, busy, overlay };
 }
 
 export default function ColdCallsView() {
@@ -182,6 +222,7 @@ export default function ColdCallsView() {
     } catch (e) { toast(msg(e), "error"); }
     setBusy(false);
   };
+  const sheet = useSheetExport(() => { setTicked(new Set()); load(); });
   const writePicked = () => { if (!needAddress() && picked.length) setCompose({ ids: picked.map((l) => l.id), bump: false }); };
 
   const onFile = (f: File | undefined) => {
@@ -346,6 +387,7 @@ export default function ColdCallsView() {
             <div className="cc-bulk" role="toolbar" aria-label="Selected warehouses">
               <span className="text-[13px] font-medium tabular-nums pr-2">{picked.length} selected</span>
               <button onClick={() => setTicked(new Set())}>Clear</button>
+              <button onClick={() => sheet.run(picked)} disabled={sheet.busy}><FileDown size={13} /> Export to sheet</button>
               <button onClick={writePicked}><Pencil size={13} /> Edit before sending</button>
               <button className="go" onClick={queuePicked} disabled={busy}><Mail size={13} /> Queue {picked.length === 1 ? "1 email" : `${picked.length} emails`}</button>
             </div>
@@ -354,6 +396,7 @@ export default function ColdCallsView() {
         </>
       )}
 
+      {sheet.overlay}
       {openId && data && (
         <LeadDrawer id={openId} today={data.today} mayAddSupplier={mayAddSupplier} onClose={() => setOpenId(null)} onChanged={load}
           onEdit={(l) => { setOpenId(null); setForm(l); }} onEmail={(lid) => setCompose({ ids: [lid], bump: false })} />
@@ -728,6 +771,7 @@ function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id:
     setBusy(false);
   };
   const tick = (lid: string) => setTicked((s) => { const n = new Set(s); if (n.has(lid)) n.delete(lid); else n.add(lid); return n; });
+  const sheet = useSheetExport(() => { setTicked(new Set()); onChanged(); });
   const chips: ["not" | "done" | "all", string, number][] = [["not", "Not attempted", notYet.length], ["done", "Attempted", done], ["all", "All", pool.length]];
   return (
     <>
@@ -811,10 +855,12 @@ function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id:
         <div className="cc-bulk" role="toolbar" aria-label="Selected warehouses">
           <span className="text-[13px] font-medium tabular-nums pr-2">{picked.length} selected</span>
           <button onClick={() => setTicked(new Set())}>Clear</button>
+          <button onClick={() => sheet.run(picked)} disabled={sheet.busy}><FileDown size={13} /> Export to sheet</button>
           {picked.some((l) => l.attempted) && <button disabled={busy} onClick={() => mark(picked.filter((l) => l.attempted).map((l) => l.id), false)}>Take back</button>}
           <button className="go" disabled={busy} onClick={() => mark(picked.filter((l) => !l.attempted).map((l) => l.id), true)}><Check size={13} /> Mark {picked.filter((l) => !l.attempted).length} attempted</button>
         </div>
       )}
+      {sheet.overlay}
     </>
   );
 }

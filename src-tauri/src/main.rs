@@ -1438,6 +1438,7 @@ fn main() {
             // Logistics (R-400)
             freight::logistics_request,
             outreach::outreach_request,
+            outreach::outreach_export,
             payout_ledger::payouts_request,
             outreach::outreach_pump_get,
             outreach::outreach_pump_set,

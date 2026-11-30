@@ -245,6 +245,8 @@ export const outreach = {
   /** R-674: mark warehouses as reached out to some other way, or take the mark back. */
   attempted: (lead_ids: string[], attempted: boolean) =>
     call<{ attempted: boolean; marked: number }>("POST", "/api/outreach/attempted", { lead_ids, attempted }),
+  /** R-694: the warehouses picked as a call sheet with a Done tick box per row, saved at `path`; answers the rows. */
+  exportSheet: (lead_ids: string[], path: string) => invoke<number>("outreach_export", { leadIds: lead_ids, path }),
   check: (leadId: string, key: string, done: boolean) => call<{ checks: Checks }>("POST", `/api/outreach/leads/${id(leadId)}/check`, { key, done }),
   renameList: (from: string, to: string) => call<{ renamed: number }>("POST", "/api/outreach/lists/rename", { from, to }),
   map: () => call<MapAnswer>("GET", "/api/outreach/map"),

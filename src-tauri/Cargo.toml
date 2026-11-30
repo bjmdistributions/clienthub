@@ -82,7 +82,7 @@ notify = "6.1"
 
 # CSV import (Google Sheets export)
 csv = "1.3"
-rust_xlsxwriter = "0.77"
+rust_xlsxwriter = "0.82"
 
 # Excel READING — supplier manifests arrive as .xlsx/.xls far more often than CSV
 # (rust_xlsxwriter above only writes). Used by manifest.rs.
