@@ -14,6 +14,7 @@ mod bank_near_dup;
 mod bank_learn;
 mod bank_import;
 mod bills;
+mod brief_mail;
 mod bills_core;
 // R-566 mass edit of lots (byte-identical in clienthub-api).
 mod lot_bulk;
@@ -613,6 +614,22 @@ fn main() {
                     match commands::plaid_sync().await {
                         Ok(v) => tracing::info!("plaid auto-sync: imported {}", v.get("imported").and_then(|n| n.as_i64()).unwrap_or(0)),
                         Err(e) => tracing::warn!("plaid auto-sync failed: {}", e),
+                    }
+                }
+            });
+
+            // R-693: the weekly brief's mail check. Every two hours (the first a few minutes after startup), each inbox
+            // this desktop reads is checked against its Sent folder, and the buyers and suppliers still waiting on a
+            // reply go to the server for the brief. Read only; a PC that slept wakes to one check, not a burst.
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2 * 3600));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    match brief_mail::check_mail().await {
+                        Ok(n) => tracing::info!("brief mail: {n} inbox(es) checked"),
+                        Err(e) => tracing::warn!("brief mail: {e}"),
                     }
                 }
             });
@@ -1437,6 +1454,7 @@ fn main() {
             shipments::scan_priority1_mail,
             // Logistics (R-400)
             freight::logistics_request,
+            brief_mail::brief_request,
             outreach::outreach_request,
             outreach::outreach_export,
             payout_ledger::payouts_request,

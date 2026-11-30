@@ -7,6 +7,7 @@ import { fmtAmount, localDay, parseLocalDay } from "../lib/format";
 import { toast } from "./Toast";
 import StatusPill from "./StatusPill";
 import { LogisticsPayBriefBlock } from "./LogisticsPay";
+import WeekLetter from "./WeekLetter";
 import { Button, PageActions, Tabs, useCountUp } from "./ui";
 import {
   RefreshCw, Printer, ChevronRight, CheckCircle2, CalendarClock, Clock,
@@ -236,6 +237,9 @@ export default function BriefView({ currentUser, me }: { currentUser?: any; me?:
       </PageActions>
 
       <div className="text-[13px] text-muted mt-1 mb-2">{dateLine}</div>
+
+      {/* R-693: the weekly brief, "Hey Jack", the same week the phone opens behind Face ID. */}
+      {scope === "week" && <WeekLetter />}
 
       {loading && !brief ? (
         <div className="space-y-4" aria-busy="true">

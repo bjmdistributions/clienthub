@@ -1430,3 +1430,69 @@ b, strong, h1, h2, h3, h4, h5, h6 { font-weight: 500; }
 .df-stage-waitingPickup  { --df-c: var(--c-chart-6); }
 .df-stage-withLogistics  { --df-c: var(--c-chart-5); }
 .df-stage-notSetUp       { --df-c: var(--c-faint); }
+
+/* R-693: the weekly brief letter at the top of Brief, This week. Always dark, like the phone page and the globe:
+   a night sky over the greeting. Colour only where it means something: green money in, red late, teal a load
+   moving. Sentence case, Satoshi, no glow. */
+.wl { position: relative; overflow: hidden; margin: 6px 0 20px; border-radius: 20px; background: #050507; color: #F5F5F7; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08); }
+.wl-loading { height: 280px; background: #050507; }
+.wl-quiet { padding: 18px 22px; font-size: 13px; color: #9BA1AC; }
+.wl-sky { position: absolute; inset: 0 0 auto 0; height: 320px; pointer-events: none; }
+.wl-sky i { position: absolute; width: 1px; height: 1px; border-radius: 50%; background: #F5F5F7; }
+.wl-sky i.b { width: 2px; height: 2px; }
+.wl-in { position: relative; padding: 24px 32px 22px; }
+.wl-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wl-kick { font-size: 14px; font-weight: 500; color: #9BA1AC; }
+.wl-ghost { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 9px; background: rgba(255,255,255,0.08); color: #E2E3E8; font-size: 12.5px; font-weight: 600; }
+.wl-ghost:hover { background: rgba(255,255,255,0.13); }
+.wl-hey { margin: 8px 0 0; font-size: 50px; font-weight: 900; line-height: 1; letter-spacing: -1.7px; color: #F5F5F7; }
+.wl-line { margin: 14px 0 0; max-width: 780px; font-size: 20px; font-weight: 500; line-height: 1.45; color: #E2E3E8; }
+.wl-green { color: #30DB5B; font-weight: 700; }
+.wl-red { color: #FF6961; font-weight: 600; }
+.wl-dim { color: #9BA1AC; font-weight: 500; }
+.wl-faint { color: #8A8F9A; font-size: 12.5px; font-weight: 500; }
+.wl-strong { color: #F5F5F7; font-weight: 700; }
+.wl-cols { margin-top: 26px; display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+.wl-col { flex: 1 1 460px; min-width: 0; }
+.wl-side { flex: 1 1 300px; min-width: 0; }
+.wl-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.wl-dt { height: 62px; border-radius: 13px; background: rgba(255,255,255,0.07); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.wl-dt-l { font-size: 11.5px; font-weight: 500; color: #9BA1AC; }
+.wl-dt-n { font-size: 19px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.wl-dt-c { font-size: 11.5px; font-weight: 700; color: #D2D4DA; min-height: 14px; }
+.wl-dt.none { background: rgba(255,255,255,0.03); }
+.wl-dt.none .wl-dt-l, .wl-dt.none .wl-dt-n { color: #8A8F9A; }
+.wl-dt.past:not(.today) { opacity: 0.55; }
+.wl-dt.today { background: #E8E8EC; color: #0A0A0A; }
+.wl-dt.today .wl-dt-l, .wl-dt.today .wl-dt-c { color: #0A0A0A; font-weight: 700; }
+.wl-dt.today .wl-dt-n { font-weight: 900; }
+.wl-first { margin-top: 16px; padding: 16px 18px; border-radius: 16px; background: #0E0E11; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.09); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.wl-first-b { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.wl-label { font-size: 12.5px; font-weight: 700; color: #9BA1AC; }
+.wl-first-t { font-size: 17px; font-weight: 700; }
+.wl-first-d { font-size: 13.5px; font-weight: 500; color: #B4B9C3; line-height: 1.45; }
+.wl-go { height: 36px; padding: 0 18px; border-radius: 10px; background: #E8E8EC; color: #0A0A0A; font-size: 13.5px; font-weight: 700; }
+.wl-go:hover { background: #F5F5F7; }
+.wl-h { margin: 24px 0 4px; font-size: 16px; font-weight: 700; color: #F5F5F7; }
+.wl-sub { margin-bottom: 4px; }
+.wl-rows { display: flex; flex-direction: column; }
+.wl-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 12px; align-items: baseline; width: 100%; padding: 11px 0; text-align: left; color: #F5F5F7; font-size: 14px; box-shadow: inset 0 -1px 0 rgba(255,255,255,0.08); }
+.wl-row:last-child { box-shadow: none; }
+.wl-row:hover .wl-what b { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255,255,255,0.35); }
+.wl-when { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl-what { min-width: 0; line-height: 1.45; }
+.wl-what b { font-weight: 600; }
+.wl-amt { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wl-pill { padding: 2px 9px; border-radius: 999px; background: rgba(255,255,255,0.08); color: #B4B9C3; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.wl-pill.ship { background: rgba(64,200,224,0.14); color: #40C8E0; }
+.wl-money { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.wl-tile { padding: 14px 16px; border-radius: 14px; background: #0E0E11; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.09); display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12.5px; }
+.wl-tile-v { font-size: 24px; font-weight: 900; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.wl-mail { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; font-size: 13px; box-shadow: inset 0 -1px 0 rgba(255,255,255,0.08); }
+.wl-mail:last-child { box-shadow: none; }
+.wl-mail-b { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wl-mail-b b { font-weight: 700; font-size: 13.5px; }
+.wl-mail-b .wl-dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-muse { margin: 8px 0 0; font-size: 14.5px; font-weight: 500; line-height: 1.55; color: #E2E3E8; white-space: pre-line; }
+.wl-foot { margin: 22px 0 0; padding-top: 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); font-size: 12.5px; font-weight: 500; color: #8A8F9A; }
+@media print { .wl { display: none; } }
