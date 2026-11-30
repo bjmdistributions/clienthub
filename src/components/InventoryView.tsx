@@ -2502,7 +2502,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
   return (
     <>
     {createPortal(
-    <div className="fixed inset-0 z-50 flex items-stretch justify-end bg-black/50 overflow-y-auto inv-fade" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/50 overflow-y-auto inv-fade" onClick={onClose}>
       <div className="bg-surface shadow-xl w-[640px] max-w-full min-h-full inv-drawer" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="flex items-start justify-between p-5 border-b border-line">
