@@ -4958,14 +4958,24 @@ export const api = {
       logisticsRequest<FreightPrefill>("GET", `/api/logistics/prefill/${encodeURIComponent(dealFlowId)}`),
     /** R-551: where a buy's trucks go, and a buy sent to logistics: `trucks` (1 to 6) loads, each its own quote, all for `buyId` and no deal. */
     prefillBuy: (buyId: string) => logisticsRequest<BuyPrefill>("GET", `/api/logistics/prefill-buy/${encodeURIComponent(buyId)}`),
-    createForBuy: (buyId: string, trucks: number, fields: FreightBookingPatch) =>
-      logisticsRequest<{ bookings: FreightBooking[] }>("POST", "/api/logistics/bookings", { today: localDay(), buy_id: buyId, trucks, ...fields }),
+    /** R-692: New load's places to offer (every place earlier loads used); the names and addresses are blank. */
+    prefillNew: () => logisticsRequest<BuyPrefill>("GET", "/api/logistics/prefill-new"),
+    createForBuy: (buyId: string, trucks: number, fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
+      logisticsRequest<{ bookings: FreightBooking[] }>("POST", "/api/logistics/bookings", {
+        today: localDay(), buy_id: buyId, trucks, ...fields,
+        // R-692: sent from the buy's saved draft: the server puts its files on every truck and archives it.
+        ...(opts?.fromDraft ? { from_draft: true } : {}),
+      }),
     /** R-648: a load already set up with no deal behind it brings this buy in ("" takes it off again). */
     linkBuy: (id: string, buyId: string) =>
       logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/buy`, { buy_id: buyId }),
     /** R-584: New load, a quote for a load with no deal behind it. Needs deal edit access and the org's setting on. */
-    createLoad: (fields: FreightBookingPatch) =>
-      logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", { today: localDay(), ...fields }),
+    createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
+      logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", {
+        today: localDay(), ...fields,
+        // R-692: sent from this person's saved New load draft.
+        ...(opts?.fromDraft ? { from_draft: true } : {}),
+      }),
     /** "Send to logistics": needs deal edit access. Names and addresses left out are prefilled. */
     create: (dealFlowId: string, fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
       logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", {
@@ -4973,7 +4983,8 @@ export const api = {
         // R-651: sent from the deal's saved draft: the server moves the draft's files onto the load and archives it.
         ...(opts?.fromDraft ? { from_draft: true } : {}),
       }),
-    /** R-651: the deal's saved Send to logistics form (null when there is none), kept on the server for every device. */
+    /** R-651: the deal's saved Send to logistics form (null when there is none), kept on the server for every device.
+     *  R-692: the key is a deal's id, a buy's id, or "new" for this person's New load. */
     drafts: {
       get: (dealFlowId: string) =>
         logisticsRequest<{ draft: FreightDraft | null }>("GET", `/api/logistics/drafts/${encodeURIComponent(dealFlowId)}`),

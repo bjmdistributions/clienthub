@@ -26,6 +26,16 @@ import { AccessorialsField, EquipmentSelect, FileDrop, fileBase64, fileSize, upl
 // - Save draft keeps the form and its files on the server, so it opens again on any computer or the phone; closing with
 //   changes saves too. Sending from a draft moves its files onto the load. "Already moving" keeps no draft.
 // - Each box is tidied when it is left (tidy.ts): addresses, phones, times, emails and pallet sizes read one way.
+// R-692: the same screen sends a buy on its trucks (it replaced BuySendSheet: the supplier and your own address are
+// offered, and it asks how many trucks, 1 to 6, each its own quote) and New load on Logistics (no deal or buy: the places
+// every earlier load used are offered, with a search once there are many). Each keeps its draft like a deal: a buy's is
+// the team's, New load's is the sender's own.
+
+/** What the screen sends: a deal, a buy on its trucks, or New load (neither). */
+type Kind = "deal" | "buy" | "new";
+
+const NOT_YET = /that buy was not found/i;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const inp =
   "border border-line px-3 h-9 rounded-lg text-[13px] w-full bg-surface text-ink placeholder-muted " +
@@ -166,25 +176,53 @@ function Section({ id, title, sub, gaps, optional, children }: {
   );
 }
 
-/** "On the deal", or the load it came from and its day. */
-function sourceWord(p: FreightPlace): string {
-  if (p.source === "deal") return p.load_number ? `On the deal, last used on ${p.load_number}` : "On the deal";
+/** The line over the places, and what a place on the record itself is called, for each kind of send. */
+const FILL_WORDS: Record<Kind, { pickup: string; delivery: string; pickupOn: string; deliveryOn: string }> = {
+  deal: {
+    pickup: "Fill in from a supplier on the deal or a load picked up from them before",
+    delivery: "Fill in from the buyer on the deal or a load sent to them before",
+    pickupOn: "On the deal", deliveryOn: "On the deal",
+  },
+  buy: {
+    pickup: "Fill in from the supplier on this buy or a load picked up from them before",
+    delivery: "Fill in from your address or a load delivered there before",
+    pickupOn: "On the buy", deliveryOn: "Your address",
+  },
+  new: {
+    pickup: "Fill in from a place an earlier load picked up from",
+    delivery: "Fill in from a place an earlier load delivered to",
+    pickupOn: "", deliveryOn: "",
+  },
+};
+
+/** `onRecord` ("On the deal"), or the load it came from and its day. */
+function sourceWord(p: FreightPlace, onRecord: string): string {
+  if (p.source === "deal") return p.load_number ? `${onRecord}, last used on ${p.load_number}` : onRecord;
   return [p.load_number, fmtDayLabel(p.day)].filter(Boolean).join(", ");
 }
 
-/** The places this pickup or the delivery can be filled from. Three show, the rest behind Show more. */
-function FillFrom({ places, form, target, onPick }: {
-  places: FreightPlace[]; form: SendForm; target: PlaceTarget; onPick: (p: FreightPlace) => void;
+/** The places this pickup or the delivery can be filled from. Three show, the rest behind Show more. R-692: past eight,
+ *  as New load offers every earlier place, a search box narrows them by name or address. */
+function FillFrom({ kind, places, form, target, onPick }: {
+  kind: Kind; places: FreightPlace[]; form: SendForm; target: PlaceTarget; onPick: (p: FreightPlace) => void;
 }) {
   const [all, setAll] = useState(false);
+  const [query, setQuery] = useState("");
   if (!places.length) return null;
-  const shown = all ? places : places.slice(0, 3);
+  const q = query.trim().toLowerCase();
+  const hits = q ? places.filter((p) => `${p.name} ${p.address}`.toLowerCase().includes(q)) : places;
+  const shown = all ? hits : hits.slice(0, 3);
   const when = target === "delivery" ? "Deliver" : "Pick up";
+  const words = FILL_WORDS[kind];
+  const onRecord = target === "delivery" ? words.deliveryOn : words.pickupOn;
   return (
     <div className="space-y-1.5">
-      <div className="text-[12px] text-muted">
-        {target === "delivery" ? "Fill in from the buyer on the deal or a load sent to them before" : "Fill in from a supplier on the deal or a load picked up from them before"}
-      </div>
+      <div className="text-[12px] text-muted">{target === "delivery" ? words.delivery : words.pickup}</div>
+      {places.length > 8 && (
+        <input className={inp} aria-label={target === "delivery" ? "Search earlier delivery places" : "Search earlier pickup places"}
+          placeholder="Search by name or address" value={query} onChange={(e) => setQuery(e.target.value)} />
+      )}
+      {q && !hits.length && <div className="text-[12px] text-muted">No earlier place matches that.</div>}
       <div className="grid gap-1.5">
         {shown.map((p, i) => {
           const on = placeInUse(form, target, p);
@@ -194,7 +232,7 @@ function FillFrom({ places, form, target, onPick }: {
               className={`text-left rounded-lg border px-3 py-2 min-w-0 transition-colors duration-150 ${on ? "border-ink bg-surface-3" : "border-line hover:bg-surface-2"}`}>
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[13px] font-medium text-ink truncate">{p.name || "No name"}</span>
-                <span className="ml-auto text-[12px] text-muted whitespace-nowrap">{sourceWord(p)}</span>
+                <span className="ml-auto text-[12px] text-muted whitespace-nowrap">{sourceWord(p, onRecord)}</span>
                 {on && <Check size={13} className="text-success-ink flex-shrink-0" aria-label="In use" />}
               </div>
               <div className="text-[12px] text-ink-2 truncate">{p.address || "No address on file"}</div>
@@ -203,9 +241,9 @@ function FillFrom({ places, form, target, onPick }: {
           );
         })}
       </div>
-      {places.length > 3 && (
+      {hits.length > 3 && (
         <button type="button" onClick={() => setAll((v) => !v)} className="ui-link text-[12px]">
-          {all ? "Show fewer" : `Show ${places.length - 3} more`}
+          {all ? "Show fewer" : `Show ${hits.length - 3} more`}
         </button>
       )}
     </div>
@@ -235,9 +273,18 @@ const SECTIONS: { id: string; key: SectionKey | "notes" | "moving"; title: strin
 const listWords = (l: string[]) => (l.length <= 1 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`);
 const timeOf = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? "" : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(); };
 
-export default function SendToLogistics({ flow, billed, moving, onClose, onSent }: {
-  flow: DealFlow; billed: number | null; moving?: boolean; onClose: () => void; onSent: (made?: FreightBooking) => void;
+export default function SendToLogistics({ flow, buy, live = 0, billed = null, moving, onClose, onSent }: {
+  /** A deal's send. R-692: without one, `buy` sends a buy on its trucks (`live` of them already going), and neither
+   *  is New load. */
+  flow?: DealFlow; buy?: { id: string; name: string }; live?: number;
+  billed?: number | null; moving?: boolean; onClose: () => void; onSent: (made?: FreightBooking) => void;
 }) {
+  const kind: Kind = flow ? "deal" : buy ? "buy" : "new";
+  const flowId = flow?.id;
+  const buyId = buy?.id;
+  /** Where the draft is kept: the deal's id, the buy's id, or "new" for this person's New load. */
+  const draftKey = flowId ?? buyId ?? "new";
+  const [trucks, setTrucks] = useState(1);
   const [pre, setPre] = useState<FreightPrefill | null>(null);
   const [ready, setReady] = useState(false);
   const [form, setForm] = useState<SendForm>(blankSendForm);
@@ -263,10 +310,17 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
     let dead = false;
     api.logistics.settings.get().then((s) => { if (!dead) setByTeam(s.freight_by_team !== false); }).catch(() => {});
     const blank: FreightPrefill = { pickup_name: "", pickup_address: "", delivery_name: "", delivery_address: "", pickup_options: [] };
-    Promise.all([
-      api.logistics.prefill(flow.id).catch((e) => { if (!dead) setErr(String(e)); return blank; }),
-      moving ? Promise.resolve(null) : api.logistics.drafts.get(flow.id).then((r) => r.draft).catch(() => null),
-    ]).then(([p, d]) => {
+    // A buy's supplier stands in as its one pickup option, so a server older than R-692 still offers it.
+    const read = (): Promise<FreightPrefill> =>
+      flowId ? api.logistics.prefill(flowId)
+        : buyId ? api.logistics.prefillBuy(buyId).then((p) => ({ ...p, pickup_options: [{ name: p.pickup_name, address: p.pickup_address }] }))
+        : api.logistics.prefillNew().then((p) => ({ ...p, pickup_options: [] }));
+    // R-551: a buy may have been made a moment ago on this computer, so it is pushed before the server is asked about it.
+    (buyId ? api.pushAndWait().catch(() => 0) : Promise.resolve(0)).then(() => Promise.all([
+      // New load starts blank whatever happens; only a deal or a buy that cannot be read says why.
+      read().catch((e) => { if (!dead && (flowId || buyId)) setErr(String(e)); return blank; }),
+      moving ? Promise.resolve(null) : api.logistics.drafts.get(draftKey).then((r) => r.draft).catch(() => null),
+    ])).then(([p, d]) => {
       if (dead) return;
       setPre(p);
       if (d) {
@@ -276,7 +330,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
       setReady(true);
     });
     return () => { dead = true; };
-  }, [flow.id, moving]);
+  }, [flowId, buyId, draftKey, moving]);
 
   const { pickups, deliveries } = placesOf(pre);
   const gaps = useMemo(() => (moving ? [] : sendGaps(form, byTeam)), [form, byTeam, moving]);
@@ -318,9 +372,9 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
     const body = tidied(form);
     setBusy("save"); setErr("");
     try {
-      let d = (await api.logistics.drafts.save(flow.id, body)).draft;
+      let d = (await api.logistics.drafts.save(draftKey, body)).draft;
       for (const f of files) {
-        try { d = (await api.logistics.drafts.addFile(flow.id, f.name, await fileBase64(f))).draft; }
+        try { d = (await api.logistics.drafts.addFile(draftKey, f.name, await fileBase64(f))).draft; }
         catch (e) { toast(`${f.name}: ${String(e)}`, "error"); }
       }
       setDraft(d); setFiles([]); setForm(body); setSavedAs(JSON.stringify(body));
@@ -350,14 +404,14 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
 
   const discard = async () => {
     if (!draft) return;
-    try { await api.logistics.drafts.discard(flow.id); } catch (e) { toast(String(e), "error"); return; }
+    try { await api.logistics.drafts.discard(draftKey); } catch (e) { toast(String(e), "error"); return; }
     const f = blankSendForm();
     setDraft(null); setForm(f); setFiles([]); setSavedAs(JSON.stringify(f)); setAskFill(true); setTried(false);
     toast("Draft thrown away");
   };
 
   const removeDraftFile = async (id: string) => {
-    try { setDraft((await api.logistics.drafts.removeFile(flow.id, id)).draft); }
+    try { setDraft((await api.logistics.drafts.removeFile(draftKey, id)).draft); }
     catch (e) { toast(String(e), "error"); }
   };
 
@@ -376,7 +430,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
     const sent = f.extra_pickups.map((_, i) => i).filter((i) => f.extra_pickups[i].name.trim() || f.extra_pickups[i].address.trim());
     try {
       const lead: FreightBookingPatch = moving ? catchUpFields(cu) : { status: "quote" as const, urgent: f.urgent, pickup_date: f.pickup_date };
-      const made = await api.logistics.create(flow.id, {
+      const fields: FreightBookingPatch = {
         ...lead,
         pickup_window: tidyWindow(f.pickup_window),
         pickup_name: f.pickup_name, pickup_address: f.pickup_address, pickup_phone: f.pickup_phone,
@@ -388,11 +442,29 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
         pallets: f.pallets.trim(), pieces: f.pieces.trim(), weight_lbs: f.weight_lbs.trim(),
         freight_class: f.freight_class.trim(), dimensions: f.dimensions, commodity: f.commodity.trim(),
         accessorials: f.accessorials.trim(), equipment: f.equipment, request_note: f.request_note.trim(),
-      }, { fromDraft: !moving && !!draft });
-      // The load exists now; a file that fails to upload says so and can be added on the load.
-      if (files.length) await uploadFiles(made.id, files);
-      toast(moving ? `${loadNumber(made)} is with Logistics` : f.urgent ? "Quote asked as urgent" : "Quote asked");
-      onSent(made);
+      };
+      const fromDraft = !moving && !!draft;
+      let made: FreightBooking[];
+      if (flowId) made = [await api.logistics.create(flowId, fields, { fromDraft })];
+      else if (buyId) {
+        // R-551: the server must know the buy, so it is pushed first, and asked once more if the server has not got it yet.
+        const ask = () => api.logistics.createForBuy(buyId, trucks, fields, { fromDraft });
+        await api.pushAndWait().catch(() => 0);
+        let r;
+        try { r = await ask(); } catch (e) {
+          if (!NOT_YET.test(String(e))) throw e;
+          await sleep(2000);
+          await api.pushAndWait().catch(() => 0);
+          r = await ask();
+        }
+        made = r.bookings;
+      } else made = [await api.logistics.createLoad(fields, { fromDraft })];
+      // The loads exist now; a file that fails to upload says so and can be added on the load.
+      if (files.length) for (const m of made) await uploadFiles(m.id, files);
+      toast(moving ? `${loadNumber(made[0])} is with Logistics`
+        : made.length > 1 ? `Quotes asked for ${made.length} trucks`
+        : f.urgent ? "Quote asked as urgent" : "Quote asked");
+      onSent(made[0]);
     } catch (e) { setErr(relabelPickupError(String(e), sent)); }
     setBusy("");
   };
@@ -420,7 +492,12 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
   };
 
   const shown = SECTIONS.filter((s) => (s.key === "moving" ? !!moving : true));
-  const title = moving ? "Already moving" : "Send to logistics";
+  const title = moving ? "Already moving" : kind === "new" ? "New load" : "Send to logistics";
+  const subtitle = kind === "deal"
+    ? [flow?.invoice_number, pre?.delivery_name, moving ? "Log a load the team already has moving." : "Ask logistics for a quote. You send it to book from the load once it is on the invoice and paid."]
+    : kind === "buy"
+      ? [buy?.name, `${live > 0 ? "More trucks for this buy. " : ""}Logistics quotes each truck, and what it costs shows on the buy as soon as it is quoted.`]
+      : ["Ask logistics for a quote. Once it is quoted, send the load to book from its page."];
   const savedLine = draft ? `Draft saved ${fmtDayLabel(draft.updated_at)}${timeOf(draft.updated_at) ? `, ${timeOf(draft.updated_at)}` : ""}${draft.updated_by_name ? ` by ${draft.updated_by_name}` : ""}` : "";
 
   return (
@@ -432,7 +509,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
           <div className="min-w-0">
             <h1 className="text-[17px] font-semibold text-ink truncate">{title}</h1>
             <p className="text-[12px] text-muted truncate">
-              {[flow.invoice_number, pre?.delivery_name, moving ? "Log a load the team already has moving." : "Ask logistics for a quote. You send it to book from the load once it is on the invoice and paid."].filter(Boolean).join(" · ")}
+              {subtitle.filter(Boolean).join(" · ")}
             </p>
           </div>
           <div className="ml-auto flex items-center gap-3 flex-shrink-0">
@@ -450,7 +527,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                 : <span className="inline-flex items-center gap-1 text-[12px] text-success-ink whitespace-nowrap"><Check size={13} /> Ready to send</span>
             )}
             <button type="button" onClick={send} disabled={!ready || !!busy} className="ui-btn ui-btn-ink">
-              {busy === "send" ? (moving ? "Moving..." : "Sending...") : moving ? "Move to Logistics" : "Ask for a quote"}
+              {busy === "send" ? (moving ? "Moving..." : "Sending...") : moving ? "Move to Logistics" : trucks > 1 ? `Ask for ${trucks} quotes` : "Ask for a quote"}
             </button>
           </div>
         </header>
@@ -491,7 +568,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                   {offerDeal && (
                     <div className="rounded-xl border border-line bg-surface px-5 py-4 flex items-start gap-4 flex-wrap">
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-[14px] font-medium text-ink">Fill in the supplier and buyer on this deal?</div>
+                        <div className="text-[14px] font-medium text-ink">{kind === "buy" ? "Fill in the supplier on this buy and your address?" : "Fill in the supplier and buyer on this deal?"}</div>
                         {dealPickup && <div className="text-[12.5px] text-ink-2 truncate"><span className="text-muted">Pickup</span> {dealPickup.name}, {dealPickup.address}</div>}
                         {dealDelivery && <div className="text-[12.5px] text-ink-2 truncate"><span className="text-muted">Delivery</span> {dealDelivery.name}, {dealDelivery.address}</div>}
                       </div>
@@ -528,7 +605,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
 
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
                     <Section id="stl-pickup" title="Pickup" sub="Where the truck collects the goods." gaps={moving ? undefined : bySection("pickup")}>
-                      <FillFrom places={pickups} form={form} target="pickup" onPick={(p) => setForm((f) => applyPlace(f, "pickup", p))} />
+                      <FillFrom kind={kind} places={pickups} form={form} target="pickup" onPick={(p) => setForm((f) => applyPlace(f, "pickup", p))} />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <Field label="Name" need={required("pickup_name") && !form.pickup_name.trim()} bad={bad("pickup_name")} wide>
                           <input className={cls("pickup_name")} aria-label="Pickup name" value={form.pickup_name} onChange={(e) => set({ pickup_name: e.target.value })} onBlur={onLeave("pickup_name", tidyName)} />
@@ -539,7 +616,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                             onChange={(e) => set({ pickup_address: e.target.value })} onBlur={onLeave("pickup_address", tidyAddress)} />
                         </Field>
                         <Field label="Pickup day" need={required("pickup_date") && !form.pickup_date} bad={bad("pickup_date")} wide
-                          under={!moving ? <div className="text-[12px] text-muted mt-1">The day moves the deal's pickup date.</div> : null}>
+                          under={!moving && kind === "deal" ? <div className="text-[12px] text-muted mt-1">The day moves the deal's pickup date.</div> : null}>
                           <DayChips label="Pickup day" value={form.pickup_date} onChange={(v) => set({ pickup_date: v })} bad={bad("pickup_date")} />
                         </Field>
                         <Field label="Pickup time" need={required("pickup_window") && !form.pickup_window.trim()} bad={bad("pickup_window")}>
@@ -562,7 +639,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                             <button type="button" onClick={() => setForm((f) => ({ ...f, extra_pickups: f.extra_pickups.filter((_, j) => j !== i) }))}
                               className="text-[12px] text-muted hover:text-danger-ink px-1.5 h-6 rounded-md hover:bg-danger-bg transition-colors duration-150">Remove</button>
                           </div>
-                          <FillFrom places={pickups} form={form} target={i} onPick={(p) => setForm((f) => applyPlace(f, i, p))} />
+                          <FillFrom kind={kind} places={pickups} form={form} target={i} onPick={(p) => setForm((f) => applyPlace(f, i, p))} />
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <Field label="Name" wide>
                               <input className={inp} aria-label={`Pickup ${i + 2} name`} value={s.name} onChange={(e) => setStop(i, { name: e.target.value })}
@@ -593,7 +670,7 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                     </Section>
 
                     <Section id="stl-delivery" title="Delivery" sub="Where the truck drops the goods." gaps={moving ? undefined : bySection("delivery")}>
-                      <FillFrom places={deliveries} form={form} target="delivery" onPick={(p) => setForm((f) => applyPlace(f, "delivery", p))} />
+                      <FillFrom kind={kind} places={deliveries} form={form} target="delivery" onPick={(p) => setForm((f) => applyPlace(f, "delivery", p))} />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <Field label="Name" need={required("delivery_name") && !form.delivery_name.trim()} bad={bad("delivery_name")} wide>
                           <input className={cls("delivery_name")} aria-label="Delivery name" value={form.delivery_name} onChange={(e) => set({ delivery_name: e.target.value })} onBlur={onLeave("delivery_name", tidyName)} />
@@ -604,7 +681,8 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                             onChange={(e) => set({ delivery_address: e.target.value })} onBlur={onLeave("delivery_address", tidyAddress)} />
                         </Field>
                         {!moving && (
-                          <Field label="Delivery day" need={required("delivery_date") && !form.delivery_date} bad={bad("delivery_date")} wide>
+                          <Field label="Delivery day" need={required("delivery_date") && !form.delivery_date} bad={bad("delivery_date")} wide
+                            under={trucks > 1 ? <div className="text-[12px] text-muted mt-1">All the trucks come this day, at different times.</div> : null}>
                             <DayChips label="Delivery day" value={form.delivery_date} onChange={(v) => set({ delivery_date: v })} bad={bad("delivery_date")} />
                           </Field>
                         )}
@@ -623,8 +701,20 @@ export default function SendToLogistics({ flow, billed, moving, onClose, onSent 
                     </Section>
                   </div>
 
-                  <Section id="stl-freight" title="Freight" sub={byTeam ? "What is on the truck. Your team fills this in, so logistics can price it." : "What is on the truck. Logistics can fill this in."}
+                  <Section id="stl-freight" title={kind === "buy" ? "Freight on each truck" : "Freight"} sub={byTeam ? "What is on the truck. Your team fills this in, so logistics can price it." : "What is on the truck. Logistics can fill this in."}
                     gaps={moving ? undefined : bySection("freight")}>
+                    {kind === "buy" && (
+                      <Field label="How many trucks" under={trucks > 1 ? <div className="text-[12px] text-muted mt-1">Each truck gets this freight and the pickup time. Your logistics person changes each truck's time.</div> : null}>
+                        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="How many trucks">
+                          {[1, 2, 3, 4, 5, 6].map((n) => (
+                            <button key={n} type="button" aria-pressed={trucks === n} onClick={() => setTrucks(n)}
+                              className={`h-8 w-9 rounded-lg border text-[12px] transition-colors duration-150 ${trucks === n ? "border-ink bg-surface-3 text-ink font-medium" : "border-line text-ink-2 hover:bg-surface-2"}`}>
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      </Field>
+                    )}
                     {lane && <RateCard by={lane} onOpenCarrier={setCarrierId} />}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                       <Field label="Pallets" need={required("pallets") && !form.pallets.trim()} bad={bad("pallets")}>

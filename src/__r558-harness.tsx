@@ -4,7 +4,7 @@
 import { useState } from "react";
 import ReactDOM from "react-dom/client";
 import DealShipping from "./components/DealShipping";
-import BuySendSheet from "./components/BuySendSheet";
+import SendToLogistics from "./components/SendToLogistics";
 import LogisticsBookingForm from "./components/LogisticsBookingForm";
 import { ToastHost } from "./components/Toast";
 import type { DealFlow, FreightBooking } from "./lib/api";
@@ -62,7 +62,7 @@ function Harness() {
         <button id="h-load" className="px-3 h-9 rounded-lg border border-line text-[13px]" onClick={() => setPage(true)}>Open load page</button>
       </div>
       <DealShipping flow={flow} onReload={() => {}} locked={false} />
-      {buy && <BuySendSheet buy={{ id: "buy_1", name: "Mixed apparel" }} live={0} onClose={() => setBuy(false)} onSent={() => setBuy(false)} />}
+      {buy && <SendToLogistics buy={{ id: "buy_1", name: "Mixed apparel" }} live={0} onClose={() => setBuy(false)} onSent={() => setBuy(false)} />}
       {page && <LogisticsBookingForm booking={load} onClose={() => setPage(false)} onSaved={() => {}} onChanged={() => {}} />}
     </div>
   );

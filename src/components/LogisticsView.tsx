@@ -21,7 +21,7 @@ import { LogisticsWeekView } from "./LogisticsWeek";
 import { CarriersView } from "./LogisticsCarriers";
 import { PayCarriersView } from "./LogisticsPayCarriers";
 import { toast } from "./Toast";
-import BuySendSheet from "./BuySendSheet";
+import SendToLogistics from "./SendToLogistics";
 import LogisticsBookingForm, {
   FreightStatusPill, PickupNumberPill, UrgentPill, routeLabel, timingLine, useNetsyncApplied,
 } from "./LogisticsBookingForm";
@@ -430,7 +430,8 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
       </>)}
       </div>
 
-      {sending && <BuySendSheet buy={null} live={0} onClose={() => setSending(false)} onSent={() => { setSending(false); load(); }} />}
+      {/* R-692: New load is the full Send to logistics screen, with no deal or buy behind it. */}
+      {sending && <SendToLogistics onClose={() => setSending(false)} onSent={() => { setSending(false); load(); }} />}
 
       {open && (
         <LogisticsBookingForm

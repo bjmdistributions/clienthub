@@ -9,7 +9,7 @@ import { statusWord } from "../lib/logisticsLoad";
 import { toast } from "./Toast";
 import { useSessionMe } from "../lib/useSessionMe";
 import StatusPill from "./StatusPill";
-import BuySendSheet from "./BuySendSheet";
+import SendToLogistics from "./SendToLogistics";
 import { FreightStatusPill } from "./LogisticsBookingForm";
 import { openLoadInLogistics, usePaidControls } from "./LogisticsPayCarriers";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD } from "./warehouseUi";
@@ -144,7 +144,7 @@ export default function ShippingIn({ d, numbers, onChanged }: { d: BuyDetail; nu
       )}
       {controls.sheet}
       {sending && (
-        <BuySendSheet buy={{ id: d.buy.id, name: d.buy.name }} live={live.length} onClose={() => setSending(false)}
+        <SendToLogistics buy={{ id: d.buy.id, name: d.buy.name }} live={live.length} onClose={() => setSending(false)}
           onSent={() => { setSending(false); api.netsyncSyncNow().catch(() => {}).finally(onChanged); }} />
       )}
     </div>
