@@ -26,6 +26,7 @@ import { useNetsyncApplied } from "../lib/useNetsyncApplied";
 import { openLogisticsHit, startBolFromLoad } from "../lib/logisticsSearch";
 import { rateConPath } from "../lib/logisticsBols";
 import { buyLabelOf, openBuyInDealFlow } from "../lib/buyLoads";
+import AddressInput from "./ui/AddressInput";
 import { ADDRESS_HINT, addressNote, keptPickupRows, relabelAddressGap } from "../lib/fullAddress";
 import { useSessionMe } from "../lib/useSessionMe";
 import { bookingText } from "../lib/bookingText";
@@ -1039,8 +1040,8 @@ export default function LogisticsBookingForm({
   const t = (k: TextKey, label: string, opts?: { type?: string; hint?: string; wide?: boolean; placeholder?: string }) => (
     <Field label={label} hint={opts?.hint} wide={opts?.wide}>
       {k.endsWith("_address") ? (
-        <textarea className={`${inp} h-auto py-2`} rows={2} value={draft[k]} placeholder={opts?.placeholder}
-          onChange={(e) => set(k, e.target.value)} />
+        <AddressInput multiline className={`${inp} h-auto py-2`} value={draft[k]} placeholder={opts?.placeholder}
+          suggest={booking.can_see_names && booking.can_see_addresses} onChange={(v) => set(k, v)} />
       ) : opts?.type === "time" && mil ? (
         <TimeBox key={k} className={inp} value={draft[k]} initial={badTimes.current.get(k)} onValue={(v) => set(k, v)} onBad={markBad(k)} />
       ) : (
@@ -1073,7 +1074,7 @@ export default function LogisticsBookingForm({
     const hidden = <p className="text-[13px] text-muted inline-flex items-center gap-1.5 h-9 m-0"><Lock size={14} />Hidden by your permissions</p>;
     return (
       <div className={g2}>
-        {names ? t(`${p}_name`, "Name") : <Field label="Name">{hidden}</Field>}
+        {names ? t(`${p}_name`, "Company name") : <Field label="Company name">{hidden}</Field>}
         {addrs ? t(`${p}_address`, "Address", { placeholder: ADDRESS_HINT, hint: addressNote(draft[`${p}_address`]) }) : <Field label="Address">{hidden}</Field>}
       </div>
     );
@@ -1081,7 +1082,8 @@ export default function LogisticsBookingForm({
   const stopInput = (i: number, k: keyof FreightStop, label: string, wide?: boolean) => (
     <Field label={label} wide={wide} hint={k === "address" ? addressNote(draft.stops[i].address) : undefined}>
       {k === "address" ? (
-        <textarea className={`${inp} h-auto py-2`} rows={2} value={String(draft.stops[i][k] ?? "")} placeholder={ADDRESS_HINT} onChange={(e) => setStop(i, k, e.target.value)} />
+        <AddressInput multiline className={`${inp} h-auto py-2`} value={String(draft.stops[i][k] ?? "")} placeholder={ADDRESS_HINT}
+          suggest={booking.can_see_names && booking.can_see_addresses} onChange={(v) => setStop(i, k, v)} />
       ) : (
         <input className={inp} value={String(draft.stops[i][k] ?? "")} onChange={(e) => setStop(i, k, e.target.value)}
           onFocus={k === "window" ? windowFocus : undefined}
@@ -1151,7 +1153,7 @@ export default function LogisticsBookingForm({
   const routeStopEdit = routeEdit && stopEdit;
   const addrEdit = booking.can_see_addresses;
   const nameRead = (name: string) => (
-    <Field label="Name">
+    <Field label="Company name">
       {booking.can_see_names
         ? <p className="py-2 m-0 text-[14px] text-ink break-words">{name || "-"}</p>
         : <p className="text-[12px] text-muted inline-flex items-center gap-1 h-9"><Lock size={14} />Hidden by your permissions</p>}
@@ -1186,7 +1188,7 @@ export default function LogisticsBookingForm({
           <div key={i} className="min-w-0">
             {routeLabelText(`Pickup ${i + 2}`)}
             {routeStopEdit
-              ? <div className={g2}>{stopInput(i, "name", "Name")}{stopInput(i, "address", "Address")}</div>
+              ? <div className={g2}>{stopInput(i, "name", "Company name")}{stopInput(i, "address", "Address")}</div>
               : addrEdit
                 ? <div className={g2}>{nameRead(x.name)}{stopInput(i, "address", "Address")}</div>
                 : placeRead(x.name, x.address)}
@@ -1437,7 +1439,7 @@ export default function LogisticsBookingForm({
         <Block key={i} title={`Pickup ${i + 2}`}>
           {stopEdit ? (
             <div className={g2}>
-              {stopInput(i, "name", "Name")}
+              {stopInput(i, "name", "Company name")}
               {stopInput(i, "address", "Address")}
             </div>
           ) : (

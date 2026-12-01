@@ -12,6 +12,8 @@
     ["9 Depot Rd. Reno NV 89501.", "9 Depot Rd, Reno, NV 89501"],
     ["123 Main St, Reno, NV 89501, Suite 101", "123 Main St, Suite 101, Reno, NV 89501"],
     ["9 Depot Rd Suite 4 Reno NV 89501", "9 Depot Rd Suite 4, Reno, NV 89501"],
+    ["9 depot rd #180, harbor city, fl 33001", "9 Depot Rd #180, Harbor City, FL 33001"],
+    ["9 Depot Rd, Harbor City, FL 33001, Fl 2", "9 Depot Rd, Fl 2, Harbor City, FL 33001"],
     ["1 Main St Washington District of Columbia 20001", "1 Main St, Washington, DC 20001"],
     ["9 Depot Rd, Reno NV 89501, USA", "9 Depot Rd, Reno, NV 89501, USA"],
     ["9 Depot Rd\nReno", "9 Depot Rd, Reno"],

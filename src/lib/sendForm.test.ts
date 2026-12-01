@@ -19,9 +19,9 @@ describe("sendGaps", () => {
   it("lists each box still needed under its section, the freight only while the team fills it in", () => {
     const g = sendGaps(blankSendForm(), true);
     expect(g.filter((x) => x.section === "pickup").map((x) => x.label)).toEqual(
-      ["Pickup name", "Pickup address", "Pickup phone", "Pickup day", "Pickup time", "Who gets the BOL"]);
+      ["Pickup company name", "Pickup address", "Pickup phone", "Pickup day", "Pickup time", "Who gets the BOL"]);
     expect(g.filter((x) => x.section === "delivery").map((x) => x.label)).toEqual(
-      ["Delivery name", "Delivery address", "Delivery phone", "Delivery day"]);
+      ["Delivery company name", "Delivery address", "Delivery phone"]);
     expect(g.filter((x) => x.section === "freight").map((x) => x.label)).toEqual(["Equipment", "Pallets", "Weight", "Pallet dimensions"]);
     expect(sendGaps(blankSendForm(), false).some((x) => x.key === "pallets")).toBe(false);
     expect(sendGaps(whole(), true)).toEqual([]);

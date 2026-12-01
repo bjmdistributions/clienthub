@@ -53,7 +53,7 @@
         "delivery_name": "D", "delivery_address": "E", "delivery_phone": "F", "delivery_date": "", "equipment": "",
         "pallets": "1", "weight_lbs": "", "dimensions": "3"
       },
-      "says": "Fill in the pickup phone, the delivery day, the equipment and the weight first."
+      "says": "Fill in the pickup phone, the equipment and the weight first."
     },
     {
       "name": "the freight is not asked for while logistics fills it in",

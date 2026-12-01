@@ -40,7 +40,7 @@ import {
 } from "../lib/api";
 import StatusPill from "./StatusPill";
 import Switch from "./Switch";
-import { PageHeader, Button, Section, Row, Tabs } from "./ui";
+import { AddressInput, PageHeader, Button, Section, Row, Tabs } from "./ui";
 import { buildNewsletterBody } from "../lib/newsletter";
 import { fmtAmount, parseAmount, parseCount } from "../lib/format";
 import { canViewLogistics, isAdmin, isLogisticsOnly } from "../lib/permissions";
@@ -2467,7 +2467,7 @@ function CompanyTab() {
         <p className="text-[12px] text-muted mt-1">Shown next to the logo in the app, web, and mobile. Leave blank to use your company name.</p>
       </Field>
       <Field label="Address">
-        <input className={inp} value={info.address} onChange={(e) => setInfo({ ...info, address: e.target.value })} />
+        <AddressInput suggest={false} className={inp} value={info.address} placeholder="Street, city, state ZIP" onChange={(v) => setInfo((i) => ({ ...i, address: v }))} />
       </Field>
       <Field label="Email">
         <input className={inp} value={info.email}   onChange={(e) => setInfo({ ...info, email: e.target.value })} />

@@ -9,6 +9,7 @@ import { ADDRESS_HINT, addressNote, relabelPickupError } from "../lib/fullAddres
 import { bolNote } from "../lib/bookingText";
 import { fmtDayLabel, loadNumber } from "../lib/logisticsLoad";
 import { applyPlace, blankSendForm, blankStop, formFromDraft, isBlank, placeInUse, sendGaps, type Gap, type PlaceTarget, type SectionKey, type SendForm, type SendStop } from "../lib/sendForm";
+import AddressInput from "./ui/AddressInput";
 import { tidyAddress, tidyDims, tidyEmail, tidyName, tidyPhone, tidyWindow } from "../lib/tidy";
 import StatusPill from "./StatusPill";
 import { CarrierHost, CarrierPicker, useCarriers } from "./LogisticsCarriers";
@@ -607,13 +608,14 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                     <Section id="stl-pickup" title="Pickup" sub="Where the truck collects the goods." gaps={moving ? undefined : bySection("pickup")}>
                       <FillFrom kind={kind} places={pickups} form={form} target="pickup" onPick={(p) => setForm((f) => applyPlace(f, "pickup", p))} />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Field label="Name" need={required("pickup_name") && !form.pickup_name.trim()} bad={bad("pickup_name")} wide>
-                          <input className={cls("pickup_name")} aria-label="Pickup name" value={form.pickup_name} onChange={(e) => set({ pickup_name: e.target.value })} onBlur={onLeave("pickup_name", tidyName)} />
+                        <Field label="Company name" need={required("pickup_name") && !form.pickup_name.trim()} bad={bad("pickup_name")} wide>
+                          <input className={cls("pickup_name")} aria-label="Pickup company name" placeholder="The business the truck picks up from" value={form.pickup_name} onChange={(e) => set({ pickup_name: e.target.value })} onBlur={onLeave("pickup_name", tidyName)} />
                         </Field>
                         <Field label="Address" need={required("pickup_address") && !form.pickup_address.trim()} bad={bad("pickup_address")} wide
                           under={addressNote(form.pickup_address) ? <div className="text-[12px] text-muted mt-1">{addressNote(form.pickup_address)}</div> : null}>
-                          <textarea className={`${cls("pickup_address")} h-auto py-2`} rows={2} placeholder={ADDRESS_HINT} aria-label="Pickup address" value={form.pickup_address}
-                            onChange={(e) => set({ pickup_address: e.target.value })} onBlur={onLeave("pickup_address", tidyAddress)} />
+                          <AddressInput multiline className={`${cls("pickup_address")} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label="Pickup address" value={form.pickup_address}
+                            onChange={(v) => set({ pickup_address: v })}
+                            onPick={(p) => setForm((f) => ({ ...f, pickup_address: p.address, pickup_name: f.pickup_name.trim() ? f.pickup_name : p.name }))} />
                         </Field>
                         <Field label="Pickup day" need={required("pickup_date") && !form.pickup_date} bad={bad("pickup_date")} wide
                           under={!moving && kind === "deal" ? <div className="text-[12px] text-muted mt-1">The day moves the deal's pickup date.</div> : null}>
@@ -641,15 +643,15 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                           </div>
                           <FillFrom kind={kind} places={pickups} form={form} target={i} onPick={(p) => setForm((f) => applyPlace(f, i, p))} />
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <Field label="Name" wide>
+                            <Field label="Company name" wide>
                               <input className={inp} aria-label={`Pickup ${i + 2} name`} value={s.name} onChange={(e) => setStop(i, { name: e.target.value })}
                                 onBlur={() => { const t = tidyName(s.name); if (t !== s.name) setStop(i, { name: t }); }} />
                             </Field>
                             <Field label="Address" need={!!s.name.trim() && !s.address.trim()} bad={bad(`stop:${i}`)} wide
                               under={addressNote(s.address) ? <div className="text-[12px] text-muted mt-1">{addressNote(s.address)}</div> : null}>
-                              <textarea className={`${cls(`stop:${i}`)} h-auto py-2`} rows={2} placeholder={ADDRESS_HINT} aria-label={`Pickup ${i + 2} address`} value={s.address}
-                                onChange={(e) => setStop(i, { address: e.target.value })}
-                                onBlur={() => { const t = tidyAddress(s.address); if (t !== s.address) setStop(i, { address: t }); }} />
+                              <AddressInput multiline className={`${cls(`stop:${i}`)} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label={`Pickup ${i + 2} address`} value={s.address}
+                                onChange={(v) => setStop(i, { address: v })}
+                                onPick={(p) => setStop(i, { address: p.address, ...(s.name.trim() ? {} : { name: p.name }) })} />
                             </Field>
                             <Field label="Pickup time">
                               {timeBox(s.window, (v) => setStop(i, { window: v }), `Pickup ${i + 2} time`, "Like 8 am to 2 pm")}
@@ -672,17 +674,18 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                     <Section id="stl-delivery" title="Delivery" sub="Where the truck drops the goods." gaps={moving ? undefined : bySection("delivery")}>
                       <FillFrom kind={kind} places={deliveries} form={form} target="delivery" onPick={(p) => setForm((f) => applyPlace(f, "delivery", p))} />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Field label="Name" need={required("delivery_name") && !form.delivery_name.trim()} bad={bad("delivery_name")} wide>
-                          <input className={cls("delivery_name")} aria-label="Delivery name" value={form.delivery_name} onChange={(e) => set({ delivery_name: e.target.value })} onBlur={onLeave("delivery_name", tidyName)} />
+                        <Field label="Company name" need={required("delivery_name") && !form.delivery_name.trim()} bad={bad("delivery_name")} wide>
+                          <input className={cls("delivery_name")} aria-label="Delivery company name" placeholder="The business the truck delivers to" value={form.delivery_name} onChange={(e) => set({ delivery_name: e.target.value })} onBlur={onLeave("delivery_name", tidyName)} />
                         </Field>
                         <Field label="Address" need={required("delivery_address") && !form.delivery_address.trim()} bad={bad("delivery_address")} wide
                           under={addressNote(form.delivery_address) ? <div className="text-[12px] text-muted mt-1">{addressNote(form.delivery_address)}</div> : null}>
-                          <textarea className={`${cls("delivery_address")} h-auto py-2`} rows={2} placeholder={ADDRESS_HINT} aria-label="Delivery address" value={form.delivery_address}
-                            onChange={(e) => set({ delivery_address: e.target.value })} onBlur={onLeave("delivery_address", tidyAddress)} />
+                          <AddressInput multiline className={`${cls("delivery_address")} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label="Delivery address" value={form.delivery_address}
+                            onChange={(v) => set({ delivery_address: v })}
+                            onPick={(p) => setForm((f) => ({ ...f, delivery_address: p.address, delivery_name: f.delivery_name.trim() ? f.delivery_name : p.name }))} />
                         </Field>
                         {!moving && (
-                          <Field label="Delivery day" need={required("delivery_date") && !form.delivery_date} bad={bad("delivery_date")} wide
-                            under={trucks > 1 ? <div className="text-[12px] text-muted mt-1">All the trucks come this day, at different times.</div> : null}>
+                          <Field label="Delivery day, if you know it" bad={bad("delivery_date")} wide
+                            under={<div className="text-[12px] text-muted mt-1">{trucks > 1 ? "Leave it empty if it depends on the trucks. With a day, all the trucks come that day, at different times." : "Leave it empty if it depends on when the truck gets there."}</div>}>
                             <DayChips label="Delivery day" value={form.delivery_date} onChange={(v) => set({ delivery_date: v })} bad={bad("delivery_date")} />
                           </Field>
                         )}

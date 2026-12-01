@@ -4,7 +4,7 @@ import { api, Client, DealFlow, Invoice, PartyLink, Supplier, SupplierInput, Sup
 import { fmtAmount, fmtPhone } from "../lib/format";
 import SupplierDealsList from "./SupplierDealsList";
 import StatusPill from "./StatusPill";
-import { Button, PageActions, Tabs } from "./ui";
+import { AddressInput, Button, PageActions, Tabs } from "./ui";
 import SupplierLeadsInbox, { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import { openColdLead, outreach, type SupplierLink } from "../lib/outreach";
 import { ProfileGrid, ProfileCard, Facts, Fact, KpiBand } from "./ProfileLayout";
@@ -921,7 +921,7 @@ function Form({ input, setInput }: { input: SupplierInput; setInput: (i: Supplie
           </Field>
         </div>
         <Field label="Address">
-          <input value={input.address || ""} onChange={(e) => setInput({ ...input, address: e.target.value })} className="field-input" placeholder="Street, City, State ZIP" />
+          <AddressInput value={input.address || ""} onChange={(v) => setInput({ ...input, address: v })} className="field-input" placeholder="Street, city, state ZIP" />
         </Field>
       </div>
 

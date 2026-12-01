@@ -10,7 +10,7 @@ import { formatLocation } from "../lib/location";
 import { useSessionMe } from "../lib/useSessionMe";
 import NumberInput from "./NumberInput";
 import StatusPill from "./StatusPill";
-import { Button } from "./ui";
+import { AddressInput, Button } from "./ui";
 import { toast } from "./Toast";
 
 /** R-530: "Dallas, TX" from a carrier's address, or nothing when it does not name a city and state. */
@@ -110,7 +110,9 @@ export function CarrierForm({ carrier, seedName, canDetails, onClose, onSaved }:
   const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }));
   const text = (k: "name" | "mc_number" | "dot_number" | "contact_name" | "phone" | "email" | "address", label: string, opts?: { wide?: boolean; placeholder?: string }) => (
     <Field label={label} wide={opts?.wide}>
-      <input className={inp} value={f[k]} placeholder={opts?.placeholder} onChange={(e) => set({ [k]: e.target.value })} />
+      {k === "address"
+        ? <AddressInput className={inp} value={f[k]} placeholder={opts?.placeholder} onChange={(v) => set({ [k]: v })} />
+        : <input className={inp} value={f[k]} placeholder={opts?.placeholder} onChange={(e) => set({ [k]: e.target.value })} />}
     </Field>
   );
 
@@ -144,7 +146,7 @@ export function CarrierForm({ carrier, seedName, canDetails, onClose, onSaved }:
         {text("contact_name", "Contact")}
         {text("phone", "Phone")}
         {text("email", "Email", { wide: true })}
-        {text("address", "Address", { wide: true })}
+        {text("address", "Address", { wide: true, placeholder: "Street, city, state ZIP" })}
       </div>
       <div className="grid grid-cols-2 gap-3">
         <Field label="How the carrier gets paid">

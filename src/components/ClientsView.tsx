@@ -9,7 +9,9 @@ import TierBadge from "./TierBadge";
 import ReliabilityBadge from "./ReliabilityBadge";
 import StatusPill from "./StatusPill";
 import LeadBubbles from "./LeadBubbles";
-import { Button, Kpi, PageActions } from "./ui";
+import { AddressInput, Button, Kpi, PageActions } from "./ui";
+import { splitStreet, tidyState } from "../lib/addressBook";
+import { tidyName } from "../lib/tidy";
 import { useSubmit } from "../lib/useSubmit";
 
 // What the client's most-recent touch was — icon + label + accent per kind, so
@@ -1078,11 +1080,15 @@ function ClientForm({
         <div className="ui-label mb-2">Address</div>
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
           <div className="col-span-2 xl:col-span-4">
-            <Field label="Street address"><input className={inp} value={form.street_address ?? ""} onChange={(e) => set("street_address", e.target.value)} /></Field>
+            <Field label="Street address">
+              <AddressInput className={inp} value={form.street_address ?? ""} onChange={(v) => set("street_address", v)}
+                tidy={(s) => s} onLeave={(v) => setForm((f) => ({ ...f, ...splitStreet(v) }))}
+                onPick={(p) => setForm((f) => ({ ...f, ...splitStreet(p.address) }))} />
+            </Field>
           </div>
-          <Field label="City"><input className={inp} value={form.city ?? ""} onChange={(e) => set("city", e.target.value)} /></Field>
-          <Field label="State or province"><input className={inp} value={form.state ?? ""} onChange={(e) => set("state", e.target.value)} /></Field>
-          <Field label="ZIP or postal"><input className={inp} value={form.zip_code ?? ""} onChange={(e) => set("zip_code", e.target.value)} /></Field>
+          <Field label="City"><input className={inp} value={form.city ?? ""} onChange={(e) => set("city", e.target.value)} onBlur={() => set("city", tidyName(form.city ?? ""))} /></Field>
+          <Field label="State or province"><input className={inp} value={form.state ?? ""} onChange={(e) => set("state", e.target.value)} onBlur={() => set("state", tidyState(form.state ?? ""))} /></Field>
+          <Field label="ZIP or postal"><input className={inp} value={form.zip_code ?? ""} onChange={(e) => set("zip_code", e.target.value)} onBlur={() => set("zip_code", (form.zip_code ?? "").trim())} /></Field>
           <Field label="Country"><input className={inp} value={form.country ?? ""} onChange={(e) => set("country", e.target.value)} placeholder="e.g. United States, Canada" /></Field>
         </div>
         <div className="flex items-center gap-2 mt-3">
