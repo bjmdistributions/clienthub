@@ -3657,6 +3657,9 @@ export interface RetractedRow {
   booked: boolean;
   cancelled: boolean;
   matches: RetractedMatch[];
+  /** R-701: no posted copy of the same amount, so the posted rows on the account around then that could be it
+   *  under its final amount, closest amount first. Empty when `matches` is not. Absent from an older build. */
+  candidates?: RetractedMatch[];
 }
 /** R-614: one booking moved off a bank row onto another copy of the same payment, from this computer's backups. */
 export interface MovedBooking {

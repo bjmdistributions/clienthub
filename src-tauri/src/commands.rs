@@ -18703,10 +18703,19 @@ pub async fn list_retracted() -> Result<Vec<Value>, String> {
                 "blocked": swap_blocker(&conn, &r.id, &t.to_id),
             }))
         }).collect();
+        // R-701: with no posted copy of the same amount, the posted rows that could be it under another amount.
+        let candidates: Vec<Value> = r.candidates.iter().filter_map(|id| {
+            let to = by_id.get(id.as_str())?;
+            Some(json!({
+                "id": id, "date": day(&to.date), "amount": to.amount, "description": to.desc,
+                "category": to.category, "booked": to.reviewed || to.linked, "automatic": false,
+                "blocked": swap_blocker(&conn, &r.id, id),
+            }))
+        }).collect();
         Some(json!({
             "id": r.id, "date": day(&f.date), "amount": f.amount, "direction": f.dir, "description": f.desc,
             "account": f.account, "category": f.category, "booked": f.reviewed || f.linked,
-            "cancelled": r.cancelled, "matches": matches,
+            "cancelled": r.cancelled, "matches": matches, "candidates": candidates,
         }))
     }).collect())
 }

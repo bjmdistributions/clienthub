@@ -24,7 +24,7 @@ describe("needsYou", () => {
     const items = needsYou(pairs, [taken("r1", { matches: [posted("p1")] }), taken("r2", { cancelled: true })],
       [held("d1", "differs", { bank: { ledger: { posted_at: "2026-10-02", amount: 300, direction: "out", description: "CITY UTIL" }, amount: 310 } }), held("d2", "not_at_bank")]);
     expect(items.map((i) => i.question)).toEqual([
-      "Is the posted charge the same payment?", "Your bank cancelled this charge", "One payment or two?",
+      "Is the posted charge the same payment?", "Your bank took this charge back", "One payment or two?",
       "Your bank shows this one differently", "Your books have this and your bank does not list it",
     ]);
     expect(items.every((i) => i.answers.length <= 2)).toBe(true);
@@ -32,8 +32,20 @@ describe("needsYou", () => {
     expect(items[2].answers.map((a) => a.label)).toEqual(["One payment", "Two payments"]);
     expect(items[3].lines.map((l) => l.tag)).toEqual(["Your books", "Your bank"]);
     // Taking a transaction off the books is always a second click.
-    expect(items[1].answers[0].confirm).toBe(true);
+    expect(items[1].answers.map((x) => [x.id, !!x.confirm])).toEqual([["recheck", false], ["remove", true]]);
     expect(items[4].answers[0].confirm).toBe(true);
+  });
+
+  it("never says cancelled: a charge with no copy of the same amount shows the posted charges that could be it (R-701)", () => {
+    const tip = { ...posted("p9"), amount: 60 };
+    const stuck = { ...posted("p8", "The posted copy is already linked to a different deal."), amount: 71 };
+    const [n] = needsYou([], [taken("r3", { cancelled: true, candidates: [tip, stuck] })], []);
+    expect(n.question).toBe("Which posted charge replaced this one?");
+    expect(n.lines.map((l) => [l.tag, l.amount])).toEqual([["Taken back", 50], ["Posted", 60], ["Posted", 71]]);
+    expect(n.answers.map((x) => x.id)).toEqual(["swap:p9", "none"]);
+    expect(n.answers.some((x) => x.confirm)).toBe(false);
+    expect(n.blocked).toContain("different deal");
+    expect(JSON.stringify(needsYou([], [taken("r4", { cancelled: true })], []))).not.toMatch(/cancelled|did not move/);
   });
 
   it("leaves out what needs nothing from a person", () => {

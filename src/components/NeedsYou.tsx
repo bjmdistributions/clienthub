@@ -57,11 +57,27 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
     const lines: NeedLine[] = [{ tag: "Taken back", date: r.date, description: r.description, amount: r.amount, note: bookedAs(r.booked, r.category) }];
     for (const m of r.matches) lines.push({ tag: "Posted", date: m.date, description: m.description, amount: m.amount, note: bookedAs(m.booked, m.category) });
     const one = r.matches.length === 1 ? r.matches[0] : null;
-    if (r.matches.length === 0) {
+    // R-701 (Jack: "its trying to say my bank cancelled a charge b ut it didnt"): the bank only withdrew the row.
+    // A charge that posted for another amount (a tip, a hold) has no copy of the same amount, so the posted
+    // charges on the account around then are shown for him to pick, and nothing says the money did not move.
+    const cands = r.candidates ?? [];
+    if (r.matches.length === 0 && cands.length > 0) {
+      for (const m of cands) lines.push({ tag: "Posted", date: m.date, description: m.description, amount: m.amount, note: bookedAs(m.booked, m.category) });
       out.push({
-        key: `r:${r.id}`, kind: "retracted", question: "Your bank cancelled this charge",
-        detail: `${money(r.amount, r.direction)} on ${r.account}. No posted charge replaced it within ten days, so the money did not move.`,
-        lines, answers: [{ id: "remove", label: "Take it off the books", primary: true, confirm: true }],
+        key: `r:${r.id}`, kind: "retracted", question: "Which posted charge replaced this one?",
+        detail: `${money(r.amount, r.direction)} on ${r.account}. Your bank took it back, and no posted charge has the same amount. These posted on the account around then.`,
+        lines,
+        answers: [
+          ...cands.filter((m) => !m.blocked).map((m, i) => ({ id: `swap:${m.id}`, label: `${fmtAmount(m.amount)} on ${day(m.date)}`, primary: i === 0 })),
+          { id: "none", label: "None of these" },
+        ],
+        blocked: cands.find((m) => m.blocked)?.blocked ?? undefined,
+      });
+    } else if (r.matches.length === 0) {
+      out.push({
+        key: `r:${r.id}`, kind: "retracted", question: "Your bank took this charge back",
+        detail: `${money(r.amount, r.direction)} on ${r.account}. No posted charge on the account looks like it. If it went through, look at your bank again. If it never went through, take it off the books.`,
+        lines, answers: [{ id: "recheck", label: "Look at the bank again", primary: true }, { id: "remove", label: "Take it off the books", confirm: true }],
       });
     } else {
       out.push({
@@ -167,6 +183,12 @@ export default function NeedsYou({ data, onChanged, inline }: {
         } else if (what === "not") {
           await api.markTakeoverNotSame(r.id, id);
           done("Kept apart. That pair will not be asked about again.");
+        } else if (what === "none") {
+          for (const m of r.candidates ?? []) await api.markTakeoverNotSame(r.id, m.id);
+          done("Kept apart. Those will not be offered for this charge again.");
+        } else if (what === "recheck") {
+          await api.checkAgainstBank();
+          done("Your bank's list was read again. Anything it lists that was missing is in your books now.");
         } else {
           await api.removeCancelledTxn(r.id);
           done("Taken off the books. A copy was saved first.");

@@ -67,6 +67,12 @@ let retracted = [
   { id: "r1", date: "2026-11-08", amount: 58.2, direction: "out", description: "PINE STREET GRILL", account: ACCT, category: "meals", booked: true, cancelled: false,
     matches: [{ id: "r1p", date: "2026-11-10", amount: 68.2, description: "PINE STREET GRILL", category: "", booked: false, automatic: false, blocked: null }] },
   { id: "r2", date: "2026-10-20", amount: 129.99, direction: "out", description: "LAKESIDE TICKETS", account: ACCT, category: "gifts", booked: true, cancelled: true, matches: [] },
+  // R-701: taken back, and the charge posted for another amount (a tip), so there is no copy of the same amount.
+  { id: "r3", date: "2026-10-18", amount: 80, direction: "out", description: "HARBOR DINER", account: ACCT, category: "meals", booked: true, cancelled: true, matches: [],
+    candidates: [
+      { id: "r3a", date: "2026-10-20", amount: 96, description: "HARBOR DINER TOWNSVILLE", category: "", booked: false, automatic: false, blocked: null },
+      { id: "r3b", date: "2026-10-19", amount: 412.5, description: "NORTHSIDE PACKAGING", category: "supplies", booked: true, automatic: false, blocked: null },
+    ] },
 ];
 let declined: any[] = [
   { id: "missing:b1", txn_id: "b1", source: "plaid", reason: "missing", account_id: ACCT, posted_at: "2026-10-30", amount: 310, direction: "out", description: "CITY UTILITIES",
