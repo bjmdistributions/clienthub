@@ -156,7 +156,10 @@ jobs:
           # read, Apple's notarization check said yes); its re-run never got a runner ("not acquired by Runner
           # of type hosted"). Windows built. v0.16.274 carries the same code and superseded it. Dead ON PURPOSE
           # for the same reason as v0.16.81: never re-run.
-          allow="v0.12.1 v0.12.3 v0.14.5 v0.15.84 v0.15.131 v0.16.72 v0.16.81 v0.16.132 v0.16.133 v0.16.179 v0.16.260 v0.16.273"
+          # v0.16.275 (2026-12-01, R-697): GitHub never gave the macOS job a runner ("not acquired by
+          # Runner of type hosted", arm64 capacity) and cancelled it at 15 minutes; Windows built. v0.16.276
+          # carries the same commit's code and superseded it. Dead ON PURPOSE for the same reason as v0.16.81.
+          allow="v0.12.1 v0.12.3 v0.14.5 v0.15.84 v0.15.131 v0.16.72 v0.16.81 v0.16.132 v0.16.133 v0.16.179 v0.16.260 v0.16.273 v0.16.275"
           gh api --paginate "repos/$R/releases" --jq '.[] | select(.draft == false) | .tag_name' > published.txt
           echo "Published releases: $(wc -l < published.txt)"
           dead=""
