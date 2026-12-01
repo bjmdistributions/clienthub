@@ -636,6 +636,9 @@ function NewsletterTab() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const subjectRef = useRef<HTMLInputElement>(null);
   const lastFocusedRef = useRef<"subject" | "body">("body");
+  // R-702: the lots Inventory handed over with the body. When this newsletter goes out they are ticked
+  // Emailed there, so nobody has to remember to tick them by hand.
+  const [lotIds, setLotIds] = useState<string[]>([]);
 
   const defaultSubject = "Update from Ecliptr";
   // Signs off with the {sender_name} token rather than a "[Your name]" placeholder that
@@ -669,6 +672,11 @@ function NewsletterTab() {
     api.listScheduledSends().then(setScheduledSends);
     // Body/subject preloaded from Inventory → "Send to newsletter" (the product list is
     // already composed there). Falls back to the default greeting otherwise.
+    const rawLots = sessionStorage.getItem("newsletter_lot_ids");
+    if (rawLots) {
+      sessionStorage.removeItem("newsletter_lot_ids");
+      try { setLotIds((JSON.parse(rawLots) as unknown[]).map(String).filter(Boolean)); } catch { /* ignore malformed stash */ }
+    }
     const prefill = sessionStorage.getItem("newsletter_prefill_content");
     if (prefill) {
       sessionStorage.removeItem("newsletter_prefill_content");
@@ -877,6 +885,16 @@ function NewsletterTab() {
     }
   };
 
+  // R-702: tick Emailed on the lots this newsletter was written from. A lot deleted since is skipped.
+  const markLotsEmailed = async () => {
+    if (!lotIds.length) return;
+    const ids = lotIds;
+    setLotIds([]);
+    let n = 0;
+    for (const id of ids) { try { await api.updateLot(id, { sentEmail: true }); n++; } catch { /* gone since */ } }
+    if (n) toast(`${n} lot${n !== 1 ? "s" : ""} ticked Emailed in Inventory`);
+  };
+
   const handleSend = async () => {
     const count = validRecipients.length;
     if (!confirm(`Send to ${count} recipient${count !== 1 ? "s" : ""}? Each will receive an individual email. This cannot be undone.`)) return;
@@ -895,6 +913,7 @@ function NewsletterTab() {
       const nl = await api.saveNewsletter(null, subject, body);
       const result = await api.sendNewsletter(nl.id, validRecipients.map((c) => c.id), subject, body, attachmentPath, newsletterFrom);
       setSendResult(result);
+      if (result.sent > 0) markLotsEmailed();
       setSendProgress("");
       api.listNewsletters().then(setTemplates);
     } catch (e: any) {
@@ -935,6 +954,7 @@ function NewsletterTab() {
         subject, body, validRecipients.map((c) => c.id),
         intervalSeconds, scheduledAt, attachmentPath, batchPerHour,
       );
+      await markLotsEmailed(); // before startNew, which forgets the lots
       setShowSchedule(false);
       api.listScheduledSends().then(setScheduledSends);
       api.listNewsletters().then(setTemplates);
@@ -962,6 +982,7 @@ function NewsletterTab() {
     setBody(defaultBody);
     resetAudience();
     setAttachmentPath(null);
+    setLotIds([]);
     setAiPrompt("");
     setSendResult(null);
     setSendError(null);
@@ -1571,6 +1592,10 @@ function NewsletterTab() {
                 + Compose new
               </button>
             </div>
+          )}
+
+          {lotIds.length > 0 && (
+            <p className="mt-3 text-[12.5px] text-muted">{lotIds.length} lot{lotIds.length !== 1 ? "s" : ""} from Inventory will be ticked Emailed when this goes out.</p>
           )}
 
           {sendResult && (

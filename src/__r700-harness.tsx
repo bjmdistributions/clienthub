@@ -30,6 +30,7 @@ const LOTS = [
   if (cmd === "list_warehouse_buys") return { stock: [], coming: [] };
   if (cmd === "media_base_dir") return "C:/fixture";
   if (cmd === "list_inventory") return LOTS;
+  if (cmd === "get_newsletter_product_template") return { intro: "New lots this week.", outro: "Reply to this email to buy.", lot_format: "{title}: {units} units, {price_per_unit}" };
   if (cmd.startsWith("list_")) return [];
   if (cmd.startsWith("get_") || cmd.endsWith("_config")) return {};
   return [];

@@ -436,8 +436,7 @@ export default function InventoryView() {
   // "Send to newsletter": build the body from the editable template + selected lots,
   // preselect buyers in those categories, and drop the user into the Newsletter screen
   // with everything preloaded (mirrors the Clients-view "Email" bulk action).
-  const sendSelectedToNewsletter = async () => {
-    const chosen = picked;
+  const sendToNewsletter = async (chosen: Lot[]) => {
     if (!chosen.length) return;
     try {
       const tmpl = await api.getNewsletterProductTemplate();
@@ -455,6 +454,8 @@ export default function InventoryView() {
       )];
       sessionStorage.setItem("newsletter_preselect_categories", JSON.stringify(cats));
       sessionStorage.setItem("newsletter_prefill_content", JSON.stringify({ subject, body }));
+      // R-702: the Newsletter screen ticks these lots Emailed when the newsletter goes out.
+      sessionStorage.setItem("newsletter_lot_ids", JSON.stringify(chosen.map((l) => l.id)));
       exitSelect();
       window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "newsletter" }));
     } catch (e: any) { toast(String(e), "error"); }
@@ -540,6 +541,14 @@ export default function InventoryView() {
   };
 
   const startAdd = () => { setEditing(null); setPrefill(null); setShowForm(true); };
+  // R-702: per category, how many lots it has and which available ones have not been emailed yet ("to send").
+  // Counted over every lot, not the filtered list, so a category's number is the same under any tab.
+  const needsEmail = (l: Lot) => l.status === "available" && !l.sent_email;
+  const catLots = (c: string) => lots.filter((l) => lotCategories(l.details_json, l.category).includes(c));
+  const categoryChips = categoryOptions
+    .map((c) => ({ name: c, total: catLots(c).length, toSend: catLots(c).filter(needsEmail).length }))
+    .filter((c) => c.total > 0 || c.name === categoryFilter);
+  const catToSend = categoryFilter === "all" ? [] : catLots(categoryFilter).filter(needsEmail);
   // The ticked lots that are in the list as it is filtered now. Every bulk action works on these.
   const picked = filtered.filter((l) => selected.has(l.id));
   // The tab bar is one choice over three older switches: a status, "need renewing", or "to fix".
@@ -649,6 +658,33 @@ export default function InventoryView() {
         { id: "fix", label: "To fix", count: attentionCount, countTone: "draft", title: "Missing photos, price, category, or media that hasn’t synced across devices" },
       ]} />
 
+      {/* R-702: categories are buttons, not a dropdown. Each says how many of its available lots have not been
+          emailed yet. Pressing one shows that category, and one more press sends those lots to the newsletter. */}
+      {categoryChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          <button className={`ui-opt ${categoryFilter === "all" ? "on" : ""}`} onClick={() => setCategoryFilter("all")}>All categories</button>
+          {categoryChips.map((c) => (
+            <button key={c.name} className={`ui-opt ${categoryFilter === c.name ? "on" : ""}`}
+              title={c.toSend ? `${c.toSend} available lot${c.toSend !== 1 ? "s" : ""} not emailed yet` : "No available lots here are waiting to be emailed"}
+              onClick={() => setCategoryFilter(categoryFilter === c.name ? "all" : c.name)}>
+              {c.name}{c.toSend > 0 && <span className="ml-1.5 font-normal tabular-nums opacity-70">{c.toSend} to send</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {categoryFilter !== "all" && (
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <Button variant="ink" icon={<Mail size={14} />} disabled={!catToSend.length} onClick={() => sendToNewsletter(catToSend)}>
+            {catToSend.length ? `Send ${catToSend.length} to newsletter` : "Nothing to send"}
+          </Button>
+          <span className="text-[13px] text-muted">
+            {catToSend.length
+              ? `The available ${categoryFilter} lots not emailed yet. They are ticked Emailed when the newsletter goes out.`
+              : `No available ${categoryFilter} lots are waiting to be emailed.`}
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2.5 mb-4">
         {/* Search */}
         <label className="ui-search flex-1 min-w-[200px]">
@@ -658,13 +694,6 @@ export default function InventoryView() {
             <button onClick={() => setSearch("")} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>
           )}
         </label>
-
-        {/* Category filter */}
-        <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}
-          className="ui-btn max-w-[170px]">
-          <option value="all">All categories</option>
-          {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
 
         {/* Tag filter (R-310) — only once something is tagged; an empty filter is noise. */}
         {tagOptions.length > 0 && (
@@ -735,7 +764,7 @@ export default function InventoryView() {
             <button onClick={() => {
               window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: picked.map((l) => l.id) }));
             }} className="ui-btn ui-btn-sm"><Send size={12} /> Share WA</button>
-            <button onClick={sendSelectedToNewsletter} className="ui-btn ui-btn-sm ui-btn-ink"><Mail size={12} /> Send to newsletter</button>
+            <button onClick={() => sendToNewsletter(picked)} className="ui-btn ui-btn-sm ui-btn-ink"><Mail size={12} /> Send to newsletter</button>
           </div>
         )}
 
