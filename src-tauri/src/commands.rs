@@ -21747,6 +21747,9 @@ fn plaid_copies(
         removed.contains(&c.id)
             || pend == Some(c.id.as_str())
             || (!incoming_pending && stamp(c).and_then(|v| v.get("pnd").and_then(|p| p.as_bool())).unwrap_or(false))
+            // R-701: a row the bank already took back is being replaced too, whatever its pending flag says and
+            // whichever connection brought it in. Counted as a copy, it held the real posted transaction out.
+            || stamp(c).is_some_and(|v| v.get("rtr").is_some_and(|r| !r.is_null()))
     };
     let own = |c: &crate::bank_dedup::TxnRow| -> bool {
         !pacct.is_empty()
@@ -23795,6 +23798,17 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
                 let a = bank[*bi].account.as_str();
                 if !import_all && !crate::bank_declined::import_trusted(lacking.get(a).copied().unwrap_or(0), posted_on(a)) { continue; }
                 (crate::bank_declined::row_id(crate::bank_declined::MISSING, &bank[*bi].id), "import")
+            }
+            // R-701: its id was removed, and a row the bank took back stands in its place: the exact-copy clean-up
+            // removed the bank's real transaction, he did not. It comes back, and the booking moves onto it below.
+            // Never one this computer knows he removed by hand.
+            Finding::Missing { bank: bi, removed_before: true } => {
+                let b = &bank[*bi];
+                if !crate::bank_declined::replaces_taken_back(b, &ledger) { continue; }
+                let by_hand = pool().get().ok().is_some_and(|c| c.query_row(
+                    "SELECT 1 FROM bank_txn_deleted_backup WHERE id=?1 AND reason IN ('manual','bank_cancelled')", [&b.id], |_| Ok(())).is_ok());
+                if by_hand { continue; }
+                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &b.id), "import")
             }
             Finding::Differs { ledger: li, .. } => (crate::bank_declined::row_id(crate::bank_declined::DIFFERS, &ledger[*li].id), "use_bank"),
             _ => continue,
@@ -33961,6 +33975,15 @@ mod r437_plaid_copy_tests {
         // A legacy row with no provenance at all is a copy too.
         let legacy = TxnRow { id: "bt_legacy".into(), ..Default::default() };
         assert!(skipped(vec![legacy], &incoming("new2", "acctNew", false), false, "acctNew", None, &[]));
+    }
+
+    #[test]
+    fn a_row_the_bank_took_back_never_holds_the_posted_transaction_out() {
+        // R-701: booked through the old connection, taken back (no pending flag on it), then posted through the
+        // reconnected one with the same text. It was held back as a copy and the books never got the real one.
+        let mut taken = row("old1", "acctOld", false);
+        taken.raw_json = r#"{"pa":"acctOld","tid":"old1","rtr":"2026-11-10T10:00:00Z"}"#.into();
+        assert!(!skipped(vec![taken], &incoming("new1", "acctNew", false), false, "acctNew", None, &[]));
     }
 
     #[test]

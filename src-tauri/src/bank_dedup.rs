@@ -815,9 +815,21 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
     let mut review: Vec<Value> = Vec::new();
     let mut removed: HashSet<usize> = HashSet::new();
 
+    // R-701 (Jack, 2026-12-01: "its trying to say my bank cancelled a charge b ut it didnt ... then i get duplicate
+    // questions about bringing stuff back"). A row the bank took back is not a copy of the posted row that replaced
+    // it, and neither is a pending row: the posted row is the payment, and the other one is on its way out. Ranked as
+    // copies, the booked one won, so the bank's real posted transaction was removed, the taken-back row was left
+    // with nothing to pair with (it read "cancelled"), and Check against bank then asked to bring the posted one
+    // back, which the next clean-up removed again. A taken-back row is never in this plan, and a pending row is
+    // never held against a posted one: `takeover_pairs` moves the booking onto the posted row instead.
+    let flags: Vec<(bool, bool)> = rows.iter().map(|r| pending_and_retracted(&r.raw_json)).collect();
     let mut buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, r) in rows.iter().enumerate() {
+        if flags[i].1 { continue; }
         buckets.entry(fingerprint(&acct_of(&r.account), r)).or_default().push(i);
+    }
+    for idxs in buckets.values_mut() {
+        if idxs.iter().any(|&i| !flags[i].0) { idxs.retain(|&i| !flags[i].0); }
     }
 
     for idxs in buckets.values() {
@@ -945,7 +957,7 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
     // to the cent, dates within five days, no disagreeing detail.
     let mut by_ref: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, r) in rows.iter().enumerate() {
-        if removed.contains(&i) { continue; }
+        if removed.contains(&i) || flags[i].1 { continue; } // R-701: never a taken-back row
         if let Some((kind, val)) = bank_txn_reference(&r.desc) {
             by_ref.entry(format!("{}|{}|{:.2}|{}|{}", acct_of(&r.account).to_lowercase(), r.dir, r.amount, kind, val))
                 .or_default().push(i);
@@ -963,6 +975,7 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
             continue;
         }
         let (a, b) = (&rows[idxs[0]], &rows[idxs[1]]);
+        if flags[idxs[0]].0 != flags[idxs[1]].0 { continue; } // R-701: a pending row and a posted one are a settle, not copies
         if day_gap(&a.date, &b.date).map_or(true, |d| d > 5) { continue; }
         let (pa, pb) = (meta(&a.raw_json).pa, meta(&b.raw_json).pa);
         // Two views: two connections, or — when a connection is unknown — two labels. The same
@@ -1493,6 +1506,35 @@ mod tests {
         assert!(!by["hold"].cancelled);
         assert!(by["gone"].matches.is_empty() && by["gone"].cancelled);
         assert!(by["wait"].matches.is_empty() && !by["wait"].cancelled);
+    }
+
+    #[test]
+    fn the_posted_row_is_never_removed_as_a_copy_of_a_taken_back_or_pending_row() {
+        // R-701: his utility debit. Booked while pending on the old connection, taken back, then posted with the
+        // same date, amount, text and trace number through the reconnected one.
+        let chk = "BUSINESS CHECKING \u{00b7}\u{00b7}1111";
+        let memo = "ORIG CO NAME:SAMPLE POWER CO TRACE#:091000019999999 EED:261110";
+        let taken = raw(booked(row("old", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-09T00:00:00Z"), "utilities"), "pa_old", false, true);
+        let posted = raw(row("new", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-12T00:00:00Z"), "pa_new", false, false);
+        let p = plan(&[taken.clone(), posted.clone()], &HashMap::new(), false);
+        assert!(p.groups.is_empty() && p.review.is_empty(), "the clean-up leaves both alone");
+        // The booking moves onto the posted row instead, by itself.
+        let t = takeover_pairs(&[taken.clone(), posted.clone()], &HashMap::new());
+        assert_eq!(t.len(), 1);
+        assert!(t[0].automatic && t[0].from_id == "old" && t[0].to_id == "new");
+        // Still pending, booked, beside the posted row from another connection: not copies either.
+        let pending = raw(booked(row("pnd", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-09T00:00:00Z"), "utilities"), "pa_old", true, false);
+        assert!(plan(&[pending.clone(), posted.clone()], &HashMap::new(), false).groups.is_empty());
+        // The same trace number on a moved date (the second pass) leaves them alone too.
+        let moved = TxnRow { date: "2026-11-12".into(), ..posted.clone() };
+        assert!(plan(&[taken.clone(), moved.clone()], &HashMap::new(), false).groups.is_empty());
+        assert!(plan(&[pending, moved], &HashMap::new(), false).groups.is_empty());
+        // Two posted rows through two connections are still one payment seen twice: one goes.
+        let twin = raw(row("twin", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-13T00:00:00Z"), "pa_old", false, false);
+        let p = plan(&[taken, posted, twin], &HashMap::new(), false);
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!(p.groups[0].remove.len(), 1);
+        assert!(!p.groups[0].remove.contains(&"old".to_string()), "never the taken-back row");
     }
 
     #[test]

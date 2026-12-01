@@ -304,6 +304,16 @@ pub fn import_trusted(missing: usize, posted: usize) -> bool {
     missing <= std::cmp::max(10, posted / 5)
 }
 
+/// R-701 (Jack, 2026-12-01: "then i get duplicate questions about bringing stuff back"): a posted transaction the
+/// bank lists, whose own id was removed from the books, while the books still hold a row the bank took back for the
+/// same amount, on the same account and the same way, within five days. That removal was the exact-copy clean-up
+/// keeping the taken-back row and deleting the bank's real one (fixed in `bank_dedup::plan`), not a person's choice,
+/// so the transaction is brought back without asking and the booking moves onto it.
+pub fn replaces_taken_back(b: &BankTxn, ledger: &[LedgerTxn]) -> bool {
+    ledger.iter().any(|l| l.retracted && l.account == b.account && l.direction == b.direction
+        && cents(l.amount) == cents(b.amount) && days_apart(&l.date, &b.date) <= 5)
+}
+
 pub fn compare_paired(bank: &[BankTxn], ledger: &[LedgerTxn], removed: &std::collections::HashSet<String>,
                       fed_pas: &std::collections::HashSet<String>) -> Paired
 {
@@ -382,6 +392,21 @@ mod tests {
     fn b(id: &str, date: &str, amount: f64, memo: &str) -> BankTxn {
         BankTxn { id: id.into(), account: "Checking ··1111".into(), date: date.into(), amount, direction: "out".into(), memo: memo.into(), cols: Map::new() }
     }
+    #[test]
+    fn a_removed_posted_row_comes_back_when_a_taken_back_row_stands_in_its_place() {
+        // R-701: only a taken-back row of the same amount, account and way, within five days, proves it.
+        let bank = b("btpl_new", "2026-11-10", 265.92, "SAMPLE POWER CO");
+        let mut taken = l("btpl_old", "2026-11-10", 265.92, "SAMPLE POWER CO", "plaid");
+        assert!(!replaces_taken_back(&bank, &[taken.clone()]), "a row the bank still stands behind proves nothing");
+        taken.retracted = true;
+        assert!(replaces_taken_back(&bank, &[taken.clone()]));
+        assert!(!replaces_taken_back(&b("x", "2026-11-10", 265.93, "SAMPLE POWER CO"), &[taken.clone()]), "a cent off");
+        assert!(!replaces_taken_back(&b("x", "2026-11-20", 265.92, "SAMPLE POWER CO"), &[taken.clone()]), "too far apart");
+        let mut other = bank.clone();
+        other.account = "Other \u{00b7}\u{00b7}9999".into();
+        assert!(!replaces_taken_back(&other, &[taken]), "another account");
+    }
+
     fn l(id: &str, date: &str, amount: f64, memo: &str, source: &str) -> LedgerTxn {
         LedgerTxn { id: id.into(), account: "Checking ··1111".into(), date: date.into(), amount, direction: "out".into(), memo: memo.into(), source: source.into(), pending: false, retracted: false, pa: "link1".into() }
     }
