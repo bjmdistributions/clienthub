@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Paperclip, Search, Truck } from "lucide-react";
-import { api, type FreightBooking, type LogisticsCompletion, type Me } from "../lib/api";
+import { api, type DealFlow, type FreightBooking, type FreightDraftRow, type LogisticsCompletion, type Me } from "../lib/api";
 import { loadTime24 } from "../lib/time24";
 import { localDay } from "../lib/format";
 import { can, isAdmin, isLogisticsOnly } from "../lib/permissions";
@@ -170,6 +170,13 @@ function BoardColumn({ col, loads, searching, onOpen, canPay }: { col: (typeof B
   );
 }
 
+/** R-704: "New load, saved Dec 1 by Sam". */
+function draftLine(d: FreightDraftRow): string {
+  const what = d.kind === "new" ? "New load" : d.kind === "buy" ? `Buy ${d.label}`.trim() : `Deal ${d.label}`.trim();
+  const day = d.updated_at ? new Date(d.updated_at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+  return [what, day && `saved ${day}${d.updated_by_name ? ` by ${d.updated_by_name}` : ""}`].filter(Boolean).join(", ");
+}
+
 export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   const logisticsOnly = isLogisticsOnly(me);
   // R-415: every shipment, for the business. The server reads it for an admin, or for someone who
@@ -206,7 +213,9 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   const [open, setOpen] = useState<FreightBooking | null>(null);
   // R-584: New load, a load with no deal, while the setting is on and this person may send a deal.
   const [canSend, setCanSend] = useState(false);
-  const [sending, setSending] = useState(false);
+  // R-704: New load, or a saved draft opened again (a buy's or a deal's draft opens that buy's or deal's send).
+  const [sending, setSending] = useState<false | { flow?: DealFlow; buy?: { id: string; name: string } }>(false);
+  const [drafts, setDrafts] = useState<FreightDraftRow[]>([]);
   const [openStep, setOpenStep] = useState<LoadStep | undefined>(undefined);
 
   const load = useCallback(async () => {
@@ -216,6 +225,8 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
       setCompleted(r.completed ?? []);
       setCanSend(r.can_send_load === true);
       setError("");
+      // Someone who cannot send a load, or a server older than R-704, has no drafts to show.
+      api.logistics.drafts.list().then((d) => setDrafts(d.drafts ?? [])).catch(() => setDrafts([]));
     } catch (e) {
       setError(String(e));
       setRows((prev) => prev ?? []);
@@ -223,6 +234,14 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   }, []);
   const loadDone = useCallback(async () => {
     try { setDoneRows((await api.logistics.list({ includeDone: true })).bookings); } catch { /* the main list already says if the server is unreachable */ }
+  }, []);
+
+  /** R-704: open a draft again on the screen it was saved from. */
+  const openDraft = useCallback(async (d: FreightDraftRow) => {
+    if (d.kind === "new") { setSending({}); return; }
+    if (d.kind === "buy") { setSending({ buy: { id: d.key, name: d.label } }); return; }
+    try { setSending({ flow: await api.getDealFlow(d.key) }); }
+    catch (e) { toast(String(e), "error"); }
   }, []);
 
   /** Open a load, on a step when another screen names one (Bills opens it on Pay). Reads the server's copy: it has the paperwork. */
@@ -327,7 +346,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
           <Search size={14} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search load number, place, carrier, BOL or PRO" aria-label="Search bookings" style={{ width: "100%" }} />
         </label>
-        {canSend && <Button variant="ink" onClick={() => setSending(true)}>New load</Button>}
+        {canSend && <Button variant="ink" onClick={() => setSending({})}>New load</Button>}
       </>) : undefined}
       tabs={<Tabs label="Logistics views" value={tab} onChange={(id) => { setTab(id as typeof tab); if (id !== "carriers") setCarrierId(undefined); }} tabs={tabs} />}
     />
@@ -370,6 +389,25 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
 
       {/* R-401: his own pay, only when he is the one being paid. Nothing about what a customer was charged. */}
       <YourPayCard />
+
+      {/* R-704: loads saved before they were sent, so a draft is never out of sight. */}
+      {drafts.length > 0 && (
+        <section aria-label="Drafts">
+          <h3 className="m-0 text-[16px] font-medium text-ink">Drafts</h3>
+          <p className="m-0 mt-0.5 text-[13px] text-muted">Loads you saved and have not sent to logistics yet.</p>
+          <div className="mt-2 border-t border-line">
+            {drafts.map((d) => (
+              <div key={`${d.kind}:${d.key}`} className="flex items-center gap-3 py-2.5 border-b border-line min-w-0">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-medium text-ink truncate">{d.pickup_name || "No pickup yet"} to {d.delivery_name || "no delivery yet"}</div>
+                  <div className="text-[13px] text-muted truncate">{draftLine(d)}</div>
+                </div>
+                <Button onClick={() => openDraft(d)}>Continue</Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {error && (
         <div className="flex items-center justify-between gap-3 rounded-xl bg-warning-bg px-4 py-3 text-[14px] text-warning-ink" role="alert">
@@ -431,7 +469,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
       </div>
 
       {/* R-692: New load is the full Send to logistics screen, with no deal or buy behind it. */}
-      {sending && <SendToLogistics onClose={() => setSending(false)} onSent={() => { setSending(false); load(); }} />}
+      {sending && <SendToLogistics flow={sending.flow} buy={sending.buy} onClose={() => { setSending(false); load(); }} onSent={() => { setSending(false); load(); }} />}
 
       {open && (
         <LogisticsBookingForm

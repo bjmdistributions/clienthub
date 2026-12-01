@@ -271,6 +271,8 @@ const SECTIONS: { id: string; key: SectionKey | "notes" | "moving"; title: strin
   { id: "stl-notes", key: "notes", title: "Note and files" },
 ];
 
+/** R-704: where a saved load is found again. */
+const DRAFT_SAVED = "Draft saved. It is under Drafts on the Logistics page.";
 const listWords = (l: string[]) => (l.length <= 1 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`);
 const timeOf = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? "" : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(); };
 
@@ -388,7 +390,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
     if (busy) return;
     // Nothing typed is lost: a send form with changes is kept as a draft on the way out.
     if (!moving && dirty && !(isBlank(form) && files.length === 0)) {
-      if (await saveDraft()) { toast("Draft saved"); onClose(); }
+      if (await saveDraft()) { toast(DRAFT_SAVED); onClose(); }
       return;
     }
     onClose();
@@ -518,7 +520,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
               <span className="hidden lg:inline text-[12px] text-muted">{busy === "save" ? "Saving..." : dirty ? "Changes not saved" : savedLine}</span>
             )}
             {!moving && (
-              <button type="button" onClick={saveDraft} disabled={!ready || !!busy || !dirty} className="ui-btn">
+              <button type="button" onClick={async () => { if (await saveDraft()) toast(DRAFT_SAVED); }} disabled={!ready || !!busy || !dirty} className="ui-btn">
                 {busy === "save" ? "Saving..." : "Save draft"}
               </button>
             )}

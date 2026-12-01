@@ -4272,6 +4272,12 @@ export interface FreightDraft {
   updated_by_name: string;
   files: { id: string; name: string; mime: string; size: number }[];
 }
+/** R-704: one load saved before it was sent, as the Drafts list on Logistics shows it. `key` is what the draft calls
+ *  take ("new", a deal's id or a buy's id); `label` is the deal's invoice number or the buy's name. */
+export interface FreightDraftRow {
+  key: string; kind: "new" | "deal" | "buy"; label: string; updated_at: string; updated_by_name: string;
+  pickup_name: string; pickup_address: string; delivery_name: string; delivery_address: string; pickup_date: string;
+}
 /** R-551: where a buy's trucks go (the supplier is the pickup, the company the delivery). */
 export type BuyPrefill = Omit<FreightPrefill, "pickup_options">;
 
@@ -4989,6 +4995,8 @@ export const api = {
     /** R-651: the deal's saved Send to logistics form (null when there is none), kept on the server for every device.
      *  R-692: the key is a deal's id, a buy's id, or "new" for this person's New load. */
     drafts: {
+      /** R-704: every draft this person can open again, newest first. */
+      list: () => logisticsRequest<{ drafts: FreightDraftRow[] }>("GET", "/api/logistics/drafts"),
       get: (dealFlowId: string) =>
         logisticsRequest<{ draft: FreightDraft | null }>("GET", `/api/logistics/drafts/${encodeURIComponent(dealFlowId)}`),
       save: (dealFlowId: string, body: object) =>
