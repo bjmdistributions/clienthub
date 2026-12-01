@@ -107,6 +107,9 @@ jobs:
 
   build-mac:
     needs: create-release
+    # TEST ONLY (tag v0.16.277-rc1, never on main): skip the first Mac leg so the second,
+    # on macos-15-intel, has to build.
+    if: false
     permissions:
       contents: write
     uses: ./.github/workflows/build-leg.yml
