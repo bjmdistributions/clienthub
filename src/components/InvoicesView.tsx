@@ -1,12 +1,15 @@
-import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Plus, RotateCcw, Search, Send, Trash2, X, XCircle } from "lucide-react";
+import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Plus, RotateCcw, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, Client, Invoice, LineItem, PaymentMethod, LineItemTemplate, Payment, CompanyInfo, InvoiceTemplate, DealFlow, type BuyBrief, type PurchaseRow } from "../lib/api";
+import { api, Client, Invoice, LineItem, PaymentMethod, LineItemTemplate, Payment, CompanyInfo, InvoiceTemplate, DealFlow, type BuyBrief, type ManifestGridSheet, type PurchaseRow } from "../lib/api";
 import { canSeePayments } from "../lib/dealPayments";
 import { chargingOf, invoiceCost, invoiceCostLines } from "../lib/buyLoads";
 import { useSessionMe } from "../lib/useSessionMe";
 import { parseLineItems, queryTokens, matchesAllTokens, matchingItems, describeItem, isNoiseItem } from "../lib/itemSearch";
 import { fmtAmount, localDay, projectedCostOf } from "../lib/format";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { changeRate, type TakenLine } from "../lib/invoiceImport";
+import InvoiceImport from "./InvoiceImport";
 
 import RecurringView from "./RecurringView";
 import InvoicePreview, { DEFAULT_INVOICE_TEMPLATE } from "./InvoicePreview";
@@ -84,6 +87,9 @@ function FlowDots({ stage }: { stage?: string | null }) {
 }
 
 const inp = "border border-line-3 bg-transparent px-3 h-10 rounded-lg text-[14px] w-full focus:outline-none focus:border-ink transition-colors duration-150";
+// R-697: what a dropped invoice can be. Excel or a PDF with real text; CSV and the rest read the same way.
+const IMPORT_EXTS = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv", "txt", "pdf"];
+const IMPORT_FILE = new RegExp(`\\.(${IMPORT_EXTS.join("|")})$`, "i");
 
 export default function InvoicesView() {
   const [invoices, setInvoices]         = useState<Invoice[]>([]);
@@ -652,7 +658,8 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
   // A line from the warehouse packer carries `wh` (which section it came from) while the
   // form is open, so saving can take exactly what the invoice ends up carrying off the
   // shelf. It never reaches the stored invoice — see plainLines.
-  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag })[]>(() => {
+  // `tick` (R-697) marks a line for a price change together; plainLines leaves it off the stored invoice.
+  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag; tick?: boolean })[]>(() => {
     if (initial) {
       const parsed: LineItem[] = JSON.parse(initial.line_items_json || "[]");
       return parsed.length ? parsed : [{ description: "", qty: 1, rate: 0, amount: 0 }];
@@ -740,6 +747,58 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
     (copy[i] as any)[field] = val;
     if (field === "qty" || field === "rate") copy[i].amount = (copy[i].qty || 0) * (copy[i].rate || 0);
     setItems(copy);
+  };
+
+  // R-697: lines from someone else's invoice. A dropped or chosen file opens as a sheet (InvoiceImport);
+  // the lines he ticks there come in ticked, ready for a price change together.
+  const [sheet, setSheet] = useState<{ title: string; sheets: ManifestGridSheet[] } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [dragOn, setDragOn] = useState(false);
+  const [changeBy, setChangeBy] = useState(0);
+  const [changeUnit, setChangeUnit] = useState<"$" | "%">("$");
+  const readFile = async (path: string) => {
+    setReading(true);
+    try {
+      const sheets = await api.manifestGrid(path);
+      setSheet({ title: (path.split(/[/\\]/).pop() || path).replace(/\.[^.]+$/, ""), sheets });
+    } catch (e: any) { toast(String(e), "error"); }
+    setReading(false);
+  };
+  const browseFile = async () => {
+    const f = await openDialog({ multiple: false, filters: [{ name: "Invoice", extensions: IMPORT_EXTS }] });
+    if (typeof f === "string") readFile(f);
+  };
+  useEffect(() => {
+    let un: (() => void) | undefined;
+    let cancelled = false;
+    getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter" || p.type === "over") setDragOn(true);
+      else if (p.type === "leave") setDragOn(false);
+      else if (p.type === "drop") {
+        setDragOn(false);
+        const file = p.paths.find((path) => IMPORT_FILE.test(path));
+        if (file) readFile(file);
+        else if (p.paths.length) toast("That file can't be read. Drop an Excel file or a PDF.", "error");
+      }
+    }).then((fn) => { if (cancelled) fn(); else un = fn; }).catch(() => {});
+    return () => { cancelled = true; if (un) un(); };
+  }, []);
+  const addTaken = (taken: TakenLine[]) => {
+    // The blank line a new invoice opens with gives way to them.
+    const kept = items.filter((it) => it.description.trim() || it.amount || it.wh || it.dl);
+    setItems([...kept, ...taken.map((l) => ({ ...l, tick: true }))]);
+    setSheet(null);
+    toast(`${taken.length} ${taken.length === 1 ? "line" : "lines"} added`);
+  };
+  const tickedCount = items.filter((it) => it.tick).length;
+  const changePrice = (dir: 1 | -1) => {
+    if (!(changeBy > 0)) { toast("Type how much to change the price by.", "error"); return; }
+    setItems(items.map((it) => {
+      if (!it.tick) return it;
+      const rate = changeRate(it.rate || 0, changeBy, changeUnit, dir);
+      return { ...it, rate, amount: (it.qty || 0) * rate };
+    }));
   };
 
   // Standing clause config. The 24-hour notice is display-only here (it is a standing
@@ -902,6 +961,15 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
 
   return (
     <div className="flex flex-col xl:flex-row gap-5 items-start mb-4">
+      {dragOn && !sheet && (
+        <div className="fixed inset-0 z-40 bg-surface/80 flex items-center justify-center pointer-events-none">
+          <div className="rounded-2xl border-2 border-dashed border-ink bg-surface px-8 py-6 text-center">
+            <p className="text-[15px] font-medium text-ink">Drop to take lines from this invoice</p>
+            <p className="text-[12px] text-muted mt-1">Excel or a PDF. You pick the columns and rows next.</p>
+          </div>
+        </div>
+      )}
+      {sheet && <InvoiceImport sheets={sheet.sheets} title={sheet.title} onAdd={addTaken} onClose={() => setSheet(null)} />}
       <div className="w-full xl:flex-1 min-w-0 bg-surface border border-line rounded-xl p-6">
       <div className="flex justify-between items-center mb-5">
         <h3 className="text-[14px] font-medium text-ink">{initial ? "Edit invoice" : "New invoice"}</h3>
@@ -1096,15 +1164,23 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
 
       {/* Line items */}
       <div className="mb-5">
-        <div className="grid grid-cols-12 gap-2 text-[12.5px] font-medium text-muted mb-2 px-1">
-          <div className="col-span-6">Description</div>
-          <div className="col-span-1">Qty</div>
-          <div className="col-span-2">Rate</div>
-          <div className="col-span-2">Amount</div>
-          <div className="col-span-1"></div>
+        <div className="flex items-center gap-2.5 mb-2">
+          <input type="checkbox" className="cc-check flex-shrink-0" checked={items.length > 0 && tickedCount === items.length}
+            onChange={() => { const all = tickedCount === items.length; setItems(items.map((it) => ({ ...it, tick: !all }))); }}
+            aria-label={tickedCount === items.length ? "Untick every line" : "Tick every line"} />
+          <div className="grid grid-cols-12 gap-2 text-[12.5px] font-medium text-muted px-1 flex-1 min-w-0">
+            <div className="col-span-6">Description</div>
+            <div className="col-span-1">Qty</div>
+            <div className="col-span-2">Rate</div>
+            <div className="col-span-2">Amount</div>
+            <div className="col-span-1"></div>
+          </div>
         </div>
         {items.map((it, i) => (
-          <div key={i} className="grid grid-cols-12 gap-2 mb-1.5">
+          <div key={i} className="flex items-center gap-2.5 mb-1.5">
+          <input type="checkbox" className="cc-check flex-shrink-0" checked={!!it.tick}
+            onChange={() => setItems(items.map((x, j) => (j === i ? { ...x, tick: !x.tick } : x)))} aria-label={`Tick line ${i + 1}`} />
+          <div className="grid grid-cols-12 gap-2 flex-1 min-w-0">
             <input className="col-span-6 border border-line px-3 h-9 rounded-lg text-[13px] focus:outline-none focus:border-ink transition-colors duration-150"
               value={it.description} onChange={(e) => updateItem(i, "description", e.target.value)} />
             <NumberInput className="col-span-1 border border-line px-2 h-9 rounded-lg text-[13px] text-center focus:outline-none focus:border-ink transition-colors duration-150"
@@ -1122,11 +1198,16 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
               <Trash2 size={13} />
             </button>
           </div>
+          </div>
         ))}
-        <div className="flex items-center gap-3 mt-2">
+        <div className="flex items-center gap-3 mt-2 flex-wrap">
           <button onClick={() => setItems([...items, { description: "", qty: 1, rate: 0, amount: 0 }])}
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150">
             <Plus size={13} /> Add line
+          </button>
+          <button onClick={browseFile} disabled={reading} title="Take lines from someone else's invoice. You can also drop the file onto this screen."
+            className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150 disabled:opacity-50">
+            <Upload size={13} /> {reading ? "Reading..." : "Lines from a file"}
           </button>
           {templates.length > 0 && (
             <div className="flex items-center gap-1.5">
@@ -1140,6 +1221,24 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
             </div>
           )}
         </div>
+        {/* R-697: the ticked lines' price changed together, by dollars or a percent of each line's rate. */}
+        {items.some((it) => it.description.trim() || it.rate) && (
+          <div className="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-line-2 text-[13px]">
+            {tickedCount === 0 ? (
+              <span className="text-muted">Tick lines to change their price together.</span>
+            ) : (
+              <>
+                <span className="text-ink">Change the price of {tickedCount} ticked {tickedCount === 1 ? "line" : "lines"} by</span>
+                <NumberInput value={changeBy || ""} onValue={(n) => setChangeBy(n)} aria-label="How much"
+                  className="w-20 h-8 px-2 border border-line rounded-lg text-[13px] tabular-nums bg-surface focus:outline-none focus:border-ink" />
+                <button type="button" className={`ui-opt ${changeUnit === "$" ? "on" : ""}`} onClick={() => setChangeUnit("$")}>$ each</button>
+                <button type="button" className={`ui-opt ${changeUnit === "%" ? "on" : ""}`} onClick={() => setChangeUnit("%")}>%</button>
+                <button type="button" className="ui-btn" onClick={() => changePrice(1)}>Raise</button>
+                <button type="button" className="ui-btn" onClick={() => changePrice(-1)}>Lower</button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Return policy (R-162). Sits directly above Notes because it is a term, not an
