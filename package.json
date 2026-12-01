@@ -1,6 +1,6 @@
 {
   "name": "clienthub",
-  "version": "0.16.277",
+  "version": "0.16.278",
   "private": true,
   "type": "module",
   "scripts": {
