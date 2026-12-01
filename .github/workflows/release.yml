@@ -73,112 +73,90 @@ jobs:
             core.info(`Created draft ${data.id} for ${tag}`);
             return String(data.id);
 
-  build:
+  # The builds. Each one is build-leg.yml, called with the machine to run on.
+  #
+  # R-698 (2026-12-01): the Mac build used to be one job on `macos-latest`. Since 2026-11-16
+  # GitHub seven times never gave that job a machine ("The job was not acquired by Runner of
+  # type hosted even after multiple attempts", cancelled at 15 minutes with no steps run),
+  # and v0.16.260, v0.16.273 (its re-runs), v0.16.275 and v0.16.276 published nothing because
+  # of it. `macos-latest` is one pool of machines (macOS 26 arm64). A probe on 2026-12-01
+  # (apple-check.yml, job `runners`) had macos-15, macos-15-intel and macos-26-intel each
+  # given a machine within seconds while macos-latest sat queued beside them.
+  #
+  # So the Mac build asks three pools in turn, and each later one runs only when the one
+  # before it did not succeed: macos-15 (arm64), then macos-15-intel (different hardware),
+  # then macos-latest. All three build the same universal app. A leg that fails for a real
+  # reason (Apple refusing notarization, a compile error) fails again on the next machine,
+  # the notarization one in seconds, so a real fault still ends in no release.
+  #
+  # `always()` on the later legs: without it a job whose `needs` did not succeed is skipped.
+  #
+  # The permission: tauri-action uploads into the draft release, which needs write access
+  # to contents, and a called workflow can have no more than its caller grants.
+  build-windows:
     needs: create-release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
-          - platform: windows-latest
-            args: ''
-
-    runs-on: ${{ matrix.platform }}
-    # tauri-action CREATES the draft release, which needs write access to
-    # contents. Without this key the job inherits the repository's default
-    # GITHUB_TOKEN permissions, and v0.16.72's Windows leg died on
-    # "Resource not accessible by integration" at the create-release call after
-    # a clean 14-minute build — while v0.16.71, 45 minutes earlier, had been
-    # fine. Whatever moved the default, the release must not depend on it:
-    # `publish` below already declares the same permission for the same reason.
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v4
+    uses: ./.github/workflows/build-leg.yml
+    secrets: inherit
+    with:
+      runner: windows-latest
+      mac: false
+      release_id: ${{ needs.create-release.outputs.release_id }}
+      notes: ${{ needs.create-release.outputs.notes }}
 
-      # Ask Apple first whether it will notarize, before the 30-minute build. v0.16.246 and
-      # v0.16.247 failed four times at the very end with "HTTP status code: 403. A required
-      # agreement is missing or has expired" (a new Apple developer agreement waiting for the
-      # account holder), and the step log needs a GitHub sign-in to read. This answers in
-      # seconds and puts Apple's answer in an annotation, which the public API shows to anyone.
-      - name: Check Apple will notarize
-        if: matrix.platform == 'macos-latest'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if out=$(xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" 2>&1); then
-            echo "::notice title=Apple notarization::Apple accepts notarization for this team."
-          else
-            msg=$(printf '%s' "$out" | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-700)
-            echo "::error title=Apple refused notarization::$msg"
-            exit 1
-          fi
+  build-mac:
+    needs: create-release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-leg.yml
+    secrets: inherit
+    with:
+      runner: macos-15
+      mac: true
+      args: '--target universal-apple-darwin'
+      release_id: ${{ needs.create-release.outputs.release_id }}
+      notes: ${{ needs.create-release.outputs.notes }}
 
-      - name: Install Rust (with universal target on macOS)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+  build-mac-second:
+    needs: [create-release, build-mac]
+    if: ${{ always() && needs.create-release.result == 'success' && needs.build-mac.result != 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-leg.yml
+    secrets: inherit
+    with:
+      runner: macos-15-intel
+      mac: true
+      args: '--target universal-apple-darwin'
+      release_id: ${{ needs.create-release.outputs.release_id }}
+      notes: ${{ needs.create-release.outputs.notes }}
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: Install frontend deps
-        run: npm ci
-
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0.5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Developer ID signing + notarization. APPLE_SIGNING_IDENTITY is deliberately
-          # absent: tauri-bundler derives the identity from the certificate itself, and
-          # setting it by hand only adds a way to mismatch. The ad-hoc signing step that
-          # used to sit above set it to "-", which hard-errors against a real certificate.
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          # releaseId, NOT tagName: with a tag the action looks for the draft and
-          # creates one when it does not see it, which is the race above.
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          # The same text the draft was created with, so latest.json's notes carry it.
-          releaseBody: ${{ needs.create-release.outputs.notes }}
-          # Built as a draft so a half-finished release can never reach the updater.
-          # Both matrix legs upload into the same draft; the `publish` job below flips
-          # it public only once BOTH have succeeded. See that job for why.
-          releaseDraft: true
-          prerelease: false
-          updaterJsonKeepUniversal: true
-          args: ${{ matrix.args }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: brokr-${{ matrix.platform }}
-          path: |
-            src-tauri/target/**/release/bundle/dmg/*.dmg
-            src-tauri/target/**/release/bundle/msi/*.msi
-            src-tauri/target/**/release/bundle/nsis/*.exe
+  build-mac-third:
+    needs: [create-release, build-mac, build-mac-second]
+    if: ${{ always() && needs.create-release.result == 'success' && needs.build-mac.result != 'success' && needs.build-mac-second.result != 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-leg.yml
+    secrets: inherit
+    with:
+      runner: macos-latest
+      mac: true
+      args: '--target universal-apple-darwin'
+      release_id: ${{ needs.create-release.outputs.release_id }}
+      notes: ${{ needs.create-release.outputs.notes }}
 
   # A release goes public only when every platform built.
   #
-  # `fail-fast: false` above is deliberate — one platform failing should not cancel the
+  # The builds above are separate jobs on purpose — one platform failing should not cancel the
   # other, so we still get the artifacts and the logs. But combined with an immediately
   # public release it used to mean a failed leg still shipped: v0.14.6, v0.14.7 and
   # v0.14.8 each published with Windows assets only and a latest.json carrying no darwin
   # keys, and every Mac silently stopped receiving updates for three releases. v0.15.130
   # did the mirror image (macOS only) during the 2026-08-06 Actions outage.
   #
-  # `needs: build` fails if ANY matrix leg failed, so this job is skipped and the release
-  # stays a draft. Drafts are invisible to /releases/latest/download/latest.json, so
+  # The `if:` below is false unless Windows and a Mac leg both built, so otherwise this job
+  # is skipped and the release stays a draft. Drafts are invisible to /releases/latest/download/latest.json, so
   # installed apps keep seeing the last good version instead of a broken partial one.
   #
   # A tag containing a hyphen (v0.15.133-rc1, v0.16.0-signing-test) never auto-publishes.
@@ -186,8 +164,16 @@ jobs:
   # pipeline change, like turning on Developer ID signing, without any install seeing it.
   # Inspect the draft's assets, then delete the draft. Plain tags publish as normal.
   publish:
-    needs: [create-release, build]
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: [create-release, build-windows, build-mac, build-mac-second, build-mac-third]
+    # Windows built, and one of the Mac legs built. `always()` because the Mac legs that were
+    # not needed are skipped, and a skipped need would otherwise skip this job too. The step
+    # below still checks what is really in the draft before anything goes public.
+    if: >-
+      ${{ always()
+      && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+      && needs.create-release.result == 'success'
+      && needs.build-windows.result == 'success'
+      && (needs.build-mac.result == 'success' || needs.build-mac-second.result == 'success' || needs.build-mac-third.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

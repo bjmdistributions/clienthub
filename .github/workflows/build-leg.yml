@@ -1,0 +1,114 @@
+name: Build one platform
+
+# One platform's build, called by release.yml (Build & Release). It is its own file so the
+# Mac build can be tried on more than one kind of machine without the steps being written
+# three times. Never triggered on its own.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: The runs-on label, for example macos-15 or windows-latest
+        required: true
+        type: string
+      mac:
+        description: True for a Mac build (universal, signed, notarized)
+        required: true
+        type: boolean
+      args:
+        required: false
+        type: string
+        default: ''
+      release_id:
+        description: The draft release every leg uploads into
+        required: true
+        type: string
+      notes:
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    # tauri-action CREATES the draft release, which needs write access to
+    # contents. Without this key the job inherits the repository's default
+    # GITHUB_TOKEN permissions, and v0.16.72's Windows leg died on
+    # "Resource not accessible by integration" at the create-release call after
+    # a clean 14-minute build — while v0.16.71, 45 minutes earlier, had been
+    # fine. Whatever moved the default, the release must not depend on it:
+    # `publish` below already declares the same permission for the same reason.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # Ask Apple first whether it will notarize, before the 30-minute build. v0.16.246 and
+      # v0.16.247 failed four times at the very end with "HTTP status code: 403. A required
+      # agreement is missing or has expired" (a new Apple developer agreement waiting for the
+      # account holder), and the step log needs a GitHub sign-in to read. This answers in
+      # seconds and puts Apple's answer in an annotation, which the public API shows to anyone.
+      - name: Check Apple will notarize
+        if: inputs.mac
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if out=$(xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" 2>&1); then
+            echo "::notice title=Apple notarization::Apple accepts notarization for this team."
+          else
+            msg=$(printf '%s' "$out" | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-700)
+            echo "::error title=Apple refused notarization::$msg"
+            exit 1
+          fi
+
+      - name: Install Rust (with universal target on macOS)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.mac && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build Tauri app
+        uses: tauri-apps/tauri-action@v0.5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Developer ID signing + notarization. APPLE_SIGNING_IDENTITY is deliberately
+          # absent: tauri-bundler derives the identity from the certificate itself, and
+          # setting it by hand only adds a way to mismatch. The ad-hoc signing step that
+          # used to sit above set it to "-", which hard-errors against a real certificate.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          # releaseId, NOT tagName: with a tag the action looks for the draft and
+          # creates one when it does not see it, which is the race above.
+          releaseId: ${{ inputs.release_id }}
+          # The same text the draft was created with, so latest.json's notes carry it.
+          releaseBody: ${{ inputs.notes }}
+          # Built as a draft so a half-finished release can never reach the updater.
+          # Both matrix legs upload into the same draft; the `publish` job below flips
+          # it public only once BOTH have succeeded. See that job for why.
+          releaseDraft: true
+          prerelease: false
+          updaterJsonKeepUniversal: true
+          args: ${{ inputs.args }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brokr-${{ inputs.runner }}
+          path: |
+            src-tauri/target/**/release/bundle/dmg/*.dmg
+            src-tauri/target/**/release/bundle/msi/*.msi
+            src-tauri/target/**/release/bundle/nsis/*.exe
