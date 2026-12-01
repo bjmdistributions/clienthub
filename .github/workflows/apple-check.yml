@@ -25,3 +25,18 @@ jobs:
             echo "::error title=Apple refused notarization::$msg"
             exit 1
           fi
+
+  # Which kinds of Mac machine is GitHub handing out right now? Since 2026-11-16 the release's
+  # macos-latest job has seven times never been given one ("not acquired by Runner of type
+  # hosted", cancelled at 15 minutes). Each label here is a different pool; a leg that starts
+  # and prints its machine got one.
+  runners:
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.label }}
+    steps:
+      - run: |
+          sw_vers; uname -m; xcodebuild -version
+          echo "::notice title=Mac runner::${{ matrix.label }} gave a machine: $(sw_vers -productVersion) $(uname -m)"
