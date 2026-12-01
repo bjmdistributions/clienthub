@@ -276,7 +276,10 @@ const DRAFT_SAVED = "Draft saved. It is under Drafts on the Logistics page.";
 const listWords = (l: string[]) => (l.length <= 1 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`);
 const timeOf = (iso: string) => { const d = new Date(iso); return isNaN(d.getTime()) ? "" : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase(); };
 
-export default function SendToLogistics({ flow, buy, live = 0, billed = null, moving, onClose, onSent }: {
+export default function SendToLogistics({ flow, buy, live = 0, billed = null, moving, newDraft, onClose, onSent }: {
+  /** R-704: which New load draft to open again ("new" or "new:<slot>"). Without it New load starts a fresh one, so
+   *  several loads can be worked on and saved at once. */
+  newDraft?: string;
   /** A deal's send. R-692: without one, `buy` sends a buy on its trucks (`live` of them already going), and neither
    *  is New load. */
   flow?: DealFlow; buy?: { id: string; name: string }; live?: number;
@@ -286,7 +289,8 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
   const flowId = flow?.id;
   const buyId = buy?.id;
   /** Where the draft is kept: the deal's id, the buy's id, or "new" for this person's New load. */
-  const draftKey = flowId ?? buyId ?? "new";
+  const [fresh] = useState(() => `new:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+  const draftKey = flowId ?? buyId ?? newDraft ?? fresh;
   const [trucks, setTrucks] = useState(1);
   const [pre, setPre] = useState<FreightPrefill | null>(null);
   const [ready, setReady] = useState(false);
@@ -461,7 +465,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
           r = await ask();
         }
         made = r.bookings;
-      } else made = [await api.logistics.createLoad(fields, { fromDraft })];
+      } else made = [await api.logistics.createLoad(fields, { fromDraft, draftSlot: draftKey.startsWith("new:") ? draftKey.slice(4) : undefined })];
       // The loads exist now; a file that fails to upload says so and can be added on the load.
       if (files.length) for (const m of made) await uploadFiles(m.id, files);
       toast(moving ? `${loadNumber(made[0])} is with Logistics`

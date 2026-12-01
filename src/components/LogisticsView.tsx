@@ -214,7 +214,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   // R-584: New load, a load with no deal, while the setting is on and this person may send a deal.
   const [canSend, setCanSend] = useState(false);
   // R-704: New load, or a saved draft opened again (a buy's or a deal's draft opens that buy's or deal's send).
-  const [sending, setSending] = useState<false | { flow?: DealFlow; buy?: { id: string; name: string } }>(false);
+  const [sending, setSending] = useState<false | { flow?: DealFlow; buy?: { id: string; name: string }; newDraft?: string }>(false);
   const [drafts, setDrafts] = useState<FreightDraftRow[]>([]);
   const [openStep, setOpenStep] = useState<LoadStep | undefined>(undefined);
 
@@ -238,7 +238,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
 
   /** R-704: open a draft again on the screen it was saved from. */
   const openDraft = useCallback(async (d: FreightDraftRow) => {
-    if (d.kind === "new") { setSending({}); return; }
+    if (d.kind === "new") { setSending({ newDraft: d.key }); return; }
     if (d.kind === "buy") { setSending({ buy: { id: d.key, name: d.label } }); return; }
     try { setSending({ flow: await api.getDealFlow(d.key) }); }
     catch (e) { toast(String(e), "error"); }
@@ -469,7 +469,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
       </div>
 
       {/* R-692: New load is the full Send to logistics screen, with no deal or buy behind it. */}
-      {sending && <SendToLogistics flow={sending.flow} buy={sending.buy} onClose={() => { setSending(false); load(); }} onSent={() => { setSending(false); load(); }} />}
+      {sending && <SendToLogistics flow={sending.flow} buy={sending.buy} newDraft={sending.newDraft} onClose={() => { setSending(false); load(); }} onSent={() => { setSending(false); load(); }} />}
 
       {open && (
         <LogisticsBookingForm

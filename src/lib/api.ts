@@ -4979,11 +4979,11 @@ export const api = {
     linkBuy: (id: string, buyId: string) =>
       logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/buy`, { buy_id: buyId }),
     /** R-584: New load, a quote for a load with no deal behind it. Needs deal edit access and the org's setting on. */
-    createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
+    createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean; draftSlot?: string }) =>
       logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", {
         today: localDay(), ...fields,
         // R-692: sent from this person's saved New load draft.
-        ...(opts?.fromDraft ? { from_draft: true } : {}),
+        ...(opts?.fromDraft ? { from_draft: true, ...(opts.draftSlot ? { draft_slot: opts.draftSlot } : {}) } : {}),
       }),
     /** "Send to logistics": needs deal edit access. Names and addresses left out are prefilled. */
     create: (dealFlowId: string, fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
