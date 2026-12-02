@@ -618,6 +618,32 @@ pub fn active_workspace() -> Value {
     })
 }
 
+// ──────────────────────── Members and messages (R-707, R-709) ────────────────────────
+
+/// R-707/R-709: Settings, Members, and the milestone confetti. The one door to the server's `/api/team/` routes, as
+/// the signed-in account. Every member uses it, so it asks for no permission here; the server scopes each route to
+/// the caller and the caller's org (`routes/team.rs` in clienthub-api). Messages live on the server only.
+#[tauri::command]
+pub async fn team_request(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    let m = method.trim().to_ascii_uppercase();
+    if !matches!(m.as_str(), "GET" | "POST") || !path.starts_with("/api/team/") || path.contains("..") {
+        return Err("That request is not allowed here.".into());
+    }
+    let (status, value) = crate::netsync::server_request(&m, &path, body).await.map_err(|e| {
+        let s = e.to_string();
+        if s.starts_with("Sign in") { s } else { "Could not reach the server. Check your connection and try again.".to_string() }
+    })?;
+    if !(200..300).contains(&status) {
+        let said = value.get("error").and_then(|e| e.as_str()).map(|s| s.to_string());
+        return Err(said.unwrap_or_else(|| match status {
+            401 => "Sign in again to see your team.".to_string(),
+            403 => "Your account does not have permission for that.".to_string(),
+            _ => "The server could not do that. Try again in a moment.".to_string(),
+        }));
+    }
+    Ok(value)
+}
+
 // ──────────────────────── Team management (admin) ────────────────────────
 
 /// `pickers` is for the screens that choose a person to pay or assign (rep pickers, payout

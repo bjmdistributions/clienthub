@@ -340,7 +340,9 @@ export interface LeadNotification {
     // R-493: a new bank row a Plaid sync brought in (title "New deposit" or "New charge", body the amount).
     | "bank_txn"
     // R-496: a deal was completed (title "Deal completed", payload carries the deal and its invoice number).
-    | "deal_complete";
+    | "deal_complete"
+    // R-709: the team passed another hundred completed deals (title "300 deals closed", payload carries the number).
+    | "deal_milestone";
   title: string;
   body: string;
   payload_json: string | null;
