@@ -1,0 +1,134 @@
+// R-707: Settings, Members. The members of the organization and the messages between them, read from the server's
+// `/api/team/` routes through the `team_request` command (messages live on the server only, never in the local DB).
+// R-709: the milestone confetti asks the same door whether this person has a hundred to celebrate.
+//
+// `useTeamMessages` is mounted once by the app shell: every minute (and on focus) it reads what this person has not
+// read, raises one operating-system pop-up per new message, and keeps the count the sidebar and Settings show.
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { api, type Me } from "./api";
+import { desktopNoticesOn, readSeen, writeSeen } from "./notices";
+
+export interface TeamMember {
+  id: string;
+  display_name: string;
+  title: string;
+  /** A data URL, or "" for no photo (the screens draw the first letter). */
+  avatar: string;
+  role_name: string;
+  /** Messages from this person the caller has not read. */
+  unread: number;
+  /** The last message between the caller and this person, or null. */
+  last: { body: string; created_at: string; from_me: boolean } | null;
+  /** This row is the caller. */
+  me: boolean;
+}
+
+export interface TeamMessage {
+  id: string;
+  from_me: boolean;
+  body: string;
+  created_at: string;
+  read_at: string;
+}
+
+export interface TeamUnread {
+  count: number;
+  latest: { id: string; from_id: string; from_name: string; body: string; created_at: string }[];
+}
+
+function teamRequest<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  return invoke<T>("team_request", { method, path, body: body ?? null });
+}
+
+export const teamApi = {
+  members: () => teamRequest<{ me: string; unread: number; members: TeamMember[] }>("GET", "/api/team/members"),
+  unread: () => teamRequest<TeamUnread>("GET", "/api/team/unread"),
+  /** Opening a conversation marks what the other person sent as read. */
+  thread: (id: string) => teamRequest<{ messages: TeamMessage[] }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
+  send: (id: string, text: string) => teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, { text }),
+  milestone: () => teamRequest<{ milestone: number | null }>("GET", "/api/team/milestone"),
+  milestoneSeen: (n: number) => teamRequest<{ ok: boolean }>("POST", "/api/team/milestone/seen", { milestone: n }),
+};
+
+// ── The unread count, shared by the sidebar and Settings ─────────────────────
+let unreadCount = 0;
+const listeners = new Set<() => void>();
+function setUnread(n: number) {
+  if (n === unreadCount) return;
+  unreadCount = n;
+  listeners.forEach((l) => l());
+}
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+
+/** How many messages this person has not read. */
+export function useTeamUnread(): number {
+  return useSyncExternalStore(subscribe, () => unreadCount);
+}
+
+/** Read the count again now (after a conversation was opened, which marks it read). */
+export function refreshTeamUnread() {
+  window.dispatchEvent(new Event(REFRESH_EVENT));
+}
+const REFRESH_EVENT = "team-unread-refresh";
+
+const POLL_MS = 60_000;
+const store = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
+const seenKeyFor = (userId: string) => `clienthub_team_msgs_seen:${userId}`;
+
+/** Which of `latest` to raise: the ones not raised on this device before. On the very first read nothing is raised
+ *  (what was waiting before this existed is not news), it is only remembered. */
+export function planMessageRaise(latest: TeamUnread["latest"], seen: string[] | null): { raise: TeamUnread["latest"]; seen: string[] } {
+  const ids = latest.map((m) => m.id);
+  if (seen === null) return { raise: [], seen: ids };
+  const had = new Set(seen);
+  const raise = latest.filter((m) => !had.has(m.id));
+  // Keep the list short: what is still unread, plus what was just raised.
+  return { raise, seen: Array.from(new Set([...ids, ...seen])).slice(0, 200) };
+}
+
+export function useTeamMessages(me: Me | null | undefined) {
+  const userId = me?.id ?? "";
+  const seen = useRef<string[] | null | undefined>(undefined);
+  useEffect(() => {
+    seen.current = undefined;
+    if (!userId) { setUnread(0); return; }
+    let dead = false;
+    const key = seenKeyFor(userId);
+    const read = async () => {
+      let r: TeamUnread;
+      try { r = await teamApi.unread(); } catch { return; }
+      if (dead) return;
+      setUnread(r.count);
+      if (seen.current === undefined) seen.current = readSeen(store(), key);
+      const plan = planMessageRaise(r.latest, seen.current);
+      seen.current = plan.seen;
+      writeSeen(store(), key, plan.seen);
+      if (!desktopNoticesOn(store())) return;
+      // Oldest first, so they arrive in the order they were sent.
+      for (const m of [...plan.raise].reverse()) api.showDesktopNotification(m.from_name, m.body).catch(() => {});
+    };
+    read();
+    const t = window.setInterval(read, POLL_MS);
+    window.addEventListener("focus", read);
+    window.addEventListener(REFRESH_EVENT, read);
+    return () => {
+      dead = true;
+      window.clearInterval(t);
+      window.removeEventListener("focus", read);
+      window.removeEventListener(REFRESH_EVENT, read);
+    };
+  }, [userId]);
+}
+
+/** "3:04 PM" today, "Yesterday", or a short date. */
+export function whenLabel(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const day = (x: Date) => `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`;
+  if (day(d) === day(now)) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (day(d) === day(y)) return "Yesterday";
+  return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+}

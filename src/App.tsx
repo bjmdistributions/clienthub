@@ -60,6 +60,9 @@ import { bellCountOf, bellTitle, bellUrgentOf, canSeeTeamNotices, desktopNotices
 import { confirmLeaveUnsaved } from "./lib/unsavedWork";
 import { tabSwitchAction, tabToShow } from "./lib/tabSwitch";
 import { useNotices } from "./lib/useNotices";
+import { AUTO_THEME_EVENT, autoThemeOn, darkAt, saveAutoTheme } from "./lib/autoTheme";
+import { teamApi, useTeamMessages, useTeamUnread } from "./lib/teamApi";
+import { confetti } from "./lib/confetti";
 import {
   ALL_TABS, SHELL_LAYOUT_EVENT, hiddenSections, landingTab, layoutSections, readShellLayout, shellDrawsHeader, visibleTabs,
   type SectionDef, type ShellLayout, type TabDef, type TabId,
@@ -421,8 +424,27 @@ export default function App() {
     document.body.style.userSelect = "none";
   };
 
-  // Dark mode
-  const [dark, setDark] = useState(() => localStorage.getItem("clienthub_dark") === "1");
+  // Dark mode. R-708: Auto (Settings, Appearance) picks it by the clock and keeps checking every minute.
+  const [autoTheme, setAutoTheme] = useState(() => autoThemeOn());
+  const [dark, setDark] = useState(() => autoThemeOn() ? darkAt(new Date()) : localStorage.getItem("clienthub_dark") === "1");
+  useEffect(() => {
+    if (!autoTheme) return;
+    const check = () => setDark(darkAt(new Date()));
+    check();
+    const t = window.setInterval(check, 60_000);
+    window.addEventListener("focus", check);
+    return () => { window.clearInterval(t); window.removeEventListener("focus", check); };
+  }, [autoTheme]);
+  useEffect(() => {
+    const handler = (e: Event) => { const on = !!(e as CustomEvent).detail; saveAutoTheme(on); setAutoTheme(on); };
+    window.addEventListener(AUTO_THEME_EVENT, handler);
+    return () => window.removeEventListener(AUTO_THEME_EVENT, handler);
+  }, []);
+  // The header button and the rail menu choose Light or Dark by hand, which turns Auto off.
+  const flipDark = () => {
+    if (autoTheme) { saveAutoTheme(false); setAutoTheme(false); }
+    setDark((d) => !d);
+  };
   useEffect(() => {
     const html = document.documentElement;
     html.classList.add("theme-transitioning");
@@ -588,6 +610,23 @@ export default function App() {
   // R-460: the logistics and bill notices (server side, for the team) and the Logistics-only account's own
   // alerts. Counted into the bell below; the same hook raises the operating-system notifications.
   const notices = useNotices(me);
+  // R-707: messages from other members. Raises a pop-up for each new one and counts them on Settings.
+  useTeamMessages(me);
+  const teamUnread = useTeamUnread();
+  // R-709: the first time this person opens Ecliptr after the team passes another hundred completed deals, the
+  // confetti plays once and the server is told, so the phone and the other computer do not play it again.
+  useEffect(() => {
+    if (!me?.id) return;
+    let dead = false;
+    teamApi.milestone().then((r) => {
+      if (dead || !r.milestone) return;
+      const n = r.milestone;
+      confetti();
+      toast(`Your team has now closed ${n} deals.`, "success");
+      teamApi.milestoneSeen(n).catch(() => {});
+    }).catch(() => {});
+    return () => { dead = true; };
+  }, [me?.id]);
   // Everything waiting in the Notifications screen, and what the bell shows: for a Logistics-only account
   // that is the loads to quote or book, and the bell opens Logistics.
   const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads] });
@@ -914,6 +953,8 @@ export default function App() {
     if (id === "approvals") return apTotal > 0 ? { n: apTotal, tone: bellUrgent ? "urgent" : "calm" } : null;
     if (id === "newsletter") return draftCount > 0 ? { n: draftCount, tone: "draft" } : null;
     if (id === "bills") return billsOverdue > 0 ? { n: billsOverdue, tone: "urgent" } : null;
+    // R-707: unread messages from other members (Settings, Members).
+    if (id === "settings") return teamUnread > 0 ? { n: teamUnread, tone: "calm" } : null;
     return null;
   };
   /** A section row carries the sum of its screens' counts; red text while any of them is urgent. */
@@ -1160,7 +1201,7 @@ export default function App() {
 
       {/* Dark mode toggle: flips the base only; Mono (if on) is preserved since it is orthogonal. */}
       <button
-        onClick={() => setDark(d => !d)}
+        onClick={flipDark}
         title={dark ? "Switch to light mode" : "Switch to dark mode"}
         aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
         className="ui-ib"
@@ -1417,7 +1458,7 @@ export default function App() {
                       <span className="ml-auto">{countChip(bellCount > 0 ? { n: bellCount, tone: bellUrgent ? "urgent" : "calm" } : null, true)}</span>
                     </button>
                   )}
-                  <button onClick={() => { setDark(d => !d); setFlyout(null); }} className={RAIL_MENU_ROW}>
+                  <button onClick={() => { flipDark(); setFlyout(null); }} className={RAIL_MENU_ROW}>
                     {dark ? <Sun size={14} /> : <Moon size={14} />}
                     <span>{dark ? "Light mode" : "Dark mode"}</span>
                   </button>

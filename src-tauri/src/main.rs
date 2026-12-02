@@ -972,6 +972,7 @@ fn main() {
             employees::resume_switch_login,
             employees::active_workspace,
             employees::list_staff,
+            employees::team_request,
             employees::update_staff,
             employees::delete_staff,
             commands::create_refund,
