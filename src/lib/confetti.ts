@@ -1,8 +1,9 @@
 // R-709: one burst of confetti over the whole window, for a hundred completed deals. A canvas that removes itself
 // when the last piece has fallen (about four seconds), clicks pass through it, and nothing plays when the computer
-// asks for reduced motion. The colours are the Apple system palette the app's accents come from.
+// asks for reduced motion. The colours are the app's data palette tokens (index.css --c-chart-*, the Apple system
+// colours), read when it plays so they follow the theme.
 
-const COLOURS = ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#00C7BE", "#007AFF", "#5856D6", "#AF52DE", "#FF2D55"];
+const COLOUR_TOKENS = ["--c-chart-1", "--c-chart-2", "--c-chart-3", "--c-chart-4", "--c-chart-5", "--c-chart-6", "--c-chart-profit", "--c-chart-loss"];
 const PIECES = 180;
 const LIFE_MS = 4200;
 
@@ -24,6 +25,9 @@ export function confetti(): void {
   canvas.width = w * dpr;
   canvas.height = h * dpr;
   ctx.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement);
+  const colours = COLOUR_TOKENS.map((t) => css.getPropertyValue(t).trim()).filter(Boolean).map((v) => `rgb(${v.split(/\s+/).join(",")})`);
+  if (!colours.length) { canvas.remove(); return; }
 
   // Two cannons at the lower corners, aimed up and in.
   const pieces = Array.from({ length: PIECES }, (_, i) => {
@@ -38,7 +42,7 @@ export function confetti(): void {
       size: 6 + Math.random() * 6,
       spin: Math.random() * Math.PI,
       vspin: (Math.random() - 0.5) * 0.3,
-      colour: COLOURS[i % COLOURS.length],
+      colour: colours[i % colours.length],
       round: Math.random() < 0.3,
     };
   });
