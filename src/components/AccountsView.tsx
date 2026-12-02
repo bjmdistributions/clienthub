@@ -2,7 +2,8 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, ListChecks, Palette, RefreshCw } from "lucide-react";
 import { api, AccountLook, BankBalance, BankBrand } from "../lib/api";
-import { fmtAmount } from "../lib/format";
+import { fmtAmount, localDay } from "../lib/format";
+import { PROOF_KIND, proofLine } from "../lib/bankProof";
 import { accountCheck, AccountCheck, needsALook, CARD_CHIP, CARD_COLOURS, CARD_DEFAULT, CARD_FINISHES, CardFinish, darkText, finishFor } from "../lib/accountLooks";
 import { toast } from "./Toast";
 import { Button } from "./ui";
@@ -217,6 +218,28 @@ function AccountRow({ a, look, check, onEdit, onFix, onStatement, children }: {
       {check.kind === "answer" && (
         <div className="mt-2 text-[12.5px] text-danger-ink">
           Every transaction on this account was checked against your bank. {check.count === 1 ? "This one needs" : `These ${check.count} need`} your answer; the rest match.
+        </div>
+      )}
+      {/* R-701: the saved proof against the bank's own list: to the cent and when, or the exact rows that do not match. */}
+      {a.proof && check.kind !== "connection" && (
+        <div className="mt-2 min-w-0">
+          <div className={`text-[12.5px] ${a.proof.proven ? "text-muted" : "text-danger-ink"}`}>{proofLine(a.proof, localDay())}</div>
+          {!a.proof.proven && a.proof.rows.length > 0 && (
+            <div className="mt-1.5 divide-y divide-line-2">
+              {a.proof.rows.slice(0, 8).map((r, i) => (
+                <div key={i} className="flex items-center gap-3 py-1.5 min-w-0 text-[12.5px]">
+                  <span className="w-56 flex-shrink-0 truncate text-muted">{PROOF_KIND[r.kind]}</span>
+                  <span className="w-24 flex-shrink-0 text-ink-2 tabular-nums">{new Date(r.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>
+                  <span className="min-w-0 flex-1 truncate text-ink" title={r.description}>{r.description || "No description"}</span>
+                  {r.books && <span className="hidden lg:block flex-shrink-0 text-muted tabular-nums">books: {fmtAmount(r.books.amount)} on {r.books.date}</span>}
+                  <span className="w-24 flex-shrink-0 text-right tabular-nums text-ink">{fmtAmount(r.amount)}</span>
+                </div>
+              ))}
+              {a.proof.missing + a.proof.differs + a.proof.extra > 8 && (
+                <div className="py-1.5 text-[12.5px] text-muted">and {a.proof.missing + a.proof.differs + a.proof.extra - 8} more. Check against bank puts right what it can and lists the rest under Needs you.</div>
+              )}
+            </div>
+          )}
         </div>
       )}
       {children}

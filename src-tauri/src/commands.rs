@@ -24005,9 +24005,24 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
         }
     }
     let conn = pool().get().map_err(|e| e.to_string())?;
+    // R-701: the bank's list is kept and today's proof per account is saved (bank_proof.rs), from the comparison
+    // made after every fix above and after the starting points were accepted. A failure to save it never fails
+    // the check.
+    let proofs: std::collections::HashMap<String, Value> = {
+        let recon = reconcile_accounts_inner(&conn, false).map(|x| x.0).unwrap_or_default();
+        let drift: std::collections::HashMap<String, f64> = recon.iter().map(|r| (r.account.clone(), r.drift)).collect();
+        let mut held: std::collections::HashMap<String, usize> = Default::default();
+        for l in ledger2.iter().filter(|l| l.retracted && !l.pending) { *held.entry(l.account.clone()).or_default() += 1; }
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        match crate::bank_proof::save(&conn, &bank, &ledger2, &after, &drift, &held, &now, &day) {
+            Ok(v) => v.into_iter().filter_map(|p| Some((p.get("account")?.as_str()?.to_string(), p))).collect(),
+            Err(e) => { tracing::warn!("check against bank: the proof could not be saved: {}", e); Default::default() }
+        }
+    };
     let accounts: Vec<Value> = after.tallies.iter().map(|t| json!({
         "account": t.account, "posted": t.posted, "exact": t.exact, "not_exact": t.not_exact, "from_statement": t.from_statement,
         "clean": clean.contains(&t.account),
+        "proof": proofs.get(&t.account).cloned().unwrap_or(Value::Null),
     })).collect();
     let summary = json!({
         "checked_at": now, "accounts": accounts, "missing": left_missing, "differs": left_differs, "not_at_bank": left_not_at_bank,
@@ -24689,6 +24704,8 @@ pub(crate) fn bank_balances_list(conn: &rusqlite::Connection) -> Vec<Value> {
     // this computer's own, often idle, link last heard.
     let mine = crate::bank_feed::my_accounts(conn);
     let fed = crate::bank_feed::fed_keys_readonly(conn, &mine);
+    // R-701: the latest saved proof per account (bank_proof.rs), by the label its ledger rows carry.
+    let proofs = crate::bank_proof::latest(conn);
     let owners: std::collections::HashMap<String, String> = crate::bank_feed::report(conn, &mine).into_iter()
         .filter_map(|o| Some((o.get("key")?.as_str()?.to_string(), o.get("owner_name")?.as_str()?.to_string()))).collect();
     let mut out: Vec<Value> = Vec::new();
@@ -24743,6 +24760,8 @@ pub(crate) fn bank_balances_list(conn: &rusqlite::Connection) -> Vec<Value> {
                 "limit": bal.and_then(|b| b.get("limit")).and_then(|v| v.as_f64()).map(r2),
                 "item": item,
                 "needs_fix": crate::account_looks::needs_fix(&health, &item, raw_name, mask),
+                // R-701: today's (or the latest day's) proof against the bank's own list, when this computer made one.
+                "proof": if here { proofs.get(&label).cloned().unwrap_or(Value::Null) } else { Value::Null },
             }));
         }
     }

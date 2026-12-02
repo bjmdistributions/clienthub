@@ -125,8 +125,14 @@ const acct = (key: string, name: string, mask: string, type: string, balance: nu
     case "check_against_bank": good = true; return check();
     case "plaid_health": return { banks: [], warnings: [], last_sync: new Date().toISOString() };
     case "bank_balances": return { last_sync: new Date().toISOString(), reserve_key: "", accounts: [
-      acct("a1", "Rivermount Checking", "4417", "depository", 48_210.55, good ? 0 : -310),
-      acct("a2", "Rivermount Savings", "2290", "depository", 120_000, 0),
+      // R-701: the saved proof under each account: one with rows that do not match, one proven for days.
+      { ...acct("a1", "Rivermount Checking", "4417", "depository", 48_210.55, good ? 0 : -310), proof: good
+        ? { day: new Date().toLocaleDateString("en-CA"), proven: true, missing: 0, differs: 0, extra: 0, taken_back: 0, drift: 0, days_proven: 1, rows: [] }
+        : { day: new Date().toLocaleDateString("en-CA"), proven: false, missing: 1, differs: 1, extra: 0, taken_back: 0, drift: -310, days_proven: 0, rows: [
+            { kind: "missing", date: "2026-10-30", amount: 310, direction: "out", description: "CITY UTILITIES" },
+            { kind: "differs", date: "2026-11-02", amount: 96, direction: "out", description: "HARBOR DINER TOWNSVILLE", books: { date: "2026-11-02", amount: 80, direction: "out" } },
+          ] } },
+      { ...acct("a2", "Rivermount Savings", "2290", "depository", 120_000, 0), proof: { day: new Date().toLocaleDateString("en-CA"), proven: true, missing: 0, differs: 0, extra: 0, taken_back: 0, drift: 0, days_proven: 12, rows: [] } },
       acct("a3", "Business Rewards", "7731", "credit", -3_920.18, 0),
     ] };
     case "bank_branding": return { pi_a: { logo: null, color: "teal" } };

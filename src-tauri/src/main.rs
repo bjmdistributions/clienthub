@@ -2,6 +2,7 @@
 
 mod ai;
 mod bank_declined;
+mod bank_proof;
 mod account_statement;
 mod account_looks;
 mod bank_dedup;

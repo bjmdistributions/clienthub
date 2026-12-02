@@ -1174,6 +1174,8 @@ export interface BankBalance {
   checked?: boolean | null;
   /** R-688: the computer that feeds and checks this account, when it is not this one (then `drift` is null). */
   checked_on?: string | null;
+  /** R-701: the latest saved proof against the bank's own list, when this computer made one. */
+  proof?: import("./bankProof").BankProof | null;
 }
 
 /** R-678: how he has set an account's card to look, by account key; a missing field is the bank's own. */

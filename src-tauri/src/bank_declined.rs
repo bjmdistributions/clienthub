@@ -265,6 +265,9 @@ pub struct Paired {
     pub tallies: Vec<AccountTally>,
     pub stands: std::collections::HashSet<String>,
     pub since: std::collections::HashMap<String, String>,
+    /// R-701: for each bank transaction (by its place in the list), the ledger row it was held to, if any. Kept in
+    /// `bank_line` so the tie is a stored fact (see bank_proof.rs).
+    pub pairs: Vec<Option<usize>>,
 }
 
 /// R-670 (Jack: "tracking duplicates the best and most effiecient way polssible by actually looking what has been
@@ -382,7 +385,7 @@ pub fn compare_paired(bank: &[BankTxn], ledger: &[LedgerTxn], removed: &std::col
     }
     let stands = ledger.iter().enumerate().filter(|(li, _)| taken[*li]).map(|(_, l)| l.id.clone()).collect();
     let since = earliest.iter().map(|(a, d)| (a.to_string(), d.to_string())).collect();
-    Paired { findings, tallies: tallies.into_values().collect(), stands, since }
+    Paired { findings, tallies: tallies.into_values().collect(), stands, since, pairs: pair }
 }
 
 #[cfg(test)]
