@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { shareReads } from "./shareReads";
 import { localDay } from "./format";
 import { queryText } from "./logisticsCarriers";
 import { bolPdfPath } from "./logisticsBols";
@@ -9,6 +10,9 @@ import type { ItemCode, Resolved } from "./receive";
 import type { Floor, FloorList, FloorShape, PalletSpot } from "./floor";
 import type { BuyTake } from "./buyPay";
 import type { DealLegs } from "./dealLegs";
+
+// R-701: the same read asked for at once is made once (see shareReads).
+const invoke = shareReads(tauriInvoke);
 
 // R-263: the lead-programme commands (call_requests, notifications, lead_clicks)
 // are server-proxied and don't exist until Pass 2. Every wrapper below routes
@@ -231,6 +235,8 @@ export interface BankDeclined {
   direction: "in" | "out";
   description: string;
   matched: string[];
+  /** R-701: the rows in the books this question is about (open rows only). */
+  in_books?: { id: string; account_id: string; posted_at: string; amount: number; direction: string; description: string; category: string; booked: boolean; pending: boolean; retracted: boolean }[];
   bank: {
     posted_at?: string; amount?: number; direction?: string; description?: string; removed_before?: boolean;
     fields?: ("date" | "amount" | "direction" | "memo")[];

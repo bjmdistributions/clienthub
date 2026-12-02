@@ -49,7 +49,7 @@ fn secret(key: &str) -> Option<String> {
 }
 
 /// Non-secret status for the Settings UI. Never returns tokens.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fb_status() -> FbStatus {
     let has_app = secret(K_APP_ID).is_some() && secret(K_APP_SECRET).is_some();
     let page_name = secret(K_PAGE_NAME);
@@ -59,7 +59,7 @@ pub fn fb_status() -> FbStatus {
 
 /// Save the Meta app's ID + secret (from developers.facebook.com). Stored encrypted; the
 /// secret never leaves the backend again.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fb_set_app(app_id: String, app_secret: String) -> Result<(), String> {
     let app_id = app_id.trim();
     let app_secret = app_secret.trim();
@@ -72,7 +72,7 @@ pub fn fb_set_app(app_id: String, app_secret: String) -> Result<(), String> {
 }
 
 /// Disconnect the Page — keeps the app credentials so reconnecting is one click.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fb_disconnect() -> Result<(), String> {
     let _ = crate::secret_store::remove(K_PAGE_TOKEN);
     let _ = crate::secret_store::remove(K_PAGE_ID);
@@ -229,7 +229,7 @@ pub async fn fb_connect(app: tauri::AppHandle) -> Result<Vec<FbPageLite>, String
 }
 
 /// Pick which Page to post to; persists that Page's long-lived token.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fb_select_page(page_id: String) -> Result<String, String> {
     let stash = secret(K_PENDING).ok_or("Connect to Facebook again. The session expired.")?;
     let pages: serde_json::Value = serde_json::from_str(&stash).map_err(|e| e.to_string())?;

@@ -83,6 +83,29 @@ describe("the books status strip", () => {
   });
 });
 
+describe("R-701 a question shows the row in the books it is about", () => {
+  const inBooks = { id: "x1", account_id: "Checking ··1111", posted_at: "2026-10-02", amount: 310, direction: "out", description: "CITY UTILITIES PENDING", category: "utilities", booked: true, pending: false, retracted: true };
+  it("puts the row in the books under the bank's row, with its day, amount and what it is", () => {
+    for (const reason of ["copy", "held_reference", "feed_statement_twin", "statement_feed_twin", "missing", "change_unknown"] as const) {
+      const [n] = needsYou([], [], [held("d1", reason, { in_books: [inBooks] })]);
+      expect(n.lines.map((l) => l.tag)).toEqual(["Your bank", "Your books"]);
+      expect(n.lines[1]).toMatchObject({ date: "2026-10-02", amount: 310, description: "CITY UTILITIES PENDING" });
+      expect(n.lines[1].note).toBe("Booked as utilities · taken back by the bank");
+      expect(n.detail).toContain("shown under it");
+    }
+  });
+  it("says so plainly when the books have nothing like it, and never claims a copy", () => {
+    const [n] = needsYou([], [], [held("d1", "copy", { in_books: [] })]);
+    expect(n.question).toBe("Your bank lists this and your books have nothing like it");
+    expect(n.lines.length).toBe(1);
+    expect(n.answers[0]).toMatchObject({ id: "import", label: "Bring it in" });
+  });
+  it("shows the amount on both rows of a pair", () => {
+    const [n] = needsYou([{ keep: row("a"), extra: row("b", { amount: 80 }), reason: "different_text", gap_days: 2, automatic: false }], [], []);
+    expect(n.lines.map((l) => l.amount)).toEqual([80, 80]);
+  });
+});
+
 describe("R-687 what a Check against bank run says", () => {
   const none = { imported: 0, amended: 0, removed: 0, moved: 0, two_payments: 0, copies: 0, agreed: 0 };
   it("says it checked everything and that nothing differs", () => {

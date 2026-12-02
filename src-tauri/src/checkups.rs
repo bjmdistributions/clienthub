@@ -17,7 +17,7 @@ fn visibility() -> String {
         .unwrap_or_else(|_| "team".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_checkup(name: Option<String>, category: Option<String>) -> Result<Value, String> {
     let nm = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("Checkup · {}", chrono::Utc::now().format("%b %-d")));
@@ -68,7 +68,7 @@ pub fn create_checkup(name: Option<String>, category: Option<String>) -> Result<
     Ok(json!({ "id": sid, "total": client_ids.len() }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_checkups() -> Result<Vec<Value>, String> {
     let see_all = crate::employees::session_is_privileged() || visibility() == "team";
     let me = crate::employees::session_actor().map(|(i, _)| i).unwrap_or_default();
@@ -94,7 +94,7 @@ pub fn list_checkups() -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_checkup(id: String) -> Result<Value, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
     let (name, status): (String, String) = conn.query_row(
@@ -115,7 +115,7 @@ pub fn get_checkup(id: String) -> Result<Value, String> {
 /// Move an item between the 3 stages (0=to reach out, 1=reached out, 2=done) and
 /// save its note. Stages 1 & 2 keep a single checkup interaction in sync (dated to
 /// when first reached out); stage 0 removes it so Last activity reverts.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_checkup_item_stage(session_id: String, item_id: String, stage: i64, note: String) -> Result<(), String> {
     let stage = stage.clamp(0, 2);
     let ts = now();
@@ -179,7 +179,7 @@ pub fn set_checkup_item_stage(session_id: String, item_id: String, stage: i64, n
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_checkup(id: String) -> Result<(), String> {
     {
         let conn = pool().get().map_err(|e| e.to_string())?;

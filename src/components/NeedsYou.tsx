@@ -96,7 +96,7 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
       key: `p:${p.keep.id}:${p.extra.id}`, kind: "pair", question: "One payment or two?",
       detail: `${money(p.keep.amount, p.keep.direction)} on ${p.keep.account}, ${p.gap_days ? `${p.gap_days} ${p.gap_days === 1 ? "day" : "days"} apart` : "the same day"}. ${PAIR_WHY[p.reason] ?? ""}`,
       lines: [p.keep, p.extra].map((x, i) => ({
-        tag: i === 0 ? "First" : "Second", date: x.date, description: x.description,
+        tag: i === 0 ? "First" : "Second", date: x.date, description: x.description, amount: x.amount,
         note: `${bookedAs(x.booked, x.category, x.links)}${x.pending ? " · pending" : ""}`,
       })),
       answers: [{ id: "same", label: "One payment", primary: true }, { id: "two", label: "Two payments" }],
@@ -110,6 +110,17 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
       ? [{ tag: "Your books", date: d.bank.ledger.posted_at, description: d.bank.ledger.description, amount: d.bank.ledger.amount },
          { tag: "Your bank", date: d.bank.posted_at ?? d.posted_at, description: d.bank.description ?? d.description, amount: d.bank.amount ?? d.amount }]
       : [{ tag: d.reason === "not_at_bank" ? "Your books" : "Your bank", date: d.posted_at, description: d.description, amount: d.amount }];
+    // R-701 (Jack: "it doesnt show me what its referring to so its a pointless ystem"): the rows in the books
+    // the question is about, under the bank's row, each with its day, amount and what it is booked as.
+    const inBooks = d.reason === "differs" || d.reason === "not_at_bank" ? [] : d.in_books ?? [];
+    for (const m of inBooks) {
+      lines.push({
+        tag: "Your books", date: m.posted_at, description: m.description, amount: m.amount,
+        note: [bookedAs(m.booked, m.category), m.retracted ? "taken back by the bank" : m.pending ? "pending" : "", m.account_id !== d.account_id ? m.account_id : ""].filter(Boolean).join(" · "),
+      });
+    }
+    const asksAboutBooks = d.reason !== "differs" && d.reason !== "not_at_bank";
+    const nothingLike = asksAboutBooks && !removedBefore && inBooks.length === 0;
     const answers: NeedAnswer[] = d.reason === "differs"
       ? [{ id: "use_bank", label: "Use the bank's", primary: true }, { id: "keep", label: "Keep mine" }]
       : d.reason === "not_at_bank"
@@ -117,8 +128,8 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
         : [{ id: "import", label: removedBefore ? "Bring it back" : "Bring it in", primary: true }, { id: "copy", label: removedBefore ? "Leave it out" : "It is already here" }];
     out.push({
       key: `d:${d.id}`, kind: "declined",
-      question: removedBefore ? "You removed this and your bank still lists it" : text.question,
-      detail: `${money(d.amount, d.direction)} on ${d.account_id}. ${removedBefore ? "It was not brought back for you." : text.detail}`,
+      question: removedBefore ? "You removed this and your bank still lists it" : nothingLike ? "Your bank lists this and your books have nothing like it" : text.question,
+      detail: `${money(d.amount, d.direction)} on ${d.account_id}. ${removedBefore ? "It was not brought back for you." : nothingLike ? "No transaction of this amount is on the account within three days, so it is safe to bring in." : `${text.detail} The one in your books is shown under it.`}`,
       lines, answers,
     });
   }

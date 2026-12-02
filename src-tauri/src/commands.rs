@@ -9050,7 +9050,7 @@ pub async fn deal_flow_payout(deal_flow_id: String) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_deal_reps() -> Result<Vec<Value>, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
     // R-400: an account that only sees the Logistics screen is not a rep to assign a deal to.
@@ -12949,7 +12949,7 @@ pub async fn remove_lot_manifest(lot_id: String) -> Result<(), String> {
 }
 
 /// Absolute path of the synced folder that relative media paths resolve against.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn media_base_dir() -> Result<String, String> {
     Ok(crate::db::app_data_dir().join("sync").to_string_lossy().to_string())
 }
@@ -13203,7 +13203,7 @@ pub async fn open_lot_folder(app: tauri::AppHandle, lot_id: String) -> Result<()
 
 /// Quick reachability check for WhatsApp Web (TCP connect, no HTTP). Drives the
 /// "no internet" error + retry in the share panel without any third-party API.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn whatsapp_web_reachable() -> bool {
     use std::net::ToSocketAddrs;
     let addrs = match ("web.whatsapp.com", 443u16).to_socket_addrs() {
@@ -23280,10 +23280,62 @@ mod payment_rail_tests {
 #[tauri::command]
 pub async fn list_bank_declined() -> Result<Value, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
-    let rows = crate::bank_declined::list(&conn)?;
+    let mut rows = crate::bank_declined::list(&conn)?;
+    // R-701 (Jack: "it doesnt show me what its referring to so its a pointless ystem"): every open question
+    // carries the rows in the books it is about, so the card shows both sides before he answers.
+    for r in rows.iter_mut().filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("open")) {
+        let found = declined_in_books(&conn, r);
+        if let Some(o) = r.as_object_mut() { o.insert("in_books".into(), Value::Array(found)); }
+    }
     let check: Value = conn.query_row("SELECT value FROM settings WHERE key='bank_check'", [], |r| r.get::<_, String>(0))
         .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     Ok(json!({ "rows": rows, "check": check }))
+}
+
+/// R-701: the rows in the books a held-back bank row is about. First the rows the sync itself matched it to
+/// (`matched_json`), when they are still there. When it stored none, or they are gone, the rows a person would
+/// call the same payment: same account (by its last four), same direction, same amount to the cent, within three
+/// days, pending and taken-back rows included, since those are exactly the ones that confuse. At most four.
+/// Empty for `not_at_bank` and `differs`, which already are a row in the books.
+pub(crate) fn declined_in_books(conn: &rusqlite::Connection, row: &Value) -> Vec<Value> {
+    let g = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if matches!(g("reason").as_str(), "not_at_bank" | "differs") { return Vec::new(); }
+    const COLS: &str = "b.id, COALESCE(b.account_id,''), COALESCE(b.posted_at,''), COALESCE(b.amount,0), COALESCE(b.direction,''), \
+        COALESCE(b.description,''), COALESCE(b.category,''), COALESCE(b.reviewed,0), \
+        COALESCE(CASE WHEN json_valid(b.raw_json) THEN json_extract(b.raw_json,'$.pnd') END, 0), \
+        CASE WHEN json_valid(b.raw_json) THEN json_extract(b.raw_json,'$.rtr') END IS NOT NULL";
+    let read = |r: &rusqlite::Row| -> rusqlite::Result<Value> { Ok(json!({
+        "id": r.get::<_, String>(0)?, "account_id": r.get::<_, String>(1)?, "posted_at": r.get::<_, String>(2)?,
+        "amount": r.get::<_, f64>(3)?, "direction": r.get::<_, String>(4)?, "description": r.get::<_, String>(5)?,
+        "category": r.get::<_, String>(6)?, "booked": r.get::<_, i64>(7)? != 0,
+        "pending": r.get::<_, i64>(8)? != 0, "retracted": r.get::<_, bool>(9)?,
+    })) };
+    let own = g("txn_id");
+    let matched: Vec<String> = row.get("matched").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|id| *id != own).collect()).unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    if !matched.is_empty() {
+        let js = serde_json::to_string(&matched).unwrap_or_else(|_| "[]".into());
+        out = conn.prepare(&format!("SELECT {COLS} FROM bank_txn b WHERE b.id IN (SELECT value FROM json_each(?1)) ORDER BY b.posted_at"))
+            .and_then(|mut st| st.query_map([js], read).map(|it| it.filter_map(|x| x.ok()).collect())).unwrap_or_default();
+    }
+    if out.is_empty() {
+        let account = g("account_id");
+        let mask = crate::bank_dedup::label_mask(&account).to_string();
+        let amount = row.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let like: Vec<Value> = conn.prepare(&format!(
+            "SELECT {COLS} FROM bank_txn b WHERE b.id<>?1 AND b.direction=?2 AND ABS(b.amount-?3)<0.005 \
+              AND ABS(julianday(substr(b.posted_at,1,10)) - julianday(substr(?4,1,10))) <= 3 \
+              ORDER BY ABS(julianday(substr(b.posted_at,1,10)) - julianday(substr(?4,1,10))), b.posted_at"))
+            .and_then(|mut st| st.query_map(rusqlite::params![own, g("direction"), amount, g("posted_at")], read)
+                .map(|it| it.filter_map(|x| x.ok()).collect())).unwrap_or_default();
+        out = like.into_iter().filter(|t| {
+            let a = t.get("account_id").and_then(|v| v.as_str()).unwrap_or("");
+            if mask.is_empty() { a == account } else { crate::bank_dedup::label_mask(a) == mask }
+        }).collect();
+    }
+    out.truncate(4);
+    out
 }
 
 /// Answers one row. `action`:
@@ -35398,5 +35450,167 @@ mod r614_tests {
         c.execute("DELETE FROM refunds WHERE id LIKE 'rf_r614%'", []).unwrap();
         c.execute("DELETE FROM bank_txn_deleted_backup WHERE id='rf:rf_r614'", []).unwrap();
         clean(&c);
+    }
+}
+
+/// R-701: what one sync landing costs the Financials screen, timed on 5,000 invented transactions.
+/// Run by hand: `cargo test r701_what_a_sync_costs -- --ignored --nocapture`.
+#[cfg(test)]
+mod r701_timing {
+    use super::*;
+
+    /// The freeze. One sync makes the Financials screen ask for about 28 things at once. Each command holds one
+    /// database connection and, inside it, helpers like `account_alias_map` and `read_setting` take a second. With a
+    /// pool of 8, eight commands each holding one waited on each other for r2d2's whole 30 seconds, and every other
+    /// command, the ones on the window's own thread included, waited behind them. Sixteen at once must not wait.
+    #[test]
+    fn sixteen_commands_at_once_never_wait_on_each_other() {
+        let _db = crate::db::init_test_store();
+        let holding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t = std::time::Instant::now();
+        let hs: Vec<_> = (0..16).map(|_| { let holding = holding.clone(); std::thread::spawn(move || {
+            let Ok(conn) = pool().get() else { return false };
+            holding.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Wait until all sixteen hold one (or two seconds, when the pool cannot give sixteen).
+            let w = std::time::Instant::now();
+            while holding.load(std::sync::atomic::Ordering::SeqCst) < 16 && w.elapsed().as_secs() < 2 { std::thread::yield_now(); }
+            let _ = bank_balances_list(&conn); // takes its second connection while holding the first
+            true
+        }) }).collect();
+        let all = hs.into_iter().map(|h| h.join().unwrap()).fold(true, |a, b| a && b);
+        assert!(t.elapsed().as_secs() < 5, "commands waited {} s on each other for a connection", t.elapsed().as_secs());
+        assert!(all, "a command could not get a connection");
+    }
+
+    /// R-701: a held-back bank row names the rows in the books it is about: the ones the sync matched it to, or,
+    /// when it stored none, the same amount on the same account within three days (a taken-back one included).
+    #[test]
+    fn a_question_about_a_held_back_row_carries_the_rows_in_the_books() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r701q_%'", []).unwrap();
+        let put = |id: &str, acct: &str, date: &str, amount: f64, raw: &str| c.execute(
+            "INSERT INTO bank_txn (id, account_id, posted_at, amount, direction, description, category, reviewed, raw_json) VALUES (?1,?2,?3,?4,'out','SAMPLE POWER CO','utilities',1,?5)",
+            rusqlite::params![id, acct, date, amount, raw]).unwrap();
+        put("r701q_matched", "Sample Checking \u{00b7}\u{00b7}1111", "2026-11-01", 50.0, "{}");
+        put("r701q_taken", "Sample Checking \u{00b7}\u{00b7}1111", "2026-11-10", 265.92, r#"{"rtr":"2026-11-11T00:00:00Z"}"#);
+        put("r701q_other_acct", "Sample Savings \u{00b7}\u{00b7}2222", "2026-11-10", 265.92, "{}");
+        put("r701q_far", "Sample Checking \u{00b7}\u{00b7}1111", "2026-11-20", 265.92, "{}");
+        let q = |reason: &str, matched: Value| json!({ "txn_id": "bank_x", "reason": reason, "account_id": "SAMPLE CHK \u{00b7}\u{00b7}1111",
+            "posted_at": "2026-11-11", "amount": 265.92, "direction": "out", "matched": matched });
+        let ids = |v: Vec<Value>| v.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(declined_in_books(&c, &q("copy", json!(["r701q_matched"])))), vec!["r701q_matched"], "the row the sync matched");
+        let like = declined_in_books(&c, &q("missing", json!([])));
+        assert_eq!(ids(like.clone()), vec!["r701q_taken"], "same amount, account and days; not the other account, not ten days off");
+        assert_eq!(like[0]["retracted"], json!(true));
+        assert_eq!(like[0]["booked"], json!(true));
+        assert_eq!(ids(declined_in_books(&c, &q("copy", json!(["r701q_gone"])))), vec!["r701q_taken"], "a matched row that is gone falls back to the look-alike");
+        assert!(declined_in_books(&c, &q("not_at_bank", json!([]))).is_empty());
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r701q_%'", []).unwrap();
+    }
+
+    /// A plain `#[tauri::command] pub fn` runs on the window's own thread: while it waits for the database the whole
+    /// window stands still. Only these five, which open something in the system and never touch the database, may.
+    #[test]
+    fn no_command_that_reads_the_database_runs_on_the_windows_thread() {
+        let allowed = ["open_external", "show_desktop_notification", "play_money_chime", "docs_open_folder", "switch_workspace_restart"];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+            let src = std::fs::read_to_string(f.path()).unwrap();
+            let lines: Vec<&str> = src.lines().collect();
+            for w in lines.windows(2) {
+                if w[0].trim() == "#[tauri::command]" && w[1].starts_with("pub fn ") {
+                    let name = w[1]["pub fn ".len()..].split('(').next().unwrap_or("").to_string();
+                    if !allowed.contains(&name.as_str()) { bad.push(name); }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "write #[tauri::command(async)] on: {:?}", bad);
+    }
+
+    #[test]
+    #[ignore]
+    fn r701_what_a_sync_costs() {
+        let _db = crate::db::init_test_store();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let c = pool().get().unwrap();
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r701t_%'", []).unwrap();
+        c.execute("INSERT OR REPLACE INTO plaid_items (id, item_id, institution, accounts_json, created_at) VALUES ('pi_r701t','it','Sample Bank',?1,'2026-01-01')",
+            [json!([
+                { "account_id": "pa_r701_a", "name": "Sample Checking", "mask": "1111", "type": "depository", "balances": { "current": 48210.55 } },
+                { "account_id": "pa_r701_b", "name": "Sample Savings", "mask": "2222", "type": "depository", "balances": { "current": 120000.0 } },
+                { "account_id": "pa_r701_c", "name": "Sample Card", "mask": "3333", "type": "credit", "balances": { "current": 3920.18 } },
+            ]).to_string()]).unwrap();
+        let accts = [("pa_r701_a", "Sample Checking \u{00b7}\u{00b7}1111"), ("pa_r701_b", "Sample Savings \u{00b7}\u{00b7}2222"), ("pa_r701_c", "Sample Card \u{00b7}\u{00b7}3333")];
+        let words = ["HARBOR", "CEDAR", "NORTHSIDE", "MERIDIAN", "ORCHARD", "LAKESHORE", "PINE", "RIVER"];
+        let cats = ["", "shipping", "software", "packaging", "rent", "meals", "supplies"];
+        let day0 = chrono::NaiveDate::from_ymd_opt(2026, 11, 14).unwrap();
+        c.execute_batch("BEGIN").unwrap();
+        for i in 0..5000i64 {
+            let (pa, label) = accts[(i % 3) as usize];
+            let date = (day0 - chrono::Duration::days(i / 8)).to_string();
+            let cat = cats[(i % 7) as usize];
+            c.execute(
+                "INSERT INTO bank_txn (id, account_id, posted_at, amount, direction, description, memo_raw, category, reviewed, raw_json, source_format, created_at, updated_at) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?6,?7,?8,?9,'plaid',?3,?3)",
+                rusqlite::params![format!("r701t_{i}"), label, date, 20.0 + ((i * 37) % 4000) as f64 + (i % 100) as f64 / 100.0,
+                    if i % 5 == 0 { "in" } else { "out" },
+                    format!("{} {} {} {}", if i % 3 == 0 { "ACH DEBIT" } else { "CARD PURCHASE" }, words[(i % 8) as usize], words[((i * 7) % 8) as usize], 1000 + i),
+                    cat, (!cat.is_empty()) as i64,
+                    json!({ "dt": format!("{date}T12:00:00Z"), "pa": pa, "tid": format!("tid{i}"), "pnd": false }).to_string()],
+            ).unwrap();
+        }
+        c.execute_batch("COMMIT").unwrap();
+        drop(c);
+        let mut total = 0u128;
+        macro_rules! time {
+            ($name:expr, $times:expr, $call:expr) => {{
+                let t = std::time::Instant::now();
+                let _ = rt.block_on($call);
+                let one = t.elapsed().as_millis();
+                total += one * $times;
+                println!("{:<28} {:>6} ms   x{} per sync", $name, one, $times);
+            }};
+        }
+        // The counts are what the harness page saw one `netsync-applied` fire (before R-701).
+        time!("list_bank_txns", 1, list_bank_txns());
+        time!("bank_balances", 7, bank_balances());
+        time!("bank_txn_summary", 1, bank_txn_summary());
+        time!("financials_overview", 4, financials_overview());
+        time!("list_bank_declined", 5, list_bank_declined());
+        time!("list_near_duplicates", 1, list_near_duplicates());
+        time!("list_retracted", 2, list_retracted());
+        time!("list_takeover_suggestions", 1, list_takeover_suggestions());
+        time!("list_moved_bookings", 1, list_moved_bookings());
+        time!("suggest_bank_txn_links", 1, suggest_bank_txn_links());
+        time!("plaid_health", 4, plaid_health());
+        time!("list_deal_flows", 1, list_deal_flows());
+        time!("list_loans", 1, list_loans());
+        time!("check_books", 0, check_books());
+        println!("one sync, all reads back to back: {} ms", total);
+        // The pairing inside Check against bank, on the same 5,000 rows: one in ten came in under another id.
+        {
+            let c = pool().get().unwrap();
+            let rows = load_dedup_rows(&c).unwrap();
+            let bank: Vec<crate::bank_declined::BankTxn> = rows.iter().filter(|r| r.id.starts_with("r701t_")).enumerate().map(|(i, r)| crate::bank_declined::BankTxn {
+                id: if i % 10 == 0 { format!("other_{i}") } else { r.id.clone() }, account: r.account.clone(), date: r.date.clone(),
+                amount: r.amount, direction: r.dir.clone(), memo: r.desc.clone(), cols: Default::default() }).collect();
+            let ledger = check_ledger_rows(&c).unwrap();
+            let fed: std::collections::HashSet<String> = ["pa_r701_a", "pa_r701_b", "pa_r701_c"].iter().map(|s| s.to_string()).collect();
+            let t = std::time::Instant::now();
+            let (f, _) = crate::bank_declined::compare(&bank, &ledger, &Default::default(), &fed);
+            println!("{:<28} {:>6} ms   ({} findings)", "check: pairing", t.elapsed().as_millis(), f.len());
+            let aliases = account_alias_map();
+            let t = std::time::Instant::now();
+            let _ = crate::bank_dedup::plan(&rows, &aliases, false);
+            println!("{:<28} {:>6} ms", "sync: exact-copy clean-up", t.elapsed().as_millis());
+            let t = std::time::Instant::now();
+            let _ = crate::bank_dedup::takeover_pairs(&rows, &aliases);
+            println!("{:<28} {:>6} ms", "sync: hand-over pairs", t.elapsed().as_millis());
+        }
+        let c = pool().get().unwrap();
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r701t_%'", []).unwrap();
+        c.execute("DELETE FROM plaid_items WHERE id='pi_r701t'", []).unwrap();
     }
 }

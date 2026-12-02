@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>R-701 harness</title>
+    <!-- DEV ONLY. Not referenced by index.html. The R-670 fixture with ?rows=5000 invented transactions, and a
+         working event bus: window.__fire("netsync-applied") reaches every listener, and window.__calls counts
+         what each one asked the backend for. Used to time what a sync landing costs the screen (R-701). -->
+    <script>
+      window.__cbs = {}; window.__subs = {}; window.__calls = {}; let n = 0; const wait = Number(new URLSearchParams(location.search).get("delay") || 0);
+      window.__fire = (event, payload) => (window.__subs[event] || []).forEach((id) => window.__cbs[id] && window.__cbs[id]({ event, id, payload }));
+      window.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => {
+          if (cmd === "plugin:event|listen") { (window.__subs[args.event] = window.__subs[args.event] || []).push(args.handler); return Promise.resolve(args.handler); }
+          if (cmd === "plugin:event|unlisten") { const l = window.__subs[args.event] || []; const i = l.indexOf(args.eventId); if (i >= 0) l.splice(i, 1); return Promise.resolve(null); }
+          window.__calls[cmd] = (window.__calls[cmd] || 0) + 1;
+          try { return Promise.resolve(window.__FIXTURE ? window.__FIXTURE(cmd, args) : null).then((v) => (v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v)).then((v) => new Promise((res) => setTimeout(() => res(v), wait))); }
+          catch (e) { return Promise.reject(String(e)); }
+        },
+        transformCallback: (cb) => { const id = ++n; window.__cbs[id] = cb; return id; },
+        unregisterListener: () => {},
+        convertFileSrc: (p) => p,
+        metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+        plugins: {},
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/__r670-harness.tsx"></script>
+  </body>
+</html>

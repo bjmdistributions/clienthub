@@ -14,6 +14,15 @@ pub type DbPool = Pool<SqliteConnectionManager>;
 static POOL: OnceLock<DbPool> = OnceLock::new();
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// R-701: how many connections the pool may open. It was 8. A command holds one connection and helpers inside it
+/// (`account_alias_map`, `read_setting`, the sync bookkeeping) take a second while it is held, so eight commands
+/// running at once each held one and waited on each other for r2d2's whole 30 seconds; every other command,
+/// those on the window's own thread included, waited behind them, and the app stood still. One sync makes the
+/// Financials screen send about 28 commands at once. Commands run on the async workers (one per processor
+/// core), so far fewer than 64 hold a connection at a time and the last one is never taken. Only 4 are kept open
+/// while idle; the rest open when asked for. Do not lower this without removing the nested checkouts first.
+pub const POOL_SIZE: u32 = 64;
+
 pub fn pool() -> &'static DbPool {
     POOL.get().expect("DB pool not initialized")
 }
@@ -46,7 +55,7 @@ pub fn init_test_store() -> std::sync::MutexGuard<'static, ()> {
         std::fs::create_dir_all(&dir).expect("test dir");
         let manager = SqliteConnectionManager::file(dir.join("clienthub.db"))
             .with_init(|c| c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"));
-        let pool = Pool::builder().max_size(8).build(manager).expect("test pool");
+        let pool = Pool::builder().max_size(POOL_SIZE).min_idle(Some(4)).build(manager).expect("test pool");
         {
             let conn = pool.get().expect("test conn");
             run_migrations(&conn).expect("migrations");
@@ -200,7 +209,8 @@ pub fn init(app: &App) -> Result<()> {
         )
     });
     let pool = Pool::builder()
-        .max_size(8)
+        .max_size(POOL_SIZE)
+        .min_idle(Some(4))
         .build(manager)
         .context("build pool")?;
 

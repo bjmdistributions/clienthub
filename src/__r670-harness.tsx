@@ -43,6 +43,19 @@ const TXNS = [
   txn("t8", "2026-08-01", "REFUND HARBOUR GOODS", "Harbour Goods", "out", 900, "customer_refund", true),
 ];
 
+// R-701: ?rows=5000 adds that many invented transactions, to time the screen at the size of real books.
+{
+  const words = ["HARBOR", "CEDAR", "NORTHSIDE", "MERIDIAN", "ORCHARD", "LAKESHORE", "PINE", "RIVER"];
+  const cats = ["", "shipping", "software", "packaging", "rent", "meals", "supplies"];
+  const extra = Number(q.get("rows") || 0);
+  for (let i = 0; i < extra; i++) {
+    const d = new Date(Date.UTC(2026, 10, 14) - i * 3_600_000 * 3);
+    const cat = cats[i % cats.length];
+    TXNS.push(txn(`g${i}`, d.toISOString().slice(0, 10), `${i % 3 ? "CARD PURCHASE" : "ACH DEBIT"} ${words[i % 8]} ${words[(i * 7) % 8]} ${1000 + i}`, "",
+      i % 5 ? "out" : "in", Math.round((20 + (i * 37) % 4000) * 100 + (i % 100)) / 100, cat, cat !== ""));
+  }
+}
+
 const DEALS = [
   { id: "d1", name: "Harbour Goods sneaker load", invoice_id: "i1", stage: "complete",
     payment_received_amount: 18_400, deposit_amount: 0, payment_received_method: null,
@@ -79,6 +92,12 @@ let declined: any[] = [
     matched: [], bank: { removed_before: true }, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-17" },
   { id: "not_at_bank:b2", txn_id: "b2", source: "plaid", reason: "not_at_bank", account_id: ACCT, posted_at: "2026-10-12", amount: 2_400, direction: "in", description: "BUYER WIRE MESA OUTLET",
     matched: ["b2"], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-16" },
+  // R-701: a held-back row shows the row in the books it was taken for a copy of; one with nothing like it says so.
+  { id: "copy:b3", txn_id: "b3", source: "plaid", reason: "copy", account_id: ACCT, posted_at: "2026-11-10", amount: 265.92, direction: "out", description: "ACH DEBIT SAMPLE POWER CO TRACE 0042",
+    matched: ["b3p"], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-12",
+    in_books: [{ id: "b3p", account_id: ACCT, posted_at: "2026-11-09", amount: 265.92, direction: "out", description: "ACH DEBIT SAMPLE POWER CO TRACE 0042", category: "utilities", booked: true, pending: false, retracted: true }] },
+  { id: "copy:b4", txn_id: "b4", source: "plaid", reason: "held_reference", account_id: ACCT, posted_at: "2026-11-05", amount: 74.1, direction: "out", description: "OFFICE PAPER DEPOT",
+    matched: [], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-06", in_books: [] },
 ];
 const check = () => ({
   checked_at: new Date().toISOString(), accounts: [{ account: ACCT, posted: 412, exact: good ? 412 : 410, not_exact: good ? 0 : 2, from_statement: 0, clean: good }],

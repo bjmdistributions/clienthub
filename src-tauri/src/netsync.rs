@@ -1414,12 +1414,12 @@ pub async fn netsync_reconnect(password: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn netsync_status() -> serde_json::Value {
     status_json()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn netsync_disconnect() -> Result<(), String> {
     disconnect();
     Ok(())
