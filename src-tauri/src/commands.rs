@@ -23844,28 +23844,24 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
         if let Finding::Missing { bank: bi, .. } = f { *lacking.entry(bank[*bi].account.as_str()).or_default() += 1; }
     }
     let posted_on = |account: &str| tallies.iter().find(|t| t.account == account).map(|t| t.posted).unwrap_or(0);
+    // R-701: a posted transaction the books lack while they hold a row the bank took back for the same payment.
+    // The bank lists it as posted, so it comes in whatever was answered before (see `vouched_by_taken_back`), and
+    // the booking moves onto it below. Without this the booked row read "Your bank took this charge back" for good
+    // while his bank showed the charge posted.
+    let vouched = crate::bank_declined::vouched_by_taken_back(&bank, &ledger, &findings);
     for f in &findings {
-        let (id, action) = match f {
+        let (id, action, forced) = match f {
+            Finding::Missing { bank: bi, .. } if vouched.contains_key(bi) =>
+                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &bank[*bi].id), "import", true),
             Finding::Missing { bank: bi, removed_before: false } => {
                 let a = bank[*bi].account.as_str();
                 if !import_all && !crate::bank_declined::import_trusted(lacking.get(a).copied().unwrap_or(0), posted_on(a)) { continue; }
-                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &bank[*bi].id), "import")
+                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &bank[*bi].id), "import", false)
             }
-            // R-701: its id was removed, and a row the bank took back stands in its place: the exact-copy clean-up
-            // removed the bank's real transaction, he did not. It comes back, and the booking moves onto it below.
-            // Never one this computer knows he removed by hand.
-            Finding::Missing { bank: bi, removed_before: true } => {
-                let b = &bank[*bi];
-                if !crate::bank_declined::replaces_taken_back(b, &ledger) { continue; }
-                let by_hand = pool().get().ok().is_some_and(|c| c.query_row(
-                    "SELECT 1 FROM bank_txn_deleted_backup WHERE id=?1 AND reason IN ('manual','bank_cancelled')", [&b.id], |_| Ok(())).is_ok());
-                if by_hand { continue; }
-                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &b.id), "import")
-            }
-            Finding::Differs { ledger: li, .. } => (crate::bank_declined::row_id(crate::bank_declined::DIFFERS, &ledger[*li].id), "use_bank"),
+            Finding::Differs { ledger: li, .. } => (crate::bank_declined::row_id(crate::bank_declined::DIFFERS, &ledger[*li].id), "use_bank", false),
             _ => continue,
         };
-        if !is_open(&id) { continue; } // a person's own answer (keep, a copy) stands
+        if !forced && !is_open(&id) { continue; } // a person's own answer (keep, a copy) stands
         match resolve_bank_declined_inner(id.clone(), action.into(), by.into()).await {
             Ok(v) if v.get("ok").and_then(|x| x.as_bool()) == Some(true) => if action == "import" { auto_imported += 1 } else { amended += 1 },
             Ok(_) => {}

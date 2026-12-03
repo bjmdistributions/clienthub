@@ -199,7 +199,11 @@ export default function NeedsYou({ data, onChanged, inline }: {
           done("Kept apart. Those will not be offered for this charge again.");
         } else if (what === "recheck") {
           await api.checkAgainstBank();
-          done("Your bank's list was read again. Anything it lists that was missing is in your books now.");
+          // R-701: say what the bank's list showed for this row, not that everything is fine.
+          const still = (await api.listRetracted()).find((x) => x.id === r.id);
+          done(!still ? "Your bank lists it as posted. It is in your books as posted now, with its booking."
+            : still.matches.length || (still.candidates ?? []).length ? "Your bank's list was read again. The posted charge is in your books now. Say whether it is the same payment."
+            : "Your bank's list was read again and this computer found no posted charge of this amount on the account. If your bank shows it, open Ecliptr on the computer that holds this bank connection.");
         } else {
           await api.removeCancelledTxn(r.id);
           done("Taken off the books. A copy was saved first.");
