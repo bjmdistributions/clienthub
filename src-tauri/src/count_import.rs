@@ -257,7 +257,10 @@ pub async fn warehouse_stock() -> Result<Value, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
     let load_ids: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare("SELECT id, COALESCE(buy_id,'') FROM warehouse_loads WHERE COALESCE(archived,0) = 0 ORDER BY created_at")
+            // R-715: a load marked sold out holds nothing, so its boxes (or an older delivery's count) are not stock.
+            .prepare(
+                "SELECT l.id, COALESCE(l.buy_id,'') FROM warehouse_loads l WHERE COALESCE(l.archived,0) = 0                  AND NOT EXISTS (SELECT 1 FROM warehouse_buys b WHERE COALESCE(b.archived,0) = 0                    AND COALESCE(b.sold_out_at,'') <> '' AND (b.load_id = l.id OR (COALESCE(l.buy_id,'') <> '' AND b.id = l.buy_id)))                  ORDER BY l.created_at",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
         rows.filter_map(|r| r.ok()).collect()
@@ -320,4 +323,40 @@ pub async fn warehouse_stock() -> Result<Value, String> {
         rows.filter_map(|r| r.ok()).collect()
     };
     Ok(json!(core::stock(&boxes, &lots, older)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R-715, on invented data: a received load's boxes are stock until its load is marked sold out.
+    #[tokio::test]
+    async fn r715_a_sold_out_load_leaves_stock() {
+        let _db = crate::db::init_test_store();
+        {
+            let conn = pool().get().unwrap();
+            conn.execute(
+                "INSERT INTO warehouse_loads (id, name, lines_json, buy_id, archived, unit, created_at, updated_at)                  VALUES ('ld_r715', 'Invented load', ?1, 'wb_r715', 0, 'units', 't', 't')",
+                [r#"[{"id":"o1","style":"Invented mug","sizes":[{"size":"Each","qty":40}]}]"#],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO warehouse_cases (id, load_id, pallet, number, contents_json, kind, created_at, updated_at)                  VALUES ('c_r715', 'ld_r715', 1, 1, ?1, 'box', 't', 't')",
+                [r#"[{"line_id":"o1","size":"Each","pairs":40}]"#],
+            )
+            .unwrap();
+        }
+        let s = warehouse_stock().await.unwrap();
+        assert_eq!((s["units"].as_i64(), s["boxes"].as_i64()), (Some(40), Some(1)), "{s}");
+        pool()
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO warehouse_buys (id, name, created_at, updated_at, sold_out_at) VALUES ('wb_r715', 'Invented load', 't', 't', '2026-12-03T10:00:00Z')",
+                [],
+            )
+            .unwrap();
+        let s = warehouse_stock().await.unwrap();
+        assert_eq!((s["units"].as_i64(), s["boxes"].as_i64()), (Some(0), Some(0)), "{s}");
+    }
 }
