@@ -16,6 +16,9 @@
 //! - `category`: the lot's categories become just this one (and the `category` column with it).
 //! - `add_tags` / `remove_tags`: tags compared case-insensitively, the first spelling kept (the desktop's `dedupeTags`).
 //! - `condition`, `supplier`, `location`: set as typed (the caller sends `location` already in `City, ST` form).
+//! - `on_site` (R-714): `true` sends a lot kept off the storefront (`off_site` in its details) to it, which renews it:
+//!   its listing clock starts the day it goes up. `false` keeps it off the storefront. A lot already where it is asked
+//!   to be is not written.
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -42,6 +45,8 @@ pub struct BulkEdit {
     pub condition: Option<String>,
     #[serde(default)]
     pub supplier: Option<String>,
+    #[serde(default)]
+    pub on_site: Option<bool>,
 }
 
 /// The stored fields a mass edit can touch.
@@ -96,7 +101,7 @@ impl BulkEdit {
     pub fn is_empty(&self) -> bool {
         self.expire_days.is_none() && sent(&self.category).is_none() && dedupe(&self.add_tags).is_empty()
             && dedupe(&self.remove_tags).is_empty() && sent(&self.location).is_none()
-            && sent(&self.condition).is_none() && sent(&self.supplier).is_none()
+            && sent(&self.condition).is_none() && sent(&self.supplier).is_none() && self.on_site.is_none()
     }
 
     /// What this edit changes on one lot. A field already holding the value is not written again.
@@ -133,6 +138,17 @@ impl BulkEdit {
         }
         if let Some(c) = sent(&self.condition) {
             d.insert("condition".into(), json!(c));
+        }
+        let held = d.get("off_site").and_then(|v| v.as_bool()).unwrap_or(false);
+        match self.on_site {
+            Some(true) if held => {
+                d.remove("off_site");
+                out.renews = true;
+            }
+            Some(false) if !held => {
+                d.insert("off_site".into(), json!(true));
+            }
+            _ => {}
         }
         if d != before {
             out.details_json = Some(Value::Object(d).to_string());
@@ -230,5 +246,19 @@ mod tests {
         let s = c.supplier.unwrap();
         assert!(s.starts_with("AB"));
         assert_eq!(s.chars().count(), 200);
+    }
+
+    #[test]
+    fn sends_a_held_lot_to_the_storefront() {
+        let send = BulkEdit { on_site: Some(true), ..Default::default() };
+        let c = send.apply(&lot("{\"off_site\":true,\"tags\":[\"a\"]}"));
+        assert!(c.renews);
+        assert_eq!(blob(&c), json!({"tags": ["a"]}));
+        assert!(send.apply(&lot("{}")).is_empty());
+        let hold = BulkEdit { on_site: Some(false), ..Default::default() };
+        let c = hold.apply(&lot("{}"));
+        assert!(!c.renews);
+        assert_eq!(blob(&c), json!({"off_site": true}));
+        assert!(hold.apply(&lot("{\"off_site\":true}")).is_empty());
     }
 }

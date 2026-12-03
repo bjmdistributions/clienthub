@@ -65,6 +65,8 @@ mod warehouse;
 mod warehouse_core;
 mod pallet_fit;
 mod case_core;
+mod count_core;
+mod count_import;
 // R-550: the floor plan. floor_core.rs is byte-identical on the server (`snap` is the drag rule the
 // screens copy, so it is not called from Rust).
 #[allow(dead_code)]
@@ -1499,6 +1501,11 @@ fn main() {
             warehouse_loads::create_warehouse_load,
             warehouse_loads::create_load_pallets,
             warehouse_loads::sync_order_lines,
+            count_import::count_read,
+            count_import::count_boxes,
+            count_import::count_products,
+            count_import::count_inventory,
+            count_import::warehouse_stock,
             warehouse_loads::update_warehouse_load,
             warehouse_loads::add_warehouse_load_line,
             warehouse_loads::save_warehouse_case,

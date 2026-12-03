@@ -87,7 +87,7 @@ pub struct LoadSummary {
 
 pub(crate) struct LoadRow {
     pub(crate) head: LoadHead,
-    lines: Vec<LoadLine>,
+    pub(crate) lines: Vec<LoadLine>,
 }
 
 const LOAD_COLS: &str = "id, name, COALESCE(source,''), COALESCE(notes,''), COALESCE(lines_json,'[]'), COALESCE(archived,0), created_at, updated_at, COALESCE(unit,''), COALESCE(buy_id,'')";

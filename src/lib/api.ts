@@ -2457,6 +2457,10 @@ export interface LotDetails {
   show_brands?: boolean;
   /** R-569: the count reached 0 and marked it sold; pairs coming back make it available. */
   sold_by_count?: boolean;
+  /** R-714: made from a pallet count and kept off the storefront until Send to storefront. */
+  off_site?: boolean;
+  /** R-714: what each load's count put in (count_core::lot_details_after), so a load brought in again replaces it. */
+  from_counts?: unknown[];
   // Volume price breaks, ascending, per-unit prices. Absent on a lot that sells at one
   // price. See LotPriceTier for why the last row needs no upper bound.
   price_tiers?: LotPriceTier[] | null;
@@ -4482,6 +4486,28 @@ function dealFilesRequest<T>(method: string, path: string, body?: unknown): Prom
 export const DEFAULT_READ_OPTIONS: ManifestReadOptions = { pages: null, sections_off: [], columns: null, rules: [], resolve_only: false };
 
 /** R-566: a mass edit. Absent = leave as is; expire_days 0 = stays up, n = off n days from today (a renewal). */
+// R-714: count_core.rs, as the screens read it.
+export interface CountBox { pallet: number; number: number; qty: number; what: string }
+export interface CountPalletSum { pallet: number; boxes: number; units: number; items: string[] }
+export interface CountRead { layout: string; boxes: CountBox[]; pallets: CountPalletSum[]; units: number; warnings: string[] }
+export interface CountReadAnswer { read: CountRead; new_lines: number; replaces: number }
+export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number }
+export interface CountPlan { joins: Record<string, string>; names: Record<string, string> }
+export interface CountProduct {
+  key: string; name: string; members: string[]; options: string[];
+  variants: { values: string[]; qty: number }[];
+  items: { line_id: string; what: string; v: Record<string, string>; qty: number; boxes: number }[];
+  qty: number; boxes: number;
+}
+export interface CountProductsAnswer { load: string; products: { product: CountProduct; into: { id: string; name: string } | null }[] }
+export interface CountInventoryAnswer { made: number; added: number; taken_back: number; lots: string[] }
+export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number }
+export interface StockProduct {
+  name: string; lot_id: string; listing: string; unit_price: number; photo: string; qty: number; boxes: number;
+  variants: { label: string; qty: number; places: StockPlace[] }[];
+}
+export interface WarehouseStock { products: StockProduct[]; older: { name: string; kind: string; units: number }[]; units: number; boxes: number }
+
 export interface LotBulkEditFields {
   expire_days?: number;
   category?: string;
@@ -4490,6 +4516,8 @@ export interface LotBulkEditFields {
   location?: string;
   condition?: string;
   supplier?: string;
+  /** R-714: true sends a lot kept off the storefront to it (a renewal), false keeps it off. */
+  on_site?: boolean;
 }
 
 export const api = {
@@ -4736,6 +4764,13 @@ export const api = {
     invoke<LoadDetail>("create_load_pallets", { name, buyId, pallets, location: location ?? null }),
   /** R-711: a load's pallets (`buy_id`) take that load's order as their lines, to be counted box by box. Answers with the lines. */
   syncOrderLines: (loadId: string) => invoke<LoadDetail>("sync_order_lines", { loadId }),
+  // R-714: a pallet count into a load's boxes and Inventory, and Warehouse > Stock.
+  countRead: (loadId: string, rows: string[][]) => invoke<CountReadAnswer>("count_read", { loadId, rows }),
+  countBoxes: (loadId: string, rows: string[][]) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows }),
+  countProducts: (loadId: string, plan: CountPlan) => invoke<CountProductsAnswer>("count_products", { loadId, plan }),
+  countInventory: (loadId: string, plan: CountPlan, leaveOut: string[], newKeys: string[]) =>
+    invoke<CountInventoryAnswer>("count_inventory", { loadId, plan, leaveOut, new: newKeys }),
+  warehouseStock: () => invoke<WarehouseStock>("warehouse_stock"),
   updateWarehouseLoad: (id: string, patch: { name?: string; notes?: string; archived?: boolean; unit?: "pairs" | "units" }) =>
     invoke<LoadDetail>("update_warehouse_load", { id, name: patch.name ?? null, notes: patch.notes ?? null, archived: patch.archived ?? null, unit: patch.unit ?? null }),
   addWarehouseLoadLine: (id: string, line: NewLine) => invoke<LoadDetail>("add_warehouse_load_line", { id, line }),

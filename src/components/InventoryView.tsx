@@ -16,7 +16,7 @@ import LotImport from "./LotImport";
 import LotBulkEdit from "./LotBulkEdit";
 import type { LotDraft } from "../lib/lotImport";
 import { buildNewsletterBody, LotBlockInput } from "../lib/newsletter";
-import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock } from "lucide-react";
+import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock, EyeOff } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -403,6 +403,20 @@ export default function InventoryView() {
     if (picked.length === 0) return;
     try { for (const { id } of picked) await api.setLotStatus(id, status); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
   };
+  // R-714: lots made from a pallet count wait off the storefront; this puts the ticked ones on (and starts their
+  // clock again) or takes them off. A lot with no price goes on too, but says so first.
+  const heldOff = (l: Lot) => { try { return !!(JSON.parse(l.details_json || "{}") as LotDetails)?.off_site; } catch { return false; } };
+  const bulkOnSite = async (on: boolean) => {
+    const these = picked.filter((l) => heldOff(l) === on);
+    if (these.length === 0) { toast(on ? "Those are already on the storefront" : "Those are already off the storefront"); return; }
+    const unpriced = on ? these.filter((l) => l.price_type !== "custom" && !(l.asking_price > 0)).length : 0;
+    if (unpriced > 0 && !confirm(`${unpriced} of these ${unpriced === 1 ? "has" : "have"} no price yet and will show on the storefront without one. Send anyway?`)) return;
+    try {
+      await api.bulkEditLots(these.map((l) => l.id), { on_site: on });
+      toast(`${these.length} ${these.length === 1 ? "lot" : "lots"} ${on ? "on" : "off"} the storefront`);
+      exitSelect(); load();
+    } catch (e: any) { toast(String(e), "error"); }
+  };
   const bulkSent = async (channel: "whatsapp" | "email" | "facebook", val: boolean) => {
     if (picked.length === 0) return;
     const arg = channel === "whatsapp" ? "sentWhatsapp" : channel === "email" ? "sentEmail" : "sentFacebook";
@@ -755,6 +769,9 @@ export default function InventoryView() {
             )}
             <div className="flex-1" />
             <button onClick={() => setBulkEditing(true)} className="ui-btn ui-btn-sm"><Pencil size={12} /> Edit</button>
+            {picked.some(heldOff)
+              ? <button onClick={() => bulkOnSite(true)} className="ui-btn ui-btn-sm"><ExternalLink size={12} /> Send to storefront</button>
+              : <button onClick={() => bulkOnSite(false)} className="ui-btn ui-btn-sm"><EyeOff size={12} /> Take off the storefront</button>}
             <button onClick={() => bulkStatus("sold")} className="ui-btn ui-btn-sm"><DollarSign size={12} /> Sold</button>
             <button onClick={() => bulkStatus("archived")} className="ui-btn ui-btn-sm ui-btn-danger"><Ban size={12} /> Unavailable</button>
             <button onClick={() => bulkSent("whatsapp", true)} className="ui-btn ui-btn-sm"><MessageCircle size={12} /> WA sent</button>
@@ -1075,16 +1092,20 @@ function LotRow({
         </button>
       </div>
 
-      {/* Time left on the site, or a renew when it has gone stale */}
+      {/* Time left on the site, or a renew when it has gone stale. R-714: a lot made from a count is held off
+          the storefront until it is sent there, so the clock means nothing yet. */}
       <div className="min-w-0" onClick={stop}>
-        {offIn && (
+        {det.off_site && !sold && !archived && (
+          <StatusPill tone="warning" title="Made from a pallet count. Tick it and Send to storefront to list it.">Off the storefront</StatusPill>
+        )}
+        {offIn && !det.off_site && (
           <button onClick={onRenew}
             title={offIn === "now" ? "Coming off the site now. Renew to keep it up." : `Comes off the site in ${offIn}. Renew to start its time again.`}
             className="flex items-center gap-1 text-[11px] text-ink-2 bg-surface-2 border border-line px-2 h-6 rounded-full hover:text-ink transition-colors tabular-nums whitespace-nowrap">
             <Clock size={11} /> {offIn === "now" ? "Coming off" : `Off in ${offIn}`}
           </button>
         )}
-        {stale && !offIn && (
+        {stale && !offIn && !det.off_site && (
           <button onClick={onRenew}
             title={`Last shared ${daysSince(lot.updated_at)} days ago, renew to reset freshness (no email sent).`}
             className="flex items-center gap-1 text-[11px] text-warning-ink bg-warning-bg border border-warning px-2 h-6 rounded-full hover:opacity-90 transition-opacity whitespace-nowrap">
@@ -1905,7 +1926,11 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
         if (showBrands) detailsObj.show_brands = true;
         if (details0.sold_by_count) detailsObj.sold_by_count = true;
       }
-      const hasDetails = !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
+      // R-714: kept through an edit. off_site holds a lot made from a count off the storefront; from_counts is what
+      // each load's count put in, so bringing that load in again replaces it instead of adding it twice.
+      if (details0.off_site) detailsObj.off_site = true;
+      if (details0.from_counts) detailsObj.from_counts = details0.from_counts;
+      const hasDetails = !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
       const detailsJson = hasDetails ? JSON.stringify(detailsObj) : undefined;
       // Canonicalise on the way out. LocationField already emits the right shape,
       // but a PREFILLED lot (paste-a-load) can reach save without the field ever

@@ -15,6 +15,7 @@ import { csvRowCount, dayWord, receivedProblem, STATE_TONE, STATE_WORD } from ".
 import { useSessionMe } from "../lib/useSessionMe";
 import { MoneyPicture, Notice, OrderRow, PayPicker, Payments, RemoveBuy, Tile } from "./BuyPanel";
 import BuyShipping from "./BuyShipping";
+import CountImport from "./CountImport";
 import NumberInput from "./NumberInput";
 import PurchaseForm from "./PurchaseForm";
 import StatusPill from "./StatusPill";
@@ -186,6 +187,8 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: st
   const [count, setCount] = useState(0);
   const [spot, setSpot] = useState("");
   const [busy, setBusy] = useState(false);
+  // R-714: bring in a count sheet, or put what the boxes hold in Inventory.
+  const [importing, setImporting] = useState<"sheet" | "products" | null>(null);
   const read = useCallback(async () => {
     try {
       const mine = (await api.listWarehouseLoads()).find((l) => l.buy_id === buyId && !l.archived);
@@ -216,14 +219,17 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: st
             {held && boxedUnits > 0 && ` ${n0(boxedUnits)} ${boxedUnits === 1 ? "unit" : "units"} counted in ${n0(boxes)} ${boxes === 1 ? "box" : "boxes"}.`}
           </p>
         </div>
-        {held && (onShow || onCount) && (
+        {held && (onShow || onCount || canEdit) && (
           <div className="flex items-center gap-2 flex-wrap">
             {onCount && <button type="button" onClick={() => onCount(held.load.id)} className={WH_BTN_SECONDARY} title="Say how many boxes are on each pallet and what is in each box, from the order's lines">Count box by box</button>}
+            {canEdit && <button type="button" onClick={() => setImporting("sheet")} className={WH_BTN_SECONDARY} title="Put a pallet count you kept on a spreadsheet on this load's boxes">Bring in a count</button>}
+            {canEdit && boxedUnits > 0 && <button type="button" onClick={() => setImporting("products")} className={WH_BTN_SECONDARY} title="Put what the boxes hold in Inventory, the same product with its sizes and colours together">Put in Inventory</button>}
             {onShow && <button type="button" onClick={() => onShow(held.load.id)} className={WH_BTN_SECONDARY}>Show on the map</button>}
           </div>
         )}
         {!held && canEdit && !asking && <button type="button" onClick={() => setAsking(true)} className={WH_BTN_SECONDARY}>Put it on pallets</button>}
       </div>
+      {held && importing && <CountImport loadId={held.load.id} start={importing} onClose={() => setImporting(null)} onSaved={read} />}
       {asking && (
         <div className="flex items-end gap-3 flex-wrap mt-3">
           <label className="block">
