@@ -73,6 +73,7 @@ export default function WarehouseDeliveries({ dropped, onDropUsed, onImport, onA
   const [start, setStart] = useState<DeliveryOpen | null>(null);
   const [preview, setPreview] = useState<{ read: ManifestRead; fileName: string; path: string; n: number } | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
+  const [showSold, setShowSold] = useState(false);
   const [editing, setEditing] = useState(false);
   // R-568: a delivery with no manifest, received by scanning.
   const [blank, setBlank] = useState<{ name: string; unit: "pairs" | "units" } | null>(null);
@@ -145,14 +146,18 @@ export default function WarehouseDeliveries({ dropped, onDropUsed, onImport, onA
     return <DeliveryScreen d={detail} merge={merge} setEditing={setEditing} start={start} onFloor={onFloor} openOnBuy={onBuyTab} receiveFirst={receiveFirst} onBack={() => { setDetail(null); setStart(null); setOnBuyTab(false); setReceiveFirst(false); loadList(); }} />;
   }
 
-  const live = (list || []).filter((d) => !d.archived), gone = (list || []).filter((d) => d.archived);
+  // R-715: a delivery whose load is marked sold out leaves the list; it stays one press away.
+  const live = (list || []).filter((d) => !d.archived && !d.sold_out), gone = (list || []).filter((d) => d.archived);
+  const sold = (list || []).filter((d) => !d.archived && d.sold_out);
   const card = (d: LoadSummary) => {
     const t = d.totals, pct = t.expected > 0 ? Math.min(1, t.received / t.expected) : 0;
     return (
       <button key={d.id} onClick={() => open(d.id)} className={`${WH_CARD} w-full text-left p-4 hover:border-accent/40 transition-colors`}>
         <div className="flex items-baseline justify-between gap-3">
           <div className="text-[14px] font-semibold text-ink truncate">{d.name}</div>
-          <div className="text-[12px] text-muted whitespace-nowrap"><span className="text-[15px] font-semibold text-ink tabular-nums">{n0(t.received)}</span> of {n0(t.expected)} pairs</div>
+          {d.sold_out
+            ? <StatusPill tone="success">Sold out</StatusPill>
+            : <div className="text-[12px] text-muted whitespace-nowrap"><span className="text-[15px] font-semibold text-ink tabular-nums">{n0(t.received)}</span> of {n0(t.expected)} pairs</div>}
         </div>
         <div className="text-[12px] text-muted mt-0.5">{many(t.lines, "style", "styles")} · {many(t.cases, "box", "boxes")} on {many(t.pallets, "pallet", "pallets")}{d.source ? ` · ${d.source}` : ""}</div>
         <div className="h-1.5 rounded-full bg-surface-2 overflow-hidden mt-3"><div className="h-full rounded-full" style={{ ...BAR, width: `${pct * 100}%` }} /></div>
@@ -190,6 +195,10 @@ export default function WarehouseDeliveries({ dropped, onDropUsed, onImport, onA
       {list === null ? <div className="text-[13px] text-muted">Loading…</div> : live.length ? (
         <div className="grid gap-3 grid-cols-1 xl:grid-cols-2">{live.map(card)}</div>
       ) : <div className={`${WH_CARD} p-6 text-[13px] text-muted text-center`}>No deliveries yet. Drop a manifest here or use Import a sheet.</div>}
+      {sold.length > 0 && <>
+        <button onClick={() => setShowSold((v) => !v)} className={`${WH_BTN_SECONDARY} mt-4 mr-2`}>{showSold ? "Hide" : "Show"} sold out ({sold.length})</button>
+        {showSold && <div className="grid gap-3 grid-cols-1 xl:grid-cols-2 mt-3">{sold.map(card)}</div>}
+      </>}
       {gone.length > 0 && <>
         <button onClick={() => setShowRemoved((v) => !v)} className={`${WH_BTN_SECONDARY} mt-4`}>{showRemoved ? "Hide" : "Show"} removed ({gone.length})</button>
         {showRemoved && <div className="grid gap-3 grid-cols-1 xl:grid-cols-2 mt-3 opacity-80">{gone.map(card)}</div>}

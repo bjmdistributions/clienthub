@@ -3397,7 +3397,7 @@ export type BuyKind = "goods" | "ship" | "refund";
 /** R-596: one line of a supplier's invoice. */
 export interface InvoiceLine { what: string; qty: number; price: number }
 /** R-596: where a purchase order stands, read from facts and never set by hand. */
-export type PurchaseState = "ordered" | "on_truck" | "received" | "refund_owed" | "done";
+export type PurchaseState = "ordered" | "on_truck" | "received" | "refund_owed" | "done" | "sold_out";
 export interface BuyInput {
   item_id?: string; load_id?: string; name?: string; supplier_id?: string; supplier_name?: string;
   units_bought?: number; goods_total?: number; ship_total?: number; notes?: string;
@@ -3431,6 +3431,9 @@ export interface BuyOrder {
   other_cost: number; refunds: number; made: number; created_at: string;
   /** R-576: the buy's line as it stands on the deal now (0 when it is not there) and what the buy says it should be. */
   on_deal: number; wanted: number;
+  /** R-715: the units its buyer came up short by, counted while the load is (or would be) sold out, and whether its deal
+   *  has a refund. Additive: absent from an older desktop's reply. */
+  short?: number; refunded?: boolean;
 }
 export interface BuyPayment {
   txn_id: string; kind: BuyKind; amount: number; posted_at: string; name: string; cash: boolean; booked_here: number; booked_elsewhere: number;
@@ -3455,11 +3458,15 @@ export interface BuyDetail {
     /** R-596 */
     invoice_no: string; invoice_date: string; lines: InvoiceLine[]; units_received: number | null; received_at: string;
     refund_owed_typed: number | null; manifest_name: string; from_deal_id: string; state: PurchaseState;
+    /** R-715: when the load was marked sold out, "" while it is still selling. */
+    sold_out_at?: string;
   };
   rollup: BuyRollup; unit_goods: number; unit_ship: number; unit_markup: number; trucks: TruckRow[]; truck_cost: TruckCost;
   orders: BuyOrder[]; payments: BuyPayment[];
   missing: { invoice_id: string; number: string; count: number; own_cost: boolean }[];
   in_step: boolean; can_book_bank?: boolean;
+  /** R-715: why the load cannot be marked sold out, on a sold-out read or a preview. */
+  sold_out_error?: string | null;
 }
 /** R-552: a buy a payment can be tied to, with what each leg cost and what is booked on it. */
 export interface BuyChoice {
@@ -4849,6 +4856,11 @@ export const api = {
     invoke<BuyDetail>("update_warehouse_buy_order", { id, orderId, goodsTyped: patch.goodsTyped ?? null, clearTyped: patch.clearTyped ?? null, undone: patch.undone ?? null }),
   addMissingWarehouseBuyOrders: (id: string) => invoke<BuyDetail>("add_missing_warehouse_buy_orders", { id }),
   applyWarehouseBuy: (id: string) => invoke<BuyDetail>("apply_warehouse_buy", { id }),
+  /** R-715: the load as it would read marked sold out, with the shorts typed on the screen (by order id). Writes nothing. */
+  previewWarehouseBuySoldOut: (id: string, shorts: Record<string, number>) => invoke<BuyDetail>("preview_warehouse_buy_sold_out", { id, shorts }),
+  /** R-715: mark the load sold out (each order's cost written at the exact cost a unit), or reopen it with `soldOut` false. */
+  markWarehouseBuySoldOut: (id: string, soldOut: boolean, shorts?: Record<string, number>) =>
+    invoke<BuyDetail>("mark_warehouse_buy_sold_out", { id, soldOut, shorts: shorts ?? null }),
   /** R-576: take a buy's line off its deal by putting the order's pairs back on the delivery. */
   putBackBuyOrder: (id: string, orderId: string) => invoke<BuyDetail>("put_back_buy_order", { id, orderId }),
   warehouseImportPreview: (rows: string[][], mapping: Mapping) => invoke<ImportResult>("warehouse_import_preview", { rows, mapping }),

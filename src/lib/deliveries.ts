@@ -39,7 +39,9 @@ export type LoadHead = { id: string; name: string; source: string; notes: string
   /** R-568: "units" when the delivery counts units, else pairs. */
   unit?: string;
   /** R-648: the load (a buy) whose pallets this holds, made by Receive a load; "" for a delivery of its own. */
-  buy_id?: string };
+  buy_id?: string;
+  /** R-715: its load is marked sold out (list rows only). */
+  sold_out?: boolean };
 /** R-568: what a delivery counts, said plainly: "pairs" or "units", "pair" or "unit". */
 export const unitWord = (h: { unit?: string } | undefined, n = 2) => (h?.unit === "units" ? (n === 1 ? "unit" : "units") : (n === 1 ? "pair" : "pairs"));
 /** R-711: the one size a line from a load's order is counted in (case_core::ORDER_SIZE): it has no sizes, only how many. */

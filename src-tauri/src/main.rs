@@ -1528,6 +1528,8 @@ fn main() {
             warehouse_buys::update_warehouse_buy_order,
             warehouse_buys::add_missing_warehouse_buy_orders,
             warehouse_buys::apply_warehouse_buy,
+            warehouse_buys::preview_warehouse_buy_sold_out,
+            warehouse_buys::mark_warehouse_buy_sold_out,
             warehouse_buys::put_back_buy_order,
             warehouse_buys::buy_from_deal,
             warehouse_buys::undo_buy_from_deal,

@@ -2946,4 +2946,13 @@ const MIGRATIONS: &[(u32, &str)] = &[
         );
         "#,
     ),
+    (
+        131,
+        // R-715: when a load was marked sold out, '' while it is still selling. While set, the units its orders took
+        // less what their buyers came up short by are all it had, and its whole cost is spread over those. Synced
+        // (the server's sync.rs ALTER list adds the same column), so heal generation 21 refreshes warehouse_buys.
+        r#"
+        ALTER TABLE warehouse_buys ADD COLUMN sold_out_at TEXT NOT NULL DEFAULT '';
+        "#,
+    ),
 ];

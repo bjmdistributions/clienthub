@@ -74,12 +74,16 @@ struct BuyRow {
     refund_owed: Option<f64>,
     manifest_name: String,
     from_deal_id: String,
+    /// R-715: when the load was marked sold out ('' while it is still selling). While set, what the orders took less what
+    /// their buyers reported short is every unit the load had, and the load's whole cost is spread over those.
+    sold_out_at: String,
 }
 
 const BUY_COLS: &str = "id, COALESCE(item_id,''), COALESCE(load_id,''), COALESCE(name,''), COALESCE(supplier_id,''), \
     COALESCE(supplier_name,''), COALESCE(units_bought,0), COALESCE(goods_total,0), COALESCE(ship_total,0), COALESCE(notes,''), \
     COALESCE(archived,0), created_at, updated_at, COALESCE(invoice_no,''), COALESCE(invoice_date,''), COALESCE(lines_json,''), \
-    units_received, COALESCE(received_at,''), refund_owed, COALESCE(manifest_name,''), COALESCE(from_deal_id,'')";
+    units_received, COALESCE(received_at,''), refund_owed, COALESCE(manifest_name,''), COALESCE(from_deal_id,''), \
+    COALESCE(sold_out_at,'')";
 
 fn map_buy(r: &rusqlite::Row) -> rusqlite::Result<BuyRow> {
     Ok(BuyRow {
@@ -104,6 +108,7 @@ fn map_buy(r: &rusqlite::Row) -> rusqlite::Result<BuyRow> {
         refund_owed: r.get(18)?,
         manifest_name: r.get(19)?,
         from_deal_id: r.get(20)?,
+        sold_out_at: r.get(21)?,
     })
 }
 
@@ -585,6 +590,10 @@ struct Worked {
     wants: Vec<Want>,
     /// Per deal: the lines this buy's order on it should carry, the lines it carries now, the order.
     lines: BTreeMap<String, (Vec<SupplierPayment>, Vec<SupplierPayment>, String)>,
+    /// R-715: worked out as sold out (marked so, or asked for on the close-out screen), and the units each live order's
+    /// buyer came up short by then.
+    closed: bool,
+    shorts: BTreeMap<String, f64>,
 }
 
 /// Whether a cost line is this order's (each buy writes only its own two ids on a deal).
@@ -593,6 +602,17 @@ fn is_ours(p: &SupplierPayment, order_id: &str) -> bool {
 }
 
 fn work(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, unlink: Option<&str>) -> Result<Worked, String> {
+    work_as(c, buy_id, link, unlink, None)
+}
+
+/// R-715: the units a deal's buyer reported short (`deal_flows.shortage_units`, R-163).
+fn short_of(c: &rusqlite::Connection, deal: &str) -> f64 {
+    c.query_row("SELECT COALESCE(shortage_units,0) FROM deal_flows WHERE id=?1", [deal], |r| r.get::<_, f64>(0)).unwrap_or(0.0)
+}
+
+/// `work`, or with `close` the load worked out as sold out with the shorts typed on the close-out screen (by order id)
+/// before what the deals hold (R-715). A load marked sold out is always worked out so. Twin of the server's `work_as`.
+fn work_as(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, unlink: Option<&str>, close: Option<&BTreeMap<String, f64>>) -> Result<Worked, String> {
     let b = buy(c, buy_id)?;
     let ords = orders(c, buy_id);
     let mut deal_of_order = BTreeMap::new();
@@ -629,6 +649,23 @@ fn work(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, unli
     let tc = truck_cost_of(&trucks);
     let t = totals_of(&b, &tc);
     let ins: Vec<core::OrderIn> = live.iter().map(|o| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
+    // R-715: sold out, the units the orders took less what their buyers came up short by are all the load had.
+    let closed = !b.sold_out_at.is_empty() || close.is_some();
+    let mut shorts = BTreeMap::new();
+    let (t, ins) = if closed {
+        let s: Vec<f64> = live
+            .iter()
+            .map(|o| {
+                let typed = close.and_then(|m| m.get(&o.id)).copied().filter(|x| x.is_finite()).map(|x| x.max(0.0).round());
+                let v = typed.unwrap_or_else(|| deal_of_order.get(&o.id).map(|d| short_of(c, d)).unwrap_or(0.0)).max(0.0);
+                shorts.insert(o.id.clone(), v);
+                v
+            })
+            .collect();
+        core::sold_out(&t, &ins, &s)
+    } else {
+        (t, ins)
+    };
     // R-551: a row a carrier was paid with books no more for the buy than its trucks were paid from it, so the rest of a
     // shared charge stays free for whatever else it paid. A row tied on the buy itself (before it had trucks) keeps its room.
     let tied = |txn: &str| -> Option<f64> {
@@ -679,7 +716,7 @@ fn work(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, unli
         let _ = stage;
         lines.insert(d.clone(), (want_lines, now_lines, o.id.clone()));
     }
-    Ok(Worked { b, ords, deal_of_order, owned, rows, t, trucks, tc, plan, wants, lines })
+    Ok(Worked { b, ords, deal_of_order, owned, rows, t, trucks, tc, plan, wants, lines, closed, shorts })
 }
 
 fn line(id: String, amount: f64, count: f64, paid: bool, paid_at: &str, category: &str, supplier: (&str, Option<String>), note: String) -> SupplierPayment {
@@ -874,7 +911,14 @@ fn markup_shares(c: &rusqlite::Connection, b: &BuyRow) -> Vec<(String, f64)> {
     let ords = orders(c, &b.id);
     let live: Vec<(&OrderRow, Option<String>)> = ords.iter().filter(|o| !o.undone).map(|o| (o, deal_of(c, &o.invoice_id))).filter(|(_, d)| d.is_some()).collect();
     let ins: Vec<core::OrderIn> = live.iter().map(|(o, _)| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
-    let plan = core::plan(&totals_of(b, &tc), &ins, &[]);
+    let (t, ins) = if b.sold_out_at.is_empty() {
+        (totals_of(b, &tc), ins)
+    } else {
+        // R-715: sold out, as `work` works it out.
+        let s: Vec<f64> = live.iter().map(|(_, d)| d.as_deref().map_or(0.0, |d| short_of(c, d)).max(0.0)).collect();
+        core::sold_out(&totals_of(b, &tc), &ins, &s)
+    };
+    let plan = core::plan(&t, &ins, &[]);
     live.iter().zip(plan.orders.iter()).filter_map(|((_, d), p)| d.clone().map(|d| (d, p.markup))).collect()
 }
 
@@ -940,16 +984,42 @@ fn order_money(c: &rusqlite::Connection, deal: &str, plan: &core::OrderPlan) -> 
 }
 
 fn detail(c: &rusqlite::Connection, id: &str) -> Result<Value, String> {
-    let w = work(c, id, None, None)?;
+    detail_as(c, id, None)
+}
+
+/// R-715: why the load as worked out cannot be marked sold out, or None.
+fn close_error(w: &Worked) -> Option<&'static str> {
+    let ins: Vec<core::OrderIn> = w
+        .ords
+        .iter()
+        .filter(|o| !o.undone && w.deal_of_order.contains_key(&o.id))
+        .map(|o| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: None, own_cost: o.own_cost })
+        .collect();
+    let shorts: Vec<f64> = ins.iter().map(|o| w.shorts.get(&o.id).copied().unwrap_or(0.0)).collect();
+    core::sold_out_error(&ins, &shorts)
+}
+
+/// `detail`, or with `close` the load as it would read marked sold out with those shorts (R-715, nothing written): each
+/// order's `on_deal` is its cost now and `wanted` its cost after, the rollup's `bought` the final count and `unit_cost` the
+/// exact cost a unit.
+fn detail_as(c: &rusqlite::Connection, id: &str, close: Option<&BTreeMap<String, f64>>) -> Result<Value, String> {
+    let w = work_as(c, id, None, None, close)?;
     let t = w.t.clone();
     let (mut left, stock_name) = stock_left(c, &w.b);
     // R-596: a purchase order with no stock has left what it counted in less what its orders took.
     if w.b.item_id.is_empty() && w.b.load_id.is_empty() {
         left = (w.t.units - w.plan.sold).max(0.0);
     }
+    // R-715: a load marked sold out has nothing left, whatever was counted on the shelf.
+    if w.closed {
+        left = 0.0;
+    }
     let money: Vec<core::OrderMoney> = w.plan.orders.iter().filter_map(|p| w.deal_of_order.get(&p.id).map(|d| order_money(c, d, p))).collect();
     let mut roll = core::rollup(&t, &w.plan, &money, left);
     roll.state = core::po_state(w.b.units_received.is_some(), roll.refund_left, roll.owed_supplier, w.tc.live > 0).to_string();
+    if w.closed {
+        roll.state = "sold_out".into();
+    }
     let lines: Vec<core::InvoiceLine> = core::parse_lines(&w.b.lines_json).unwrap_or_default();
     let orders_json: Vec<Value> = w
         .ords
@@ -986,6 +1056,8 @@ fn detail(c: &rusqlite::Connection, id: &str) -> Result<Value, String> {
                 "received": f.map(|f| f.received).unwrap_or(0.0), "other_cost": f.map(|f| f.other_cost).unwrap_or(0.0),
                 "refunds": f.map(|f| f.refunds).unwrap_or(0.0), "made": f.map(|f| f.made).unwrap_or(0.0),
                 "created_at": o.created_at, "on_deal": on_deal, "wanted": wanted,
+                "short": w.shorts.get(&o.id).copied().unwrap_or(0.0),
+                "refunded": f.is_some_and(|f| f.refunds > core::CENT),
             })
         })
         .collect();
@@ -1016,7 +1088,7 @@ fn detail(c: &rusqlite::Connection, id: &str) -> Result<Value, String> {
             "created_at": w.b.created_at, "updated_at": w.b.updated_at,
             "invoice_no": w.b.invoice_no, "invoice_date": w.b.invoice_date, "lines": lines, "units_received": w.b.units_received.map(|n| n.round() as i64),
             "received_at": w.b.received_at, "refund_owed_typed": w.b.refund_owed, "manifest_name": w.b.manifest_name,
-            "from_deal_id": w.b.from_deal_id, "state": roll.state,
+            "from_deal_id": w.b.from_deal_id, "state": roll.state, "sold_out_at": w.b.sold_out_at,
         },
         "rollup": roll,
         "unit_goods": w.plan.unit_goods, "unit_ship": w.plan.unit_ship, "unit_markup": w.plan.unit_markup,
@@ -1026,6 +1098,7 @@ fn detail(c: &rusqlite::Connection, id: &str) -> Result<Value, String> {
         "missing": missing,
         "in_step": in_step(&w),
         "can_book_bank": crate::employees::session_can_book_bank(),
+        "sold_out_error": if w.closed { close_error(&w) } else { None },
     }))
 }
 
@@ -1078,13 +1151,15 @@ pub async fn list_warehouse_buys() -> Result<Value, String> {
         let rows: Vec<_> = it.filter_map(|x| x.ok()).collect();
         for (id, name, lines, up) in rows {
             let b = buys.iter().find(|b| b.load_id == id);
-            stock.push(json!({ "kind": "load", "id": id, "name": name, "left": load_pairs_left(&c, &id, &lines), "unit": "pairs", "updated_at": up, "buy": b.map(|b| summary(&c, b)) }));
+            // R-715: a delivery whose load is marked sold out has nothing left.
+            let left = if b.is_some_and(|b| !b.sold_out_at.is_empty()) { 0.0 } else { load_pairs_left(&c, &id, &lines) };
+            stock.push(json!({ "kind": "load", "id": id, "name": name, "left": left, "unit": "pairs", "updated_at": up, "buy": b.map(|b| summary(&c, b)) }));
         }
     }
     // R-551: the buys started before their stock is here, newest first (`buys` is read newest first).
     let coming: Vec<Value> = buys
         .iter()
-        .filter(|b| b.item_id.is_empty() && b.load_id.is_empty())
+        .filter(|b| b.item_id.is_empty() && b.load_id.is_empty() && b.sold_out_at.is_empty())
         .filter_map(|b| {
             work(&c, &b.id, None, None).ok().map(|w| {
                 json!({
@@ -1406,7 +1481,7 @@ pub async fn create_warehouse_buy(input: BuyInput) -> Result<Value, String> {
             id: String::new(), item_id: item_id.clone(), load_id: load_id.clone(), name: String::new(), supplier_id: String::new(),
             supplier_name: String::new(), units, goods, ship, notes: String::new(), archived: false, created_at: String::new(), updated_at: String::new(),
             invoice_no: String::new(), invoice_date: String::new(), lines_json: String::new(), units_received: None, received_at: String::new(),
-            refund_owed: None, manifest_name: String::new(), from_deal_id: String::new(),
+            refund_owed: None, manifest_name: String::new(), from_deal_id: String::new(), sold_out_at: String::new(),
         };
         let cs: Vec<(Candidate, bool)> = candidates(&c, &probe, &[]).into_iter().map(|m| { let own = has_own_cost(&c, &m.invoice_id); (m, own) }).collect();
         (name, cs)
@@ -1717,8 +1792,12 @@ pub async fn add_warehouse_buy_order(id: String, invoice_id: String, count: f64,
     }
     {
         let c = conn()?;
-        if buy(&c, &id)?.archived {
+        let b = buy(&c, &id)?;
+        if b.archived {
             return Err("That buy was removed.".into());
+        }
+        if !b.sold_out_at.is_empty() {
+            return Err(core::SOLD_OUT_CLOSED.into());
         }
         if !live_invoice(&c, &invoice_id) {
             return Err("That invoice is no longer here.".into());
@@ -1762,6 +1841,9 @@ pub async fn update_warehouse_buy_order(id: String, order_id: String, goods_type
     if conn()?.query_row("SELECT 1 FROM warehouse_buy_orders WHERE id=?1 AND buy_id=?2", [&order_id, &id], |_| Ok(())).is_err() {
         return Err("That order is no longer on this buy.".into());
     }
+    if !buy(&*conn()?, &id)?.sold_out_at.is_empty() {
+        return Err(core::SOLD_OUT_CLOSED.into());
+    }
     let t = now();
     let mut cols = Map::new();
     if clear_typed.unwrap_or(false) {
@@ -1788,6 +1870,9 @@ pub async fn add_missing_warehouse_buy_orders(id: String) -> Result<Value, Strin
     let cands = {
         let c = conn()?;
         let b = buy(&c, &id)?;
+        if !b.sold_out_at.is_empty() {
+            return Err(core::SOLD_OUT_CLOSED.into());
+        }
         let have = orders(&c, &id);
         candidates(&c, &b, &have).into_iter().map(|m| { let own = has_own_cost(&c, &m.invoice_id); (m, own) }).collect::<Vec<_>>()
     };
@@ -1805,6 +1890,61 @@ pub async fn apply_warehouse_buy(id: String) -> Result<Value, String> {
     detail(&*conn()?, &id)
 }
 
+/// R-715: the load as it would read marked sold out with the shorts typed on the close-out screen (by order id), nothing
+/// written. Twin of the server's `/sold-out/preview`.
+#[tauri::command]
+pub async fn preview_warehouse_buy_sold_out(id: String, shorts: Option<BTreeMap<String, f64>>) -> Result<Value, String> {
+    detail_as(&*conn()?, &id, Some(&shorts.unwrap_or_default()))
+}
+
+/// R-715: mark a load sold out (Jack: "when i link the invoices and i mark the entire lot sold, we take all the counts on the
+/// invoices and subtract any shortages that were reported and marked refunded"), or reopen it (`sold_out` false). Marking
+/// writes the typed shorts to their deals, then every order's cost is written again at the exact cost a unit; reopening
+/// writes them back at the cost the load had before. A deal's shortage stays what was recorded either way. Twin of the
+/// server's `/sold-out`.
+#[tauri::command]
+pub async fn mark_warehouse_buy_sold_out(id: String, sold_out: Option<bool>, shorts: Option<BTreeMap<String, f64>>) -> Result<Value, String> {
+    let close = sold_out.unwrap_or(true);
+    let typed = shorts.unwrap_or_default();
+    let writes: Vec<(String, i64)> = {
+        let c = conn()?;
+        let b = buy(&c, &id)?;
+        if b.archived {
+            return Err("That buy was removed.".into());
+        }
+        if close == !b.sold_out_at.is_empty() {
+            return detail(&c, &id);
+        }
+        if close {
+            let w = work_as(&c, &id, None, None, Some(&typed))?;
+            if let Some(e) = close_error(&w) {
+                return Err(e.into());
+            }
+            typed
+                .keys()
+                .filter_map(|oid| Some((w.deal_of_order.get(oid)?.clone(), *w.shorts.get(oid)?)))
+                .filter(|(d, n)| (short_of(&c, d) - n).abs() > 1e-9)
+                .map(|(d, n)| (d, n as i64))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    let t = now();
+    for (deal, n) in writes {
+        let mut cols = Map::new();
+        cols.insert("shortage_units".into(), json!(n));
+        cols.insert("updated_at".into(), json!(t));
+        put("deal_flows", &deal, cols, false)?;
+    }
+    let mut cols = Map::new();
+    cols.insert("sold_out_at".into(), json!(if close { t.clone() } else { String::new() }));
+    cols.insert("updated_at".into(), json!(t));
+    put(BUYS, &id, cols, false)?;
+    apply(&id, None, None)?;
+    detail(&*conn()?, &id)
+}
+
 /// R-576: take a buy's line off its order's deal. Jack: the pairs go back on the shelf, so this is Put back on every live
 /// out the invoice has on the buy's delivery (its pairs on the delivery again, its share back to the buy). A product's
 /// stock is put back on its History, which this does not guess at.
@@ -1813,6 +1953,9 @@ pub async fn put_back_buy_order(id: String, order_id: String) -> Result<Value, S
     let (b, o) = {
         let c = conn()?;
         let b = buy(&c, &id)?;
+        if !b.sold_out_at.is_empty() {
+            return Err(core::SOLD_OUT_CLOSED.into());
+        }
         let o = orders(&c, &id).into_iter().find(|o| o.id == order_id && !o.undone).ok_or("That order is no longer on this buy.")?;
         (b, o)
     };
@@ -2357,5 +2500,47 @@ mod tests {
         let v = unpay_warehouse_buy(id.clone(), "rf2".into()).await.unwrap();
         assert_eq!(v["rollup"]["refund_received"].as_f64(), Some(0.0));
         assert!(bookings("rf2").is_empty());
+    }
+
+    /// R-715: the load marked sold out puts the exact cost a unit on every invoice, the typed short goes on its deal, the
+    /// load is closed to new orders, and Reopen puts the costs back. Twin of the server's test.
+    #[tokio::test]
+    async fn r715_a_load_marked_sold_out_puts_the_exact_cost_a_unit_on_every_invoice_and_reopens() {
+        let _db = crate::db::init_test_store();
+        let _off = Rule::set(r#"{"enabled":false}"#);
+        let mut input = on_the_way("Invented shoe load", 0.0, 0.0);
+        input.lines = Some(vec![json!({ "what": "Shoes", "qty": 200, "price": 5 })]);
+        input.ship_total = Some(170.0);
+        let id = id_of(&create_warehouse_buy(input).await.unwrap());
+        assert_eq!(mark_warehouse_buy_sold_out(id.clone(), None, None).await.unwrap_err(), core::SOLD_OUT_NO_ORDERS);
+        for (inv, n) in [("so-a", 100.0), ("so-b", 50.0), ("so-c", 30.0)] {
+            invoice(inv, &inv.to_uppercase(), 900.0);
+            add_warehouse_buy_order(id.clone(), inv.into(), n, None, None).await.unwrap();
+        }
+        assert_eq!(goods_line("so-a").unwrap().amount, 585.0);
+        let ob = core::order_id("so-b", &id);
+        let typed: BTreeMap<String, f64> = [(ob.clone(), 10.0)].into_iter().collect();
+
+        let pv = preview_warehouse_buy_sold_out(id.clone(), Some(typed.clone())).await.unwrap();
+        assert_eq!((pv["rollup"]["bought"].as_f64(), pv["rollup"]["state"].as_str(), pv["sold_out_error"].is_null()), (Some(170.0), Some("sold_out"), true));
+        let after: Vec<f64> = pv["orders"].as_array().unwrap().iter().map(|o| o["wanted"].as_f64().unwrap()).collect();
+        assert_eq!(after, vec![688.24, 275.29, 206.47]);
+        assert_eq!(goods_line("so-a").unwrap().amount, 585.0, "a preview writes nothing");
+
+        let v = mark_warehouse_buy_sold_out(id.clone(), None, Some(typed)).await.unwrap();
+        assert_eq!((v["rollup"]["state"].as_str(), v["rollup"]["left"].as_f64()), (Some("sold_out"), Some(0.0)));
+        let landed: Vec<f64> = ["so-a", "so-b", "so-c"].iter().map(|i| goods_line(i).unwrap().amount).collect();
+        assert_eq!(landed, vec![688.24, 275.29, 206.47]);
+        assert_eq!(goods_line("so-b").unwrap().quantity, Some(40.0), "the line counts what the buyer kept");
+        let d = deal_of(&conn().unwrap(), "so-b").unwrap();
+        assert_eq!(short_of(&conn().unwrap(), &d), 10.0);
+        invoice("so-d", "SO-D", 10.0);
+        assert_eq!(add_warehouse_buy_order(id.clone(), "so-d".into(), 1.0, None, None).await.unwrap_err(), core::SOLD_OUT_CLOSED);
+        assert_eq!(update_warehouse_buy_order(id.clone(), ob.clone(), None, None, Some(true)).await.unwrap_err(), core::SOLD_OUT_CLOSED);
+
+        let v = mark_warehouse_buy_sold_out(id.clone(), Some(false), None).await.unwrap();
+        assert_ne!(v["rollup"]["state"], "sold_out");
+        assert_eq!(goods_line("so-a").unwrap().amount, 585.0);
+        assert_eq!(short_of(&conn().unwrap(), &d), 10.0, "the buyer's short stays recorded");
     }
 }

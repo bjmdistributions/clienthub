@@ -16,6 +16,7 @@ import { canSeePayments } from "../lib/dealPayments";
 import { can, isAdmin } from "../lib/permissions";
 import { useSessionMe } from "../lib/useSessionMe";
 import BuyShipping from "./BuyShipping";
+import LoadSoldOut from "./LoadSoldOut";
 import NumberInput from "./NumberInput";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
@@ -238,6 +239,8 @@ function BuyView({ d, unit, numbers, onEdit, onChanged, onReload, onRemoved, onA
 }) {
   const r = d.rollup;
   const b = d.buy;
+  const me = useSessionMe();
+  const canEdit = isAdmin(me) || can(me, "deal_flow:edit");
   const [busy, setBusy] = useState<string | null>(null);
   const run = async (key: string, f: () => Promise<BuyDetail | void>) => {
     setBusy(key);
@@ -385,6 +388,8 @@ function BuyView({ d, unit, numbers, onEdit, onChanged, onReload, onRemoved, onA
           </div>
         )}
       </div>
+
+      <LoadSoldOut d={d} numbers={numbers} canEdit={canEdit} onChanged={onChanged} />
 
       {canRemove && <RemoveBuy id={b.id} onRemoved={onRemoved} />}
     </div>

@@ -41,6 +41,8 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
   const [creating, setCreating] = useState(false);
   const [whatnot, setWhatnot] = useState(false);
   const [q, setQ] = useState("");
+  // R-715: a load marked sold out leaves the list; Sold out shows them.
+  const [showSold, setShowSold] = useState(false);
 
   // Another screen asked for one load (a truck in Logistics, Financials): read once, on arriving.
   useEffect(() => {
@@ -81,10 +83,13 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
     );
   }
 
-  const live = rows ?? [];
+  const all = rows ?? [];
+  const sold = all.filter((p) => !!p.buy.sold_out_at);
+  const selling = all.filter((p) => !p.buy.sold_out_at);
+  const live = showSold ? sold : selling;
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = live.filter((p) => words.every((w) => `${p.name} ${p.supplier_name} ${p.buy.invoice_no}`.toLowerCase().includes(w)));
-  const sum = live.reduce((a, p) => ({ left: a.left + Math.max(0, p.rollup.left), onHand: a.onHand + p.rollup.cost_on_hand, made: a.made + p.rollup.made_so_far }), { left: 0, onHand: 0, made: 0 });
+  const sum = selling.reduce((a, p) => ({ left: a.left + Math.max(0, p.rollup.left), onHand: a.onHand + p.rollup.cost_on_hand, made: a.made + p.rollup.made_so_far }), { left: 0, onHand: 0, made: 0 });
   return (
     <div className="space-y-4">
       <PageActions>
@@ -92,16 +97,23 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
         <button onClick={() => setCreating(true)} className={WH_BTN_PRIMARY}><Plus size={14} /> Receive a load</button>
       </PageActions>
 
-      {live.length > 0 && (
+      {all.length > 0 && (
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <p className="text-[13px] text-muted">
             <span className="text-ink-2 tabular-nums">{n0(sum.left)}</span> units in stock
             {numbers && <><span className="text-faint"> · </span><span className="text-ink-2 tabular-nums">{fmtAmount(sum.onHand)}</span> what they cost
               <span className="text-faint"> · </span><span className={`tabular-nums ${sum.made >= 0 ? "text-success-ink" : "text-danger-ink"}`}>{fmtAmount(sum.made)}</span> made so far</>}
           </p>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+          {sold.length > 0 && (
+            <button type="button" onClick={() => setShowSold((v) => !v)} className={WH_BTN_SECONDARY}>
+              {showSold ? `Selling (${selling.length})` : `Sold out (${sold.length})`}
+            </button>
+          )}
           <div className="relative w-full sm:w-72">
             <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by supplier or invoice" aria-label="Search the loads" className={`${WH_INPUT} pl-8`} style={WH_INPUT_BG} />
+          </div>
           </div>
         </div>
       )}
@@ -110,7 +122,9 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
         <div className="text-[13px] text-muted py-10 text-center">Loading…</div>
       ) : shown.length === 0 ? (
         <div className={`${WH_CARD} py-14 px-6 text-center`}>
-          {q ? <p className="text-[13px] text-muted">No load matches your search.</p> : (
+          {q ? <p className="text-[13px] text-muted">No load matches your search.</p> : all.length > 0 ? (
+            <p className="text-[13px] text-muted">{showSold ? "No load is marked sold out." : "Every load is sold out. Press Receive a load for the next one."}</p>
+          ) : (
             <>
               <div className="text-[14px] font-semibold text-ink">Nothing received yet</div>
               <p className="text-[13px] text-muted mt-1">Press Receive a load and answer the questions. It reads like the supplier's invoice.</p>

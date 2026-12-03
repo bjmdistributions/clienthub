@@ -83,6 +83,8 @@ pub struct LoadSummary {
     pub unit: String,
     /// R-648
     pub buy_id: String,
+    /// R-715: the load this delivery is (its own buy, or the purchase it came in on) is marked sold out.
+    pub sold_out: bool,
 }
 
 pub(crate) struct LoadRow {
@@ -526,7 +528,15 @@ pub async fn list_warehouse_loads() -> Result<Vec<LoadSummary>, String> {
     for r in rows {
         let totals = core::tally(&r.lines, &cases(&conn, &r.head.id)?).totals;
         let h = r.head;
-        out.push(LoadSummary { id: h.id, name: h.name, source: h.source, notes: h.notes, archived: h.archived, created_at: h.created_at, updated_at: h.updated_at, totals, unit: h.unit, buy_id: h.buy_id });
+        let sold_out = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM warehouse_buys WHERE COALESCE(archived,0)=0 AND COALESCE(sold_out_at,'')<>'' AND (load_id=?1 OR id=?2))",
+                rusqlite::params![h.id, h.buy_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+        out.push(LoadSummary { id: h.id, name: h.name, source: h.source, notes: h.notes, archived: h.archived, created_at: h.created_at, updated_at: h.updated_at, totals, unit: h.unit, buy_id: h.buy_id, sold_out });
     }
     Ok(out)
 }

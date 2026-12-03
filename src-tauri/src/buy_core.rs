@@ -821,6 +821,43 @@ pub fn pay_take(total: f64, paid: f64, room: f64, take: Option<Take>) -> Result<
     }
 }
 
+/// R-715: a load marked sold out. Jack: "we take all the counts on the invoices and subtract any shortages that were
+/// reported and marked refunded. to get the final count. then you take what we paid in total for the entire load plus
+/// shipping and thats how you get the updated exact cost per unit. that cost per unit then updates on all invoices for us
+/// so we see the exact penny". Every order counts the units it took less the units its buyer reported short (`shorts`, in
+/// the orders' order; a missing one is 0); those are all the units the load had, so they are the basis, a unit costs what
+/// the load cost over them, and the last order takes what is left of every total to the cent (`shares`). A goods share
+/// typed by hand gives way to that exact cost. An order that keeps its own typed cost still counts its units. Returns the
+/// totals and the orders the plan is then worked out with.
+pub fn sold_out(t: &Totals, orders: &[OrderIn], shorts: &[f64]) -> (Totals, Vec<OrderIn>) {
+    let ins: Vec<OrderIn> = orders
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let short = shorts.get(i).copied().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+            OrderIn { id: o.id.clone(), count: (o.count.max(0.0) - short).max(0.0), goods_typed: None, own_cost: o.own_cost }
+        })
+        .collect();
+    let units = total(ins.iter().map(|o| o.count));
+    (Totals { units, ..t.clone() }, ins)
+}
+
+/// R-715: why a load cannot be marked sold out, or None.
+pub fn sold_out_error(orders: &[OrderIn], shorts: &[f64]) -> Option<&'static str> {
+    if orders.is_empty() {
+        return Some(SOLD_OUT_NO_ORDERS);
+    }
+    let (t, ins) = sold_out(&Totals::default(), orders, shorts);
+    if t.units <= 0.0 || ins.is_empty() {
+        return Some(SOLD_OUT_NOTHING_SOLD);
+    }
+    None
+}
+
+pub const SOLD_OUT_NO_ORDERS: &str = "No invoice is linked to this load yet. Link the invoices you sold it on first.";
+pub const SOLD_OUT_NOTHING_SOLD: &str = "Every unit on the linked invoices is marked short, so there is nothing to spread the cost over.";
+pub const SOLD_OUT_CLOSED: &str = "This load is marked sold out. Reopen it first.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1236,5 +1273,37 @@ mod tests {
         assert!(is_buy_note(&refund_note("Shoe truck")));
         assert!(!is_buy_note(&held_note("Shoe truck", Kind::Refund)));
         assert_eq!(serde_json::to_string(&Kind::Refund).unwrap(), "\"refund\"");
+    }
+
+    #[test]
+    fn r715_sold_out_spreads_the_whole_load_over_what_actually_sold_to_the_cent() {
+        // Invented: a load of 200 bought, 180 sold on three invoices, the second buyer 10 short and refunded.
+        let t = Totals { units: 200.0, goods: 1_000.0, ship: 170.0, markup: 0.0 };
+        let orders = [o("a", 100.0), OrderIn { goods_typed: Some(400.0), ..o("b", 50.0) }, o("c", 30.0)];
+        let (ct, ins) = sold_out(&t, &orders, &[0.0, 10.0]);
+        assert_eq!(ct.units, 170.0);
+        assert_eq!(ins.iter().map(|x| x.count).collect::<Vec<_>>(), vec![100.0, 40.0, 30.0]);
+        assert!(ins.iter().all(|x| x.goods_typed.is_none()), "a typed share gives way to the exact cost");
+        let p = plan(&ct, &ins, &[]);
+        let g: Vec<f64> = p.orders.iter().map(|x| x.goods).collect();
+        assert_eq!(g, vec![588.24, 235.29, 176.47]);
+        assert_eq!(r2(g.iter().sum::<f64>()), 1_000.0);
+        assert_eq!(r2(p.orders.iter().map(|x| x.ship).sum::<f64>()), 170.0);
+        assert!(p.orders.iter().all(|x| !x.past_bought));
+        let r = rollup(&ct, &p, &[], 0.0);
+        assert!(r.sold_out);
+        assert_eq!(r.cost_on_hand, 0.0);
+        assert!((r.unit_cost - 1_170.0 / 170.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn r715_a_load_needs_a_unit_sold_to_be_marked_sold_out() {
+        assert_eq!(sold_out_error(&[], &[]), Some(SOLD_OUT_NO_ORDERS));
+        assert_eq!(sold_out_error(&[o("a", 5.0)], &[5.0]), Some(SOLD_OUT_NOTHING_SOLD));
+        assert_eq!(sold_out_error(&[o("a", 5.0)], &[9.0, 1.0]), Some(SOLD_OUT_NOTHING_SOLD));
+        assert_eq!(sold_out_error(&[o("a", 5.0), o("b", 1.0)], &[5.0]), None);
+        // A short past what an order took counts as all of it, never below 0; a bad short is none.
+        let (t, ins) = sold_out(&Totals::default(), &[o("a", 5.0), o("b", 2.0)], &[f64::NAN, 7.0]);
+        assert_eq!((t.units, ins[1].count), (5.0, 0.0));
     }
 }

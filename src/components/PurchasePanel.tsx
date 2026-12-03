@@ -16,6 +16,7 @@ import { useSessionMe } from "../lib/useSessionMe";
 import { MoneyPicture, Notice, OrderRow, PayPicker, Payments, RemoveBuy, Tile } from "./BuyPanel";
 import BuyShipping from "./BuyShipping";
 import CountImport from "./CountImport";
+import LoadSoldOut from "./LoadSoldOut";
 import NumberInput from "./NumberInput";
 import PurchaseForm from "./PurchaseForm";
 import StatusPill from "./StatusPill";
@@ -170,6 +171,8 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
           </div>
         )}
       </div>
+
+      <LoadSoldOut d={d} numbers={numbers} canEdit={canEdit} onChanged={changed} />
 
       {canRemove && <RemoveBuy id={b.id} onRemoved={onRemoved} />}
       {b.notes && <p className="text-[12.5px] text-muted">Notes: {b.notes}</p>}
