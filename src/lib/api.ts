@@ -4734,6 +4734,8 @@ export const api = {
   /** R-648: a load (`buyId`) put on pallets by Receive a load: how many and where they stand, on the map. */
   createLoadPallets: (name: string, buyId: string, pallets: number, location?: string) =>
     invoke<LoadDetail>("create_load_pallets", { name, buyId, pallets, location: location ?? null }),
+  /** R-711: a load's pallets (`buy_id`) take that load's order as their lines, to be counted box by box. Answers with the lines. */
+  syncOrderLines: (loadId: string) => invoke<LoadDetail>("sync_order_lines", { loadId }),
   updateWarehouseLoad: (id: string, patch: { name?: string; notes?: string; archived?: boolean; unit?: "pairs" | "units" }) =>
     invoke<LoadDetail>("update_warehouse_load", { id, name: patch.name ?? null, notes: patch.notes ?? null, archived: patch.archived ?? null, unit: patch.unit ?? null }),
   addWarehouseLoadLine: (id: string, line: NewLine) => invoke<LoadDetail>("add_warehouse_load_line", { id, line }),

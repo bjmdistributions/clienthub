@@ -1390,6 +1390,83 @@ pub fn clean_lines_or_none(lines: Vec<LoadLine>) -> Result<Vec<LoadLine>, String
     Ok(out)
 }
 
+/// R-711: the one size a line from a load's order is counted in. It has no sizes: a box holds so many of it.
+pub const ORDER_SIZE: &str = "Each";
+/// R-711: the `source` of a line that came from a load's order.
+pub const ORDER_SOURCE: &str = "From the order";
+
+/// R-711: one line of a load's order as typed on Receive a load: what it is, how many, the price each.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderLine {
+    pub what: String,
+    pub qty: i64,
+    pub price: f64,
+}
+
+/// R-711: a line's id from what it is (FNV-1a over its words in lower case), so an item keeps its id however
+/// often the order is read again, and the boxes that hold it still do.
+fn order_line_id(key: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("o{h:016x}")
+}
+
+/// R-711: the lines of the delivery that holds a received load's pallets, from that load's order. Each item on
+/// the order is a line counted in `ORDER_SIZE`, expecting how many were ordered, at the price each; the same
+/// item typed twice is one line. A line already there keeps its id and the rest of what it has. A line from the
+/// order that the order no longer has stays, expecting none, so a box holding it still reads; a line added by
+/// hand is left as it is. The answer equals `have` when nothing changed.
+pub fn lines_from_order(have: &[LoadLine], order: &[OrderLine]) -> Vec<LoadLine> {
+    // (key, what, how many, what they cost), in the order first typed.
+    let mut items: Vec<(String, String, i64, f64)> = Vec::new();
+    for o in order {
+        let what = one_line(&o.what);
+        if what.is_empty() {
+            continue;
+        }
+        let key = what.to_lowercase();
+        let qty = o.qty.max(0);
+        let value = if o.price.is_finite() { o.price.max(0.0) * qty as f64 } else { 0.0 };
+        match items.iter_mut().find(|x| x.0 == key) {
+            Some(x) => {
+                x.2 += qty;
+                x.3 += value;
+            }
+            None => items.push((key, what, qty, value)),
+        }
+    }
+    let expect = |l: &mut LoadLine, qty: i64| {
+        match l.sizes.iter_mut().find(|s| s.size == ORDER_SIZE) {
+            Some(s) => s.qty = qty,
+            None => l.sizes.push(SizeQty { size: ORDER_SIZE.into(), qty }),
+        }
+        l.sheet_total = l.expected();
+    };
+    let mut out: Vec<LoadLine> = Vec::new();
+    for (key, what, qty, value) in items {
+        let id = order_line_id(&key);
+        let mut l = have.iter().find(|x| x.id == id).cloned().unwrap_or_else(|| LoadLine { id, source: ORDER_SOURCE.into(), ..Default::default() });
+        l.style = what;
+        l.cost = if qty > 0 { value / qty as f64 } else { 0.0 };
+        expect(&mut l, qty);
+        out.push(l);
+    }
+    for l in have {
+        if out.iter().any(|x| x.id == l.id) {
+            continue;
+        }
+        let mut l = l.clone();
+        if l.source == ORDER_SOURCE {
+            expect(&mut l, 0);
+        }
+        out.push(l);
+    }
+    out
+}
+
 /// "5, 6, 7, 8.5" or "S M L" -> a size scale with nothing expected.
 pub fn parse_sizes(text: &str) -> Vec<SizeQty> {
     let mut out: Vec<SizeQty> = Vec::new();
@@ -2548,6 +2625,39 @@ pub fn out_pick(cases: &[Case], records: &[PalletRecord], out: &Out) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ol(what: &str, qty: i64, price: f64) -> OrderLine {
+        OrderLine { what: what.into(), qty, price }
+    }
+
+    /// R-711: each item on the order is one line counted in Each, expecting what was ordered; read again it is the same.
+    #[test]
+    fn a_loads_order_becomes_its_lines() {
+        let order = vec![ol("Lego  Star Wars 75192", 10, 50.0), ol("Barbie dream house", 4, 30.0), ol("lego star wars 75192", 2, 80.0), ol("  ", 3, 1.0)];
+        let lines = lines_from_order(&[], &order);
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].style.as_str(), lines[0].expected(), lines[0].source.as_str()), ("Lego Star Wars 75192", 12, ORDER_SOURCE));
+        assert_eq!(lines[0].sizes, vec![SizeQty { size: ORDER_SIZE.into(), qty: 12 }]);
+        assert!((lines[0].cost - 55.0).abs() < 1e-9);
+        assert_eq!((lines[1].style.as_str(), lines[1].expected()), ("Barbie dream house", 4));
+        assert!(lines[0].id.starts_with('o') && lines[0].id != lines[1].id);
+        assert_eq!(clean_lines_or_none(lines.clone()).unwrap(), lines);
+        assert_eq!(lines_from_order(&lines, &order), lines);
+    }
+
+    /// R-711: a changed order moves what is expected; a line it dropped stays expecting none; a hand-added line is kept.
+    #[test]
+    fn the_order_changing_never_drops_a_line() {
+        let first = lines_from_order(&[], &[ol("Hats", 10, 2.0), ol("Gloves", 5, 1.0)]);
+        let mut have = first.clone();
+        have.push(LoadLine { id: "h1".into(), style: "Scarves".into(), source: "Added by hand".into(), sizes: vec![SizeQty { size: ORDER_SIZE.into(), qty: 0 }], ..Default::default() });
+        let next = lines_from_order(&have, &[ol("Hats", 8, 2.0)]);
+        assert_eq!(next.iter().map(|l| (l.id.as_str(), l.expected())).collect::<Vec<_>>(), vec![(first[0].id.as_str(), 8), (first[1].id.as_str(), 0), ("h1", 0)]);
+        assert_eq!(next[2], have[2]);
+        let none = lines_from_order(&next, &[]);
+        assert_eq!(none.iter().map(|l| l.expected()).sum::<i64>(), 0);
+        assert_eq!(none.len(), 3);
+    }
 
     fn row(cells: &[&str]) -> Vec<String> {
         cells.iter().map(|s| s.to_string()).collect()

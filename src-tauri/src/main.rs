@@ -1498,6 +1498,7 @@ fn main() {
             warehouse_loads::get_warehouse_load,
             warehouse_loads::create_warehouse_load,
             warehouse_loads::create_load_pallets,
+            warehouse_loads::sync_order_lines,
             warehouse_loads::update_warehouse_load,
             warehouse_loads::add_warehouse_load_line,
             warehouse_loads::save_warehouse_case,

@@ -58,7 +58,8 @@ export default function LinkDelivery({ loadId, invoice, exclude, pick, onLinked,
   useEffect(() => {
     api.listClients().then((cs) => setBuyers(Object.fromEntries(cs.map((c) => [c.id, c.name])))).catch(() => {});
     if (!invoice) api.listInvoices().then(setInvoices).catch((e) => toast(String(e), "error"));
-    if (!loadId) api.listWarehouseLoads().then((ls) => setLoads(ls.filter((l) => !l.archived))).catch((e) => toast(String(e), "error"));
+    // R-711: a received load's pallets are never sold from: that load's sales come off the load itself.
+    if (!loadId) api.listWarehouseLoads().then((ls) => setLoads(ls.filter((l) => !l.archived && !l.buy_id))).catch((e) => toast(String(e), "error"));
   }, [invoice, loadId]);
 
   // The delivery's buy, its landed cost a pair, and whether this invoice is already on it.

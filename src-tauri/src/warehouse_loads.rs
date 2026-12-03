@@ -679,6 +679,31 @@ pub async fn create_load_pallets(name: String, buy_id: String, pallets: i64, loc
     create(name, String::new(), Vec::new(), None, true, Some("units".into()), at).map(|(d, _)| d)
 }
 
+/// R-711: the delivery holding a received load's pallets takes that load's order as its lines
+/// (`case_core::lines_from_order`), so each box is filled by typing a few letters of what was ordered.
+/// Written only when they changed. The buy's stock is still counted on the buy. The server's twin is
+/// `POST /api/warehouse/loads/:id/order-lines`.
+#[tauri::command]
+pub async fn sync_order_lines(load_id: String) -> Result<LoadDetail, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let l = load(&conn, &load_id)?;
+    if l.head.buy_id.is_empty() {
+        return Err("This delivery is not a load's pallets.".into());
+    }
+    let json: String = conn
+        .query_row("SELECT COALESCE(lines_json,'') FROM warehouse_buys WHERE id = ?1 AND COALESCE(archived,0) = 0", [&l.head.buy_id], |r| r.get(0))
+        .map_err(|_| "That load was not found.".to_string())?;
+    let order: Vec<core::OrderLine> = crate::buy_core::parse_lines(&json)?.into_iter().map(|x| core::OrderLine { what: x.what, qty: x.qty, price: x.price }).collect();
+    let lines = core::lines_from_order(&l.lines, &order);
+    if lines != l.lines && !l.head.archived {
+        let mut cols = Map::new();
+        cols.insert("lines_json".into(), json_str(&lines));
+        cols.insert("updated_at".into(), json!(now()));
+        write(&conn, LOADS, &load_id, cols, false)?;
+    }
+    detail(&conn, &load_id, true)
+}
+
 /// R-648: the pallets Receive a load asks for.
 struct Receive {
     buy_id: String,
@@ -1411,6 +1436,41 @@ mod tests {
         for n in 1..=3 {
             save_load_pallet(load_id.clone(), n, None, None, None, None, Some(true), None, None, None, None).await.unwrap();
         }
+    }
+
+    /// R-711: a received load's pallets take its order as their lines; a box is filled from them; the order changing
+    /// keeps the line a box holds; the buy's own stock never comes from these boxes.
+    #[tokio::test]
+    async fn a_loads_pallets_are_counted_box_by_box_from_its_order() {
+        let _db = crate::db::init_test_store();
+        let conn = pool().get().unwrap();
+        conn.execute(
+            "INSERT INTO warehouse_buys (id, name, units_bought, goods_total, lines_json, created_at, updated_at) VALUES ('wb-r711', 'Toys', 14, 400, ?1, 'now', 'now')",
+            [r#"[{"what":"Lego set","qty":10,"price":30},{"what":"Barbie","qty":4,"price":25}]"#],
+        )
+        .unwrap();
+        drop(conn);
+        let d = create_load_pallets("Toys".into(), "wb-r711".into(), 2, None).await.unwrap();
+        let id = d.load.id.clone();
+        assert_eq!(sync_order_lines("nope".into()).await.unwrap_err(), "That delivery is no longer there.");
+        let d = sync_order_lines(id.clone()).await.unwrap();
+        let lines = d.load.lines.clone().unwrap();
+        assert_eq!(lines.iter().map(|l| (l.style.as_str(), l.expected())).collect::<Vec<_>>(), vec![("Lego set", 10), ("Barbie", 4)]);
+        assert_eq!(d.tally.totals.expected, 14);
+        let lego = lines[0].id.clone();
+        let d = set_pallet_boxes(id.clone(), 1, 0, 0, Some(3)).await.unwrap();
+        let first = d.cases.iter().filter(|c| c.pallet == 1).min_by_key(|c| c.number).unwrap().id.clone();
+        let fill = vec![CaseLine { line_id: lego.clone(), size: core::ORDER_SIZE.into(), pairs: 6 }];
+        let d = save_warehouse_case(id.clone(), Some(first), 1, fill, None, None, None, None, None, None, None).await.unwrap();
+        assert_eq!(d.tally.totals.received, 6);
+        // The order loses the Lego line: it stays, expecting none, with its 6 still in the box.
+        pool().get().unwrap().execute("UPDATE warehouse_buys SET lines_json = ?1 WHERE id = 'wb-r711'", [r#"[{"what":"Barbie","qty":5,"price":25}]"#]).unwrap();
+        let d = sync_order_lines(id.clone()).await.unwrap();
+        let l = d.load.lines.clone().unwrap();
+        assert_eq!(l.iter().map(|l| (l.style.as_str(), l.expected())).collect::<Vec<_>>(), vec![("Barbie", 5), ("Lego set", 0)]);
+        assert_eq!((d.tally.totals.received, d.tally.totals.expected), (6, 5));
+        let buy_load: String = pool().get().unwrap().query_row("SELECT COALESCE(load_id,'') FROM warehouse_buys WHERE id = 'wb-r711'", [], |r| r.get(0)).unwrap();
+        assert_eq!(buy_load, "");
     }
 
     /// R-568: receiving by scanning. A box made by this device (empty, its id chosen here), scans that

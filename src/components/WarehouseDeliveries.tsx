@@ -10,7 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, FileSpreadsheet, Plus, Search, X } from "lucide-react";
 import { api, type BuyBrief, type ComingBuy } from "../lib/api";
-import { bucketLine, bucketName, buckets, byStyle, defaultTabs, groupsOf, layoutText, lineDesc, lineMatches, lineQty, linesOfTabs, lineStatus, listingCount, offText, lineTitle, rowsText, palletMeta, palletNames, pctRate, pendingTakeKey, pickKey, sizesText, tabKind, unitWord, type Bucket, type PalletView, type CaseLine, type LineCount, type LineLeft, type LoadDetail, type LoadLine, type LoadOut, type LoadSummary, type ManifestRead, type Pick, type PickPlan, type PicturesAdded, type WhCase } from "../lib/deliveries";
+import { bucketLine, bucketName, buckets, byStyle, defaultTabs, groupsOf, layoutText, lineDesc, lineMatches, lineQty, linesOfTabs, lineStatus, listingCount, noSizes, offText, lineTitle, ORDER_SIZE, rowsText, palletMeta, palletNames, pctRate, pendingTakeKey, pickKey, sizesText, tabKind, unitWord, whereText, type Bucket, type PalletView, type CaseLine, type LineCount, type LineLeft, type LoadDetail, type LoadLine, type LoadOut, type LoadSummary, type ManifestRead, type Pick, type PickPlan, type PicturesAdded, type WhCase } from "../lib/deliveries";
 import { INVOICE_PREFILL_KEY, WAREHOUSE_OPEN_KEY, type InvoicePrefill } from "../lib/warehouse";
 import { standsOn, type DeliveryOpen, type FloorRequest } from "../lib/floor";
 import BuyPanel from "./BuyPanel";
@@ -196,6 +196,22 @@ export default function WarehouseDeliveries({ dropped, onDropUsed, onImport, onA
       </>}
     </div>
   );
+}
+
+/** R-711: a received load's pallets counted box by box, from its order: the delivery screen, opened from the load and back to it. */
+export function OrderBoxes({ loadId, onBack, onFloor }: { loadId: string; onBack: () => void; onFloor: (r: FloorRequest) => void }) {
+  const [detail, setDetail] = useState<LoadDetail | null>(null);
+  const [editing, setEditing] = useState(false);
+  const merge = useCallback((next: LoadDetail) => setDetail((prev) => (prev && prev.load.id === next.load.id ? { ...next, load: { ...next.load, lines: next.load.lines ?? prev.load.lines } } : prev)), []);
+  useEffect(() => { api.getWarehouseLoad(loadId).then(setDetail).catch((e) => { toast(String(e), "error"); onBack(); }); }, [loadId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Boxes filled on the phone land here as soon as they sync.
+  useEffect(() => {
+    let un: (() => void) | undefined;
+    listen("netsync-applied", () => { if (!editing) api.getWarehouseLoad(loadId).then(merge).catch(() => {}); }).then((u) => { un = u; }).catch(() => {});
+    return () => un?.();
+  }, [loadId, editing, merge]);
+  if (!detail) return <div className="text-[13px] text-muted py-10 text-center">Loading…</div>;
+  return <DeliveryScreen d={detail} merge={merge} setEditing={setEditing} start={null} onFloor={onFloor} onBack={onBack} />;
 }
 
 // ---- Pictures from the sheet (R-537) ----------------------------------------------------
@@ -483,6 +499,10 @@ function useOnFloor(loadId: string): Record<number, string> {
 
 function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBuy, receiveFirst }: { d: LoadDetail; merge: (d: LoadDetail) => void; setEditing: (b: boolean) => void; onBack: () => void; start: DeliveryOpen | null; onFloor: (r: FloorRequest) => void; openOnBuy?: boolean; receiveFirst?: boolean }) {
   const L = d.load, T = d.tally.totals;
+  // R-711: a received load's pallets (Receive a load): counted box by box from the load's order. Its stock and money are the
+  // load's, so nothing here sells, lists or prices it.
+  const order = !!L.buy_id;
+  const unit = unitWord(L);
   // R-568: Receive, the scanning screen.
   const [receiving, setReceiving] = useState(!!receiveFirst);
   const lines = useMemo(() => L.lines ?? [], [L.lines]);
@@ -504,7 +524,9 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
   });
   const [back, setBack] = useState(!!start?.back);
   useEffect(() => { if (start?.kind || start?.caseId) setEditing(true); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [saved, setSaved] = useState<number[] | null>(null);
+  // R-711: the order as it is now, each time the pallets open (written only when the order changed).
+  useEffect(() => { if (order && !L.archived) api.syncOrderLines(L.id).then(merge).catch(() => {}); }, [L.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [saved, setSaved] = useState<(number | string)[] | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [addingLine, setAddingLine] = useState<string | null>(null);
   const [sureRemove, setSureRemove] = useState(false);
@@ -605,12 +627,26 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
   };
   const [locDraft, setLocDraft] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
+  // R-711: how many boxes are on the pallet: that many empty boxes, numbered, to fill one by one.
+  const [boxCount, setBoxCount] = useState("");
+  const makeBoxes = async () => {
+    const n = parseInt(boxCount, 10);
+    if (pallet == null || !(n >= 1) || palletBusy) return;
+    const have = d.cases.filter((c) => c.pallet === pallet && c.kind !== "loose").length;
+    setPalletBusy(true);
+    try {
+      merge(await api.setPalletBoxes(L.id, pallet, 0, 0, n));
+      setBoxCount("");
+      toast(n > have ? `${n - have} ${n - have === 1 ? "box" : "boxes"} on pallet ${pallet}. Open each one and say what is in it.` : "Saved");
+    } catch (e) { toast(String(e), "error"); }
+    finally { setPalletBusy(false); }
+  };
   const saveCase = async () => {
     if (!draft) return;
     const contents: CaseLine[] = [];
     draft.blocks.forEach((b) => Object.entries(b.qty).forEach(([size, pairs]) => { if (pairs > 0) contents.push({ line_id: b.line_id, size, pairs }); }));
     // R-554: a box that exists may be saved empty (counted on its pallet, not filled yet).
-    if (!contents.length && !(draft.id && draft.kind === "box")) { toast(draft.kind === "loose" ? "Put at least one pair in." : "Put at least one pair in the box.", "error"); return; }
+    if (!contents.length && !(draft.id && draft.kind === "box")) { toast(draft.kind === "loose" ? `Put at least one ${unitWord(L, 1)} in.` : `Put at least one ${unitWord(L, 1)} in the box.`, "error"); return; }
     const p = parseInt(draft.pallet, 10);
     if (!(p >= 1)) { toast("Type the pallet number.", "error"); return; }
     try {
@@ -630,6 +666,15 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
         toast(mine ? (dupe ? `${boxName(mine)} saved. Another box has the code ${mine.code} too.` : `${boxName(mine)} saved`)
           : draft.kind === "loose" ? `Loose items saved on pallet ${p}` : added.length === 1 ? `${boxName(added[0])} saved on pallet ${p}` : `${added.length} boxes saved on pallet ${p}`, dupe ? "error" : undefined);
         toFloor(p);
+        return;
+      }
+      // R-711: box by box. A box filled opens the next empty one on the pallet, with the same in it.
+      const nextEmpty = order && draft.id && draft.kind === "box" && contents.length
+        ? next.cases.filter((c) => c.pallet === p && c.kind !== "loose" && c.id !== draft.id && !c.contents.length).sort((a, b) => a.number - b.number)[0] : undefined;
+      if (nextEmpty && mine) {
+        setSaved([mine.code || mine.number]);
+        setDraft({ id: nextEmpty.id, number: nextEmpty.number, kind: "box", pallet: String(p), blocks: draft.blocks, notes: "", copies: "1", code: nextEmpty.code ?? "" });
+        if (dupe) toast(`Saved. Another box has the code ${mine.code} too.`, "error");
         return;
       }
       if (draft.id) { setDraft(null); toast(dupe && mine ? `Saved. Another box has the code ${mine.code} too.` : "Saved", dupe ? "error" : undefined); return; }
@@ -655,7 +700,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
     <PicCtx.Provider value={pic}>
     <div>
       {big && <PhotoView l={big} onClose={() => setBig(null)} />}
-      <button onClick={onBack} className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-ink-2 mb-3"><ArrowLeft size={13} /> Deliveries</button>
+      <button onClick={onBack} className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-ink-2 mb-3"><ArrowLeft size={13} /> {order ? "Back" : "Deliveries"}</button>
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           {renaming != null ? (
@@ -668,27 +713,28 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
           <p className="text-[12px] text-muted mt-0.5 tabular-nums">
             <span className="text-ink-2 font-medium">{n0(T.received)}</span> of {n0(T.expected)} {unitWord(L)} in · {many(T.cases, "box", "boxes")} on {many(pallets.length, "pallet", "pallets")}
             {(T.unmatched ?? 0) > 0 && <> · {n0(T.unmatched ?? 0)} waiting to be matched</>}
-            {T.received > 0 && !buy && <> · {money(T.cost)} manifest cost, {money(T.msrp)} MSRP in</>}
+            {T.received > 0 && !buy && !order && <> · {money(T.cost)} manifest cost, {money(T.msrp)} MSRP in</>}
             {T.received > 0 && buy && <> · {money(T.msrp)} MSRP in</>}
           </p>
           {L.archived && <p className="text-[12px] text-warning-ink mt-1">This delivery was removed. Bring it back to add cases.</p>}
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {live && <button onClick={() => { setDraft(null); setSaved(null); setReceiving(true); }} className={WH_BTN_PRIMARY} title="Scan each tag into its box, box after box">Receive</button>}
-          <Seg size="md" value={tab} onChange={setTab} options={[{ key: "pallets", label: "Pallets" }, { key: "check", label: "Against the manifest" }, { key: "sell", label: "Sell" }, { key: "buy", label: "Cost and sales" }]} />
-          {renaming == null && <button onClick={() => setRenaming(L.name)} className={WH_BTN_SECONDARY}>Rename</button>}
-          {(live || listing) && <button onClick={toListing} className={WH_BTN_SECONDARY} title="A listing for your storefront and newsletters. Its count follows this delivery after every sale">{listing ? "Open listing" : "Make a listing"}</button>}
-          {live && <button onClick={() => setAddingLine("")} className={WH_BTN_SECONDARY}>Add a style not on the manifest</button>}
-          {live && <button onClick={addPictures} disabled={picBusy} className={WH_BTN_SECONDARY} title="Choose the manifest file: each picture goes on the style on its row">{picBusy ? "Adding pictures…" : "Add pictures from the sheet"}</button>}
-          {L.archived ? <button onClick={() => update({ archived: false })} className={WH_BTN_SECONDARY}>Bring it back</button>
+          {live && !order && <button onClick={() => { setDraft(null); setSaved(null); setReceiving(true); }} className={WH_BTN_PRIMARY} title="Scan each tag into its box, box after box">Receive</button>}
+          <Seg size="md" value={tab} onChange={setTab} options={order ? [{ key: "pallets", label: "Pallets" }, { key: "check", label: "Against the order" }]
+            : [{ key: "pallets", label: "Pallets" }, { key: "check", label: "Against the manifest" }, { key: "sell", label: "Sell" }, { key: "buy", label: "Cost and sales" }]} />
+          {renaming == null && !order && <button onClick={() => setRenaming(L.name)} className={WH_BTN_SECONDARY}>Rename</button>}
+          {(live || listing) && !order && <button onClick={toListing} className={WH_BTN_SECONDARY} title="A listing for your storefront and newsletters. Its count follows this delivery after every sale">{listing ? "Open listing" : "Make a listing"}</button>}
+          {live && <button onClick={() => setAddingLine("")} className={WH_BTN_SECONDARY}>{order ? "Add an item not on the order" : "Add a style not on the manifest"}</button>}
+          {live && !order && <button onClick={addPictures} disabled={picBusy} className={WH_BTN_SECONDARY} title="Choose the manifest file: each picture goes on the style on its row">{picBusy ? "Adding pictures…" : "Add pictures from the sheet"}</button>}
+          {!order && (L.archived ? <button onClick={() => update({ archived: false })} className={WH_BTN_SECONDARY}>Bring it back</button>
             : sureRemove ? <>
               <button onClick={async () => { if (await update({ archived: true })) onBack(); }} className={WH_BTN_PRIMARY}>Remove it</button>
               <button onClick={() => setSureRemove(false)} className={WH_BTN_SECONDARY}>Keep it</button>
-            </> : <button onClick={() => setSureRemove(true)} className={WH_BTN_SECONDARY} title="It moves under Removed with its cases, and can be brought back">Remove</button>}
+            </> : <button onClick={() => setSureRemove(true)} className={WH_BTN_SECONDARY} title="It moves under Removed with its cases, and can be brought back">Remove</button>)}
         </div>
       </div>
 
-      {addingLine != null && <NewLineForm lines={lines} guess={addingLine} onCancel={() => setAddingLine(null)} onAdd={async (nl) => {
+      {addingLine != null && <NewLineForm lines={lines} guess={addingLine} order={order} onCancel={() => setAddingLine(null)} onAdd={async (nl) => {
         try {
           const before = new Set(lines.map((l) => l.id));
           const next = await api.addWarehouseLoadLine(L.id, nl);
@@ -696,13 +742,14 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
           setAddingLine(null);
           const added = (next.load.lines ?? []).find((l) => !before.has(l.id));
           if (draft && added) setDraft({ ...draft, blocks: [...draft.blocks, { line_id: added.id, qty: {} }] });
-          else toast("Added to the delivery");
+          else toast(order ? "Added to the list" : "Added to the delivery");
         } catch (e) { toast(String(e), "error"); }
       }} />}
 
-      {numbers && buy !== undefined && tab !== "buy" && <CostStrip buy={buy} onOpen={() => setTab("buy")} />}
+      {numbers && buy !== undefined && tab !== "buy" && !order && <CostStrip buy={buy} onOpen={() => setTab("buy")} />}
+      {order && !lines.length && <p className="text-[12.5px] text-muted mb-3 max-w-[640px]">This load's order was entered as a total, so it has no lines to choose from. Change the order to type what was ordered line by line, or add each item here as you find it.</p>}
 
-      {tab === "buy" ? <BuyPanel loadId={L.id} stockName={L.name} unit="pairs" defaultUnits={T.expected} /> : tab === "check" ? <CheckView lines={lines} counts={counts} totals={T} pallets={pallets} /> : tab === "sell" ? <SellView d={d} lines={lines} merge={merge} live={live} buy={buy ?? null} /> : (
+      {tab === "buy" ? <BuyPanel loadId={L.id} stockName={L.name} unit="pairs" defaultUnits={T.expected} /> : tab === "check" ? <CheckView lines={lines} counts={counts} totals={T} pallets={pallets} cases={d.cases} order={order} unit={unit} /> : tab === "sell" ? <SellView d={d} lines={lines} merge={merge} live={live} buy={buy ?? null} /> : (
         <div className="grid gap-4 grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)]">
           <div className="space-y-2">
             {live && <button onClick={startPallet} disabled={palletBusy} className={`${WH_BTN_SECONDARY} w-full justify-center`}><Plus size={14} /> Start pallet {nextPallet}</button>}
@@ -710,8 +757,8 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
               <div key={p.pallet} className={`${WH_CARD} transition-colors ${pallet === p.pallet ? "ring-2 ring-accent/40 border-accent/40" : "hover:border-accent/30"}`}>
                 <button onClick={() => { setPallet(p.pallet); setDraft(null); setSaved(null); setLocDraft(null); setAsking(null); }}
                   className={`w-full text-left px-3 pt-2.5 ${live ? "pb-1.5" : "pb-2.5"}`}>
-                  <div className="flex justify-between items-baseline gap-2"><span className="text-[13px] font-semibold text-ink">Pallet {p.pallet}{p.location && <span className="font-normal text-muted"> at {p.location}</span>}</span><span className="text-[12px] text-muted tabular-nums"><span className="text-ink font-medium">{n0(p.pairs)}</span> pairs</span></div>
-                  <div className="text-[11.5px] text-muted mt-0.5">{palletMeta(p, money)}</div>
+                  <div className="flex justify-between items-baseline gap-2"><span className="text-[13px] font-semibold text-ink">Pallet {p.pallet}{p.location && <span className="font-normal text-muted"> at {p.location}</span>}</span><span className="text-[12px] text-muted tabular-nums"><span className="text-ink font-medium">{n0(p.pairs)}</span> {unitWord(L, p.pairs)}</span></div>
+                  <div className="text-[11.5px] text-muted mt-0.5">{palletMeta(p, money, order)}</div>
                   <div className="flex gap-1 mt-1">{p.closed ? <StatusPill tone="neutral">Full</StatusPill> : <StatusPill tone="success">Open</StatusPill>}{!p.location && <StatusPill tone="warning">No location</StatusPill>}</div>
                 </button>
                 {live && <div className="px-3 pb-2.5">{floorLine(p.pallet)}</div>}
@@ -722,7 +769,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
 
           <div className="min-w-0 space-y-3">
             {draft ? (
-              <CaseEditor draft={draft} setDraft={setDraft} lines={lines} idx={idx} counts={counts} cases={d.cases} saved={saved}
+              <CaseEditor draft={draft} setDraft={setDraft} lines={lines} idx={idx} counts={counts} cases={d.cases} saved={saved} order={order} unit={unit}
                 onSave={saveCase} onRemove={draft.id ? removeCase : undefined} onClose={() => { setDraft(null); setSaved(null); if (back && start) toFloor(start.pallet); }}
                 onNotListed={(q) => setAddingLine(q)} />
             ) : pallet != null && (
@@ -730,7 +777,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-[15px] font-semibold text-ink">Pallet {pallet}{ps?.location && <span className="font-normal text-muted"> at {ps.location}</span>}</div>
-                    {ps && <div className="text-[12px] text-muted tabular-nums">{palletMeta(ps, money)}{ps.pairs ? ` · ${n0(ps.pairs)} pairs · ${money(ps.msrp)} MSRP` : ""} · {ps.closed ? "full" : "open"}</div>}
+                    {ps && <div className="text-[12px] text-muted tabular-nums">{palletMeta(ps, money, order)}{ps.pairs ? ` · ${n0(ps.pairs)} ${unitWord(L, ps.pairs)}${order ? "" : ` · ${money(ps.msrp)} MSRP`}` : ""} · {ps.closed ? "full" : "open"}</div>}
                     {floorLine(pallet)}
                   </div>
                   {live && <div className="flex gap-2">
@@ -749,6 +796,16 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
                       </label>
                       {recentLocs.map((l) => <button key={l} onClick={() => savePallet(pallet, { location: l })} className={`${WH_BTN_SECONDARY} h-8 px-2.5 text-[12px]`}>{l}</button>)}
                     </div>
+                    {order && (
+                      <div className="flex flex-wrap items-end gap-2 mt-3 pt-3 border-t border-line">
+                        <label className="text-[12px] text-muted">How many boxes are on it
+                          <div className="w-28"><input value={boxCount} inputMode="numeric" placeholder={String(cs.filter((c) => c.kind !== "loose").length || 12)} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1 tabular-nums`}
+                            onChange={(e) => setBoxCount(e.target.value.replace(/\D/g, "").slice(0, 3))} onKeyDown={(e) => { if (e.key === "Enter") void makeBoxes(); }} /></div>
+                        </label>
+                        <button onClick={() => void makeBoxes()} disabled={palletBusy || !boxCount} className={WH_BTN_SECONDARY}>Number the boxes</button>
+                        <p className="text-[12px] text-muted basis-full">Each box gets a code to write on it. Then open each box and say what is in it.</p>
+                      </div>
+                    )}
                   </div>
                 )}
                 {cs.map((c) => (
@@ -757,12 +814,12 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
                     {waitingUnits(c.unmatched) > 0 && <div className="text-[12px] text-muted mt-1">{n0(waitingUnits(c.unmatched))} waiting to be matched</div>}
                     {byStyle(c.contents).map((g) => {
                       const l = idx[g.line_id];
-                      return <div key={g.line_id} className="text-[12px] text-muted mt-1"><span className="text-ink-2 font-medium">{l ? lineTitle(l) : "A style no longer listed"}</span>{l?.description ? ` ${l.description}` : ""}: {g.sizes.map(([s, n]) => `${s} × ${n}`).join(" · ")}</div>;
+                      return <div key={g.line_id} className="text-[12px] text-muted mt-1"><span className="text-ink-2 font-medium">{l ? lineTitle(l) : order ? "An item no longer listed" : "A style no longer listed"}</span>{l?.description ? ` ${l.description}` : ""}: {g.sizes.map(([s, n]) => (s === ORDER_SIZE ? n0(n) : `${s} × ${n}`)).join(" · ")}</div>;
                     })}
                     {c.notes && <div className="text-[12px] text-muted mt-1 italic">{c.notes}</div>}
                   </button>
                 ))}
-                {!cs.length && <p className="text-[12.5px] text-muted">Nothing on this pallet yet. Add each box as it goes on, or the loose items if there is no box.</p>}
+                {!cs.length && <p className="text-[12.5px] text-muted">{order ? "Nothing on this pallet yet. Say how many boxes are on it, then open each box and say what is in it." : "Nothing on this pallet yet. Add each box as it goes on, or the loose items if there is no box."}</p>}
                 {live && ps && (ps.closed
                   ? <button onClick={() => savePallet(pallet, { closed: false })} className={WH_BTN_SECONDARY}>Reopen this pallet</button>
                   : asking != null
@@ -797,9 +854,12 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
 
 // ---- A case being entered ----------------------------------------------------------------
 
-function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave, onRemove, onClose, onNotListed }: {
+function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, order = false, unit = "pairs", onSave, onRemove, onClose, onNotListed }: {
   draft: Draft; setDraft: (d: Draft) => void; lines: LoadLine[]; idx: Record<string, LoadLine>; counts: Record<string, LineCount>; cases: WhCase[];
-  saved: number[] | null; onSave: () => void; onRemove?: () => void; onClose: () => void; onNotListed: (q: string) => void;
+  saved: (number | string)[] | null;
+  /** R-711: a load's pallets, filled from its order: items with no sizes, counted in `unit`. */
+  order?: boolean; unit?: string;
+  onSave: () => void; onRemove?: () => void; onClose: () => void; onNotListed: (q: string) => void;
 }) {
   const [q, setQ] = useState("");
   const [sure, setSure] = useState(false);
@@ -812,8 +872,8 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
   return (
     <div className={`${WH_CARD} p-4`}>
       {saved && saved.length > 0 && <div className="rounded-lg border border-success/30 bg-success-bg px-3 py-2 mb-3">
-        <div className="text-[13px] font-medium text-success-ink">{saved.length === 1 ? `Case ${saved[0]}` : `Cases ${saved[0]} to ${saved[saved.length - 1]}`} saved on pallet {draft.pallet}</div>
-        <div className="text-[12px] text-muted">The next case starts with the same pairs. Change what differs, or save it as it is.</div>
+        <div className="text-[13px] font-medium text-success-ink">{saved.length === 1 ? `${order ? "Box" : "Case"} ${saved[0]}` : `${order ? "Boxes" : "Cases"} ${saved[0]} to ${saved[saved.length - 1]}`} saved on pallet {draft.pallet}</div>
+        <div className="text-[12px] text-muted">{order ? `The next box starts with the same ${unit}. Change what differs, or save it as it is.` : "The next case starts with the same pairs. Change what differs, or save it as it is."}</div>
       </div>}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="text-[15px] font-semibold text-ink">{draft.kind === "loose" ? `Loose items on pallet ${draft.pallet}` : draft.id ? `Box ${draft.code || draft.number}` : "New box"}</div>
@@ -824,7 +884,7 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
           {!draft.id && recent.length > 0 && <label className="text-[12px] text-muted">Same as an earlier box
             <select value="" onChange={(e) => { const c = cases.find((x) => x.id === e.target.value); if (c) setDraft({ ...draft, blocks: blocksOf(c.contents) }); }} style={WH_INPUT_BG} className={`${WH_INPUT} w-56 mt-1`}>
               <option value="">Choose a case…</option>
-              {recent.map((c) => <option key={c.id} value={c.id}>Pallet {c.pallet}, {c.kind === "loose" ? "loose items" : `box ${c.code || c.number}`}: {c.contents.reduce((a, x) => a + x.pairs, 0)} pairs</option>)}
+              {recent.map((c) => <option key={c.id} value={c.id}>Pallet {c.pallet}, {c.kind === "loose" ? "loose items" : `box ${c.code || c.number}`}: {c.contents.reduce((a, x) => a + x.pairs, 0)} {unit}</option>)}
             </select></label>}
         </div>
       </div>
@@ -842,13 +902,13 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
             <div key={b.line_id} className="rounded-lg border border-line p-3">
               <div className="flex justify-between gap-3">
                 <div className="min-w-0 flex items-center gap-3"><Thumb l={l} size={64} zoom /><div className="min-w-0"><div className="text-[13px] font-semibold text-ink">{lineTitle(l)}</div><div className="text-[12px] text-muted truncate">{[l.brand, l.group, lineDesc(l)].filter(Boolean).join(" · ")}</div></div></div>
-                <button onClick={() => setDraft({ ...draft, blocks: draft.blocks.filter((_, i) => i !== k) })} className="text-muted hover:text-ink-2 h-7 w-7 grid place-items-center" aria-label="Take this style out of the case"><X size={14} /></button>
+                <button onClick={() => setDraft({ ...draft, blocks: draft.blocks.filter((_, i) => i !== k) })} className="text-muted hover:text-ink-2 h-7 w-7 grid place-items-center" aria-label={order ? "Take this out of the box" : "Take this style out of the case"}><X size={14} /></button>
               </div>
               <div className="flex flex-wrap gap-2 mt-2">
                 {shown.map((s) => (
                   <label key={s.size} className="w-[76px] text-center">
-                    <span className="block text-[12px] font-medium text-ink-2">{s.size}</span>
-                    <input value={b.qty[s.size] || ""} inputMode="numeric" placeholder="0" aria-label={`Pairs in size ${s.size}`}
+                    <span className="block text-[12px] font-medium text-ink-2">{noSizes(l) ? "How many" : s.size}</span>
+                    <input value={b.qty[s.size] || ""} inputMode="numeric" placeholder="0" aria-label={noSizes(l) ? "How many" : `Pairs in size ${s.size}`} autoFocus={order && noSizes(l) && !b.qty[s.size]}
                       onChange={(e) => setBlock(k, { ...b, qty: { ...b.qty, [s.size]: Math.max(0, parseInt(e.target.value.replace(/\D/g, ""), 10) || 0) } })}
                       style={WH_INPUT_BG} className={`${WH_INPUT} text-center tabular-nums mt-0.5 px-1`} />
                     <span className="block text-[11px] text-muted mt-0.5 tabular-nums">{s.qty ? `${n0(got(s.size))} of ${n0(s.qty)} in` : got(s.size) ? `${n0(got(s.size))} in` : "none listed"}</span>
@@ -863,7 +923,10 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
 
       <div className="relative mt-3 max-w-[560px]">
         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={draft.blocks.length ? "Another style: type a style, colour or name" : (draft.kind === "loose" ? "What is loose on the pallet" : "What is in the box") + ": type a style, colour or name"} style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} autoFocus={order && !draft.blocks.length}
+          onKeyDown={(e) => { if (order && e.key === "Enter" && hits.length) add(hits[0].id); }} placeholder={order
+          ? (draft.blocks.length ? "Something else: type a few letters of what it is" : (draft.kind === "loose" ? "What is loose on the pallet" : "What is in the box") + ": type a few letters of what it is")
+          : draft.blocks.length ? "Another style: type a style, colour or name" : (draft.kind === "loose" ? "What is loose on the pallet" : "What is in the box") + ": type a style, colour or name"} style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
         {q.trim() && <div className={`${WH_CARD} bg-surface absolute z-10 left-0 right-0 mt-1 max-h-[420px] overflow-auto shadow-[0_8px_24px_rgba(0,0,0,0.12)]`}>
           {hits.map((l) => (
             <button key={l.id} onClick={() => add(l.id)} className="w-full text-left px-3 py-2 hover:bg-surface-2 border-b border-line last:border-b-0 flex items-center justify-between gap-3">
@@ -871,7 +934,7 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
               <span className="text-[12px] text-muted tabular-nums whitespace-nowrap">{n0(counts[l.id]?.received ?? 0)} of {n0(l.sizes.reduce((a, s) => a + s.qty, 0))}</span>
             </button>
           ))}
-          {!hits.length && <div className="px-3 py-2 text-[12.5px] text-muted">Nothing on the manifest matches. <button onClick={() => onNotListed(q)} className="text-accent hover:underline">Add it as a style not on the manifest</button></div>}
+          {!hits.length && <div className="px-3 py-2 text-[12.5px] text-muted">{order ? "Nothing on the order matches." : "Nothing on the manifest matches."} <button onClick={() => onNotListed(q)} className="text-accent hover:underline">{order ? "Add it as an item not on the order" : "Add it as a style not on the manifest"}</button></div>}
         </div>}
       </div>
 
@@ -882,16 +945,31 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, onSave,
         <button onClick={onClose} className={WH_BTN_SECONDARY}>{draft.id || !saved ? "Cancel" : "Done"}</button>
         {onRemove && (sure ? <><button onClick={onRemove} className={WH_BTN_SECONDARY}>{draft.kind === "loose" ? "Remove these loose items" : `Remove box ${draft.number}`}</button><button onClick={() => setSure(false)} className={WH_BTN_SECONDARY}>Keep it</button></>
           : <button onClick={() => setSure(true)} className={WH_BTN_SECONDARY} title="Its pairs come off the received counts. The other boxes keep their numbers.">Remove</button>)}
-        <span className="text-[12.5px] text-muted ml-auto tabular-nums">Pairs in this case: <span className="text-ink font-semibold">{n0(total)}</span></span>
+        <span className="text-[12.5px] text-muted ml-auto tabular-nums">{order ? (draft.kind === "loose" ? "Loose on the pallet" : "In this box") : "Pairs in this case"}: <span className="text-ink font-semibold">{n0(total)}</span></span>
       </div>
     </div>
   );
 }
 
-function NewLineForm({ lines, guess, onCancel, onAdd }: { lines: LoadLine[]; guess: string; onCancel: () => void; onAdd: (l: { brand: string; group: string; style: string; color: string; description: string; cost: number; msrp: number; sizes: string }) => void }) {
+function NewLineForm({ lines, guess, order = false, onCancel, onAdd }: { lines: LoadLine[]; guess: string; order?: boolean; onCancel: () => void; onAdd: (l: { brand: string; group: string; style: string; color: string; description: string; cost: number; msrp: number; sizes: string }) => void }) {
   const brands = useMemo(() => [...new Set(lines.map((l) => l.brand).filter(Boolean))], [lines]);
   const [f, setF] = useState({ brand: brands.length === 1 ? brands[0] : "", style: guess, color: "", description: "", sizes: "", cost: "", msrp: "" });
   const num = (s: string) => Number(s.replace(/[$,\s]/g, "")) || 0;
+  // R-711: on a load's pallets an item is only what it is, counted with no sizes.
+  if (order) {
+    const addIt = () => { if (!f.style.trim()) { toast("Type what it is.", "error"); return; } onAdd({ brand: "", group: "", style: f.style, color: "", description: "", sizes: ORDER_SIZE, cost: 0, msrp: 0 }); };
+    return (
+      <div className={`${WH_CARD} p-4 mb-4 max-w-[560px]`}>
+        <div className="text-[14px] font-semibold text-ink mb-2">An item not on the order</div>
+        <label className="block text-[12px] text-muted">What it is<input autoFocus value={f.style} onChange={(e) => setF({ ...f, style: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") addIt(); }} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1`} /></label>
+        <p className="text-[12px] text-muted mt-2">It is counted with what came in. The order and its invoice stay as they are.</p>
+        <div className="flex gap-2 mt-3">
+          <button onClick={addIt} className={WH_BTN_PRIMARY}>Add it</button>
+          <button onClick={onCancel} className={WH_BTN_SECONDARY}>Cancel</button>
+        </div>
+      </div>
+    );
+  }
   const field = (k: keyof typeof f, label: string, ph = "", w = "") => (
     <label className={`text-[12px] text-muted ${w}`}>{label}<input value={f[k]} placeholder={ph} list={k === "brand" ? "r519-brands" : undefined} onChange={(e) => setF({ ...f, [k]: e.target.value })} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1`} /></label>
   );
@@ -915,7 +993,11 @@ function NewLineForm({ lines, guess, onCancel, onAdd }: { lines: LoadLine[]; gue
 
 type Filter = "all" | "none" | "short" | "over" | "done";
 
-function CheckView({ lines, counts, totals: T, pallets }: { lines: LoadLine[]; counts: Record<string, LineCount>; totals: LoadDetail["tally"]["totals"]; pallets: PalletView[] }) {
+function CheckView({ lines, counts, totals: T, pallets, cases, order = false, unit = "pairs" }: {
+  lines: LoadLine[]; counts: Record<string, LineCount>; totals: LoadDetail["tally"]["totals"]; pallets: PalletView[];
+  /** R-711: every box, so a line found says which pallet and box it is in. On a load's pallets, `order` and its `unit`. */
+  cases: WhCase[]; order?: boolean; unit?: string;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [openLine, setOpenLine] = useState<string | null>(null);
@@ -933,17 +1015,19 @@ function CheckView({ lines, counts, totals: T, pallets }: { lines: LoadLine[]; c
   return (
     <div>
       <div className={`${WH_CARD} p-4 mb-3`}>
-        <div className="text-[14px] text-ink tabular-nums"><span className="font-semibold">{n0(T.received)}</span> of {n0(T.expected)} pairs in</div>
+        <div className="text-[14px] text-ink tabular-nums"><span className="font-semibold">{n0(T.received)}</span> of {n0(T.expected)} {unit} in</div>
         <div className="h-1.5 rounded-full bg-surface-2 overflow-hidden mt-2"><div className="h-full rounded-full" style={{ ...BAR, width: `${T.expected > 0 ? Math.min(100, (T.received / T.expected) * 100) : 0}%` }} /></div>
-        <div className="text-[12px] text-muted mt-2 tabular-nums">{n0(T.short)} pairs still to come, size by size{T.over ? ` · ${n0(T.over)} more than the manifest lists` : ""}</div>
+        <div className="text-[12px] text-muted mt-2 tabular-nums">{order
+          ? `${n0(T.short)} still to come${T.over ? ` · ${n0(T.over)} more than the order lists` : ""}`
+          : `${n0(T.short)} pairs still to come, size by size${T.over ? ` · ${n0(T.over)} more than the manifest lists` : ""}`}</div>
       </div>
       <div className="flex flex-wrap items-center gap-3 mb-3">
         <Seg value={filter} onChange={setFilter} options={[{ key: "all", label: "All" }, { key: "none", label: "Not in" }, { key: "short", label: "Short" }, { key: "over", label: "Over" }, { key: "done", label: "All in" }]} />
         <div className="relative w-[320px] max-w-full">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a style, colour or name" style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={order ? "Find an item: type a few letters" : "Find a style, colour or name"} style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
         </div>
-        <span className="text-[12px] text-muted">{many(rows.length, "style", "styles")}</span>
+        <span className="text-[12px] text-muted">{order ? many(rows.length, "item", "items") : many(rows.length, "style", "styles")}</span>
       </div>
       <div className={`${WH_CARD} overflow-hidden`}>
         {rows.map((l) => {
@@ -969,7 +1053,16 @@ function CheckView({ lines, counts, totals: T, pallets }: { lines: LoadLine[]; c
                       : <StatusPill tone="success">All in</StatusPill>}
                   </span>
                 </div>
-                {open && <div className="flex flex-wrap items-start gap-1.5 mt-2">
+                {/* R-711: where it is, box by box: shown on a search, and when the line is opened. */}
+                {(open || q.trim()) && (() => {
+                  const where = whereText(l.id, cases, pallets), shown = open ? where : where.slice(0, 6);
+                  const pad = l.image ? "pl-[48px]" : "";
+                  return <>
+                    {shown.map((w) => <div key={w} className={`text-[12px] text-ink-2 mt-1 tabular-nums ${pad}`}>{w}</div>)}
+                    {where.length > shown.length && <div className={`text-[12px] text-muted mt-1 ${pad}`}>and {many(where.length - shown.length, "more box", "more boxes")}</div>}
+                  </>;
+                })()}
+                {open && !noSizes(l) && <div className="flex flex-wrap items-start gap-1.5 mt-2">
                   <Thumb l={l} size={120} zoom />
                   {c.sizes.filter((z) => z.expected || z.received).map((z) => (
                     <span key={z.size} className={`w-[64px] rounded-md px-1 py-1 text-center bg-surface-2 ${z.received < z.expected ? "ring-1 ring-warning/50" : z.received > z.expected ? "ring-1 ring-accent/50" : ""}`}>

@@ -14,23 +14,30 @@ import { useSessionMe } from "../lib/useSessionMe";
 import { PageActions } from "./ui";
 import PurchaseForm from "./PurchaseForm";
 import PurchasePanel from "./PurchasePanel";
+import { OrderBoxes } from "./WarehouseDeliveries";
+import type { FloorRequest } from "../lib/floor";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
 import WhatnotImport from "./WhatnotImport";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
-export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManifest }: {
+export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManifest, onFloor }: {
   /** A load whose stock is an older product or delivery opens it there. */
   onOpenStock: (d: BuyDetail) => void;
   /** A load on pallets shows them on the map. */
   onShowPallets: (loadId: string) => void;
   /** Import a load's manifest box by box (Older stock, Deliveries). */
   onAddManifest: (b: { id: string; name: string }) => void;
+  /** R-711: a pallet being counted box by box shown or placed on the map. */
+  onFloor?: (r: FloorRequest) => void;
 }) {
   const me = useSessionMe();
   const numbers = canSeePayments(me);
   const [rows, setRows] = useState<PurchaseRow[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // R-711: the open load's pallets being counted box by box (the delivery that holds them).
+  const [boxes, setBoxes] = useState<string | null>(null);
+  useEffect(() => { setBoxes(null); }, [open]);
   const [creating, setCreating] = useState(false);
   const [whatnot, setWhatnot] = useState(false);
   const [q, setQ] = useState("");
@@ -62,11 +69,14 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
       </div>
     );
   }
+  if (open && boxes) {
+    return <OrderBoxes loadId={boxes} onBack={() => setBoxes(null)} onFloor={(r) => (onFloor ? onFloor(r) : onShowPallets(boxes))} />;
+  }
   if (open) {
     return (
       <div className="space-y-4">
         <Back onClick={() => { setOpen(null); load(); }} />
-        <PurchasePanel buyId={open} onChanged={load} onRemoved={() => { setOpen(null); load(); }} onOpenWarehouse={onOpenStock} onShowPallets={onShowPallets} onAddManifest={onAddManifest} />
+        <PurchasePanel buyId={open} onChanged={load} onRemoved={() => { setOpen(null); load(); }} onOpenWarehouse={onOpenStock} onShowPallets={onShowPallets} onAddManifest={onAddManifest} onCountBoxes={setBoxes} />
       </div>
     );
   }

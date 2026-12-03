@@ -42,6 +42,21 @@ export type LoadHead = { id: string; name: string; source: string; notes: string
   buy_id?: string };
 /** R-568: what a delivery counts, said plainly: "pairs" or "units", "pair" or "unit". */
 export const unitWord = (h: { unit?: string } | undefined, n = 2) => (h?.unit === "units" ? (n === 1 ? "unit" : "units") : (n === 1 ? "pair" : "pairs"));
+/** R-711: the one size a line from a load's order is counted in (case_core::ORDER_SIZE): it has no sizes, only how many. */
+export const ORDER_SIZE = "Each";
+/** R-711: a line counted with no sizes, as a load's order lines are. */
+export const noSizes = (l: LoadLine) => l.sizes.length === 1 && l.sizes[0].size === ORDER_SIZE;
+/** R-711: where a line is, box by box: "Pallet 2 at A3, box A3-5: 12", the boxes in pallet and number order. */
+export function whereText(lineId: string, cases: WhCase[], pallets: PalletView[]): string[] {
+  return cases
+    .filter((c) => c.contents.some((x) => x.line_id === lineId))
+    .sort((a, b) => a.pallet - b.pallet || (a.kind === "loose" ? 1 : 0) - (b.kind === "loose" ? 1 : 0) || a.number - b.number)
+    .map((c) => {
+      const at = pallets.find((p) => p.pallet === c.pallet)?.location;
+      const n = c.contents.filter((x) => x.line_id === lineId).reduce((a, x) => a + x.pairs, 0);
+      return `Pallet ${c.pallet}${at ? ` at ${at}` : ""}, ${c.kind === "loose" ? "loose" : `box ${c.code || c.number}`}: ${n}`;
+    });
+}
 export type LoadDetail = {
   load: LoadHead; cases: WhCase[]; tally: { counts: LineCount[]; pallets: PalletSum[]; totals: LoadTotals };
   outs: LoadOut[]; stock: Stock; short?: TakeShort[];
@@ -213,11 +228,12 @@ export function palletNames(ns: number[], pallets: PalletView[]): string {
   return (ns.length === 1 ? "pallet " : "pallets ") + ns.map((n) => { const p = pallets.find((x) => x.pallet === n); return p?.location ? `${n} at ${p.location}` : String(n); }).join(", ");
 }
 /** "1 box · 2 loose · 2 styles · $51.00 cost", or "Empty". */
-export function palletMeta(p: PalletView, money: (n: number) => string): string {
+export function palletMeta(p: PalletView, money: (n: number) => string, order = false): string {
   const parts: string[] = [];
   if (p.boxes) parts.push(`${p.boxes} ${p.boxes === 1 ? "box" : "boxes"}`);
   if (p.loose) parts.push(`${p.loose} loose`);
-  if (p.styles) parts.push(`${p.styles} ${p.styles === 1 ? "style" : "styles"}`);
-  if (p.pairs) parts.push(`${money(p.cost)} cost`);
+  // R-711: a load's pallets hold items from its order, and their cost is the load's, not shown here.
+  if (p.styles) parts.push(order ? `${p.styles} ${p.styles === 1 ? "item" : "items"}` : `${p.styles} ${p.styles === 1 ? "style" : "styles"}`);
+  if (p.pairs && !order) parts.push(`${money(p.cost)} cost`);
   return parts.join(" · ") || "Empty";
 }
