@@ -566,7 +566,7 @@ mod tests {
             // Brought in before onto pallet 1, off the map; drawn on the map as pallet 7, empty.
             conn.execute("INSERT INTO warehouse_load_pallets (id, load_id, number, archived, created_at, updated_at) VALUES (?1, 'ld_a', 1, 0, 't', 't')", [cc::pallet_id("ld_a", 1)]).unwrap();
             conn.execute(
-                "INSERT INTO warehouse_load_pallets (id, load_id, number, location, floor_id, x, y, archived, created_at, updated_at) VALUES (?1, 'ld_a', 7, 'A1', 'fl1', 2, 2, 0, 't', 't')",
+                "INSERT INTO warehouse_load_pallets (id, load_id, number, location, floor_id, x, y, archived, created_at, updated_at) VALUES (?1, 'ld_a', 7, '', 'fl1', 2, 2, 0, 't', 't')",
                 [cc::pallet_id("ld_a", 7)],
             )
             .unwrap();
@@ -620,14 +620,14 @@ mod tests {
         count_inventory("ld_a".into(), None, None, None).await.unwrap();
         let costs: Vec<f64> = {
             let conn = pool().get().unwrap();
-            let mut st = conn.prepare("SELECT total_cost FROM inventory ORDER BY name").unwrap();
+            let mut st = conn.prepare("SELECT total_cost FROM inventory WHERE details_json LIKE '%ld_a%' ORDER BY name").unwrap();
             let v = st.query_map([], |r| r.get(0)).unwrap().filter_map(|r| r.ok()).collect();
             v
         };
         assert_eq!(costs, vec![20.0, 20.0]);
         // Load B has no cost yet: its product goes in at no cost.
         count_inventory("ld_b".into(), None, None, None).await.unwrap();
-        let b: f64 = pool().get().unwrap().query_row("SELECT total_cost FROM inventory WHERE name LIKE '%bowl%'", [], |r| r.get(0)).unwrap();
+        let b: f64 = pool().get().unwrap().query_row("SELECT total_cost FROM inventory WHERE details_json LIKE '%ld_b%'", [], |r| r.get(0)).unwrap();
         assert_eq!(b, 0.0);
     }
 }
