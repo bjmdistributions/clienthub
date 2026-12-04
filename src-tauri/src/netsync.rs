@@ -2749,6 +2749,8 @@ const SHARED_SETTINGS_KEYS: &[&str] = &[
     "ein_locked",
     // R-678: how each bank account looks on Accounts (colour, logo, website), so every computer draws the same cards.
     "account_looks",
+    // R-718: the welcome email. The server sends it, so these must reach it.
+    "welcome_email_enabled", "welcome_email_since", "welcome_email_subject", "welcome_email_body",
 ];
 
 /// Push this device's org-shared config to the server so sibling admins converge (the

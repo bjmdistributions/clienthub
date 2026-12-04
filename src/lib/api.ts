@@ -3071,6 +3071,13 @@ export interface WhatsappSettings {
   phone: string;
 }
 
+export interface WelcomeEmail {
+  enabled: boolean;
+  since: string;   // when the switch was last turned on (RFC 3339), "" if never
+  subject: string; // supports {first_name} {company} {sender_name}
+  body: string;
+}
+
 export interface NewsletterProductTemplate {
   intro: string;      // wraps the top of the list (supports {first_name})
   outro: string;      // wraps the bottom
@@ -6050,6 +6057,10 @@ export const api = {
   getNewsletterProductTemplate: () => invoke<NewsletterProductTemplate>("get_newsletter_product_template"),
   saveNewsletterProductTemplate: (t: NewsletterProductTemplate) =>
     invoke<void>("save_newsletter_product_template", { intro: t.intro, outro: t.outro, lotFormat: t.lot_format }),
+  // R-718: the welcome email sent once to each customer approved after the switch went on.
+  getWelcomeEmail: () => invoke<WelcomeEmail>("get_welcome_email"),
+  saveWelcomeEmail: (w: { enabled?: boolean; subject?: string; body?: string }) =>
+    invoke<WelcomeEmail>("save_welcome_email", { enabled: w.enabled ?? null, subject: w.subject ?? null, body: w.body ?? null }),
   openLotFolder: (lotId: string) => invoke<void>("open_lot_folder", { lotId }),
   whatsappWebReachable: () => invoke<boolean>("whatsapp_web_reachable"),
   openWhatsappWindow: () => invoke<void>("open_whatsapp_window"),
