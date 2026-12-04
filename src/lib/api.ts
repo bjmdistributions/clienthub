@@ -4494,11 +4494,18 @@ export const DEFAULT_READ_OPTIONS: ManifestReadOptions = { pages: null, sections
 
 /** R-566: a mass edit. Absent = leave as is; expire_days 0 = stays up, n = off n days from today (a renewal). */
 // R-714: count_core.rs, as the screens read it.
-export interface CountBox { pallet: number; number: number; qty: number; what: string }
-export interface CountPalletSum { pallet: number; boxes: number; units: number; items: string[] }
+export interface CountBox { pallet: number; number: number; qty: number; what: string; part: number }
+export interface CountPalletSum { part: number; pallet: number; boxes: number; units: number; items: string[] }
 export interface CountRead { layout: string; boxes: CountBox[]; pallets: CountPalletSum[]; units: number; warnings: string[] }
-export interface CountReadAnswer { read: CountRead; new_lines: number; replaces: number }
-export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number }
+/** R-716: where one pallet of the sheet goes: a load ("" leaves it out) and the pallet of that load it fills. */
+export interface CountAllot { part: number; pallet: number; load_id: string; to: number }
+/** R-716: a load a sheet's pallet can go on, with its pallets and which stand on the map. */
+export interface CountTarget { id: string; name: string; pallets: { number: number; location: string; on_map: boolean; boxes: number }[] }
+export interface CountReadAnswer {
+  read: CountRead; new_lines: number; replaces: number;
+  allot: CountAllot[]; loads: CountTarget[]; clash: string; moves: number;
+}
+export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number; moved: number; loads: { id: string; name: string }[] }
 export interface CountPlan { joins: Record<string, string>; names: Record<string, string> }
 export interface CountProduct {
   key: string; name: string; members: string[]; options: string[];
@@ -4506,7 +4513,11 @@ export interface CountProduct {
   items: { line_id: string; what: string; v: Record<string, string>; qty: number; boxes: number }[];
   qty: number; boxes: number;
 }
-export interface CountProductsAnswer { load: string; products: { product: CountProduct; into: { id: string; name: string } | null }[] }
+export interface CountProductsAnswer {
+  load: string; products: { product: CountProduct; into: { id: string; name: string } | null }[];
+  /** R-717: what the load cost (goods less refunds plus shipping in), the units counted on it, and its cost a unit. */
+  cost: { load: number; units: number; unit: number | null };
+}
 export interface CountInventoryAnswer { made: number; added: number; taken_back: number; lots: string[] }
 export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number }
 export interface StockProduct {
@@ -4772,8 +4783,8 @@ export const api = {
   /** R-711: a load's pallets (`buy_id`) take that load's order as their lines, to be counted box by box. Answers with the lines. */
   syncOrderLines: (loadId: string) => invoke<LoadDetail>("sync_order_lines", { loadId }),
   // R-714: a pallet count into a load's boxes and Inventory, and Warehouse > Stock.
-  countRead: (loadId: string, rows: string[][]) => invoke<CountReadAnswer>("count_read", { loadId, rows }),
-  countBoxes: (loadId: string, rows: string[][]) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows }),
+  countRead: (loadId: string, rows: string[][], allot?: CountAllot[]) => invoke<CountReadAnswer>("count_read", { loadId, rows, allot: allot ?? null }),
+  countBoxes: (loadId: string, rows: string[][], allot: CountAllot[]) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows, allot }),
   countProducts: (loadId: string, plan: CountPlan) => invoke<CountProductsAnswer>("count_products", { loadId, plan }),
   countInventory: (loadId: string, plan: CountPlan, leaveOut: string[], newKeys: string[]) =>
     invoke<CountInventoryAnswer>("count_inventory", { loadId, plan, leaveOut, new: newKeys }),

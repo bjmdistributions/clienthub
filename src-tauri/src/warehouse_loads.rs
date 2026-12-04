@@ -191,7 +191,7 @@ fn recent_locations(conn: &rusqlite::Connection) -> Vec<String> {
 
 /// Where each of a delivery's pallet records says it stands, by pallet number (R-550): floor id, x, y
 /// and turned. A pallet with no record (known only through its boxes) stands nowhere.
-fn pallet_spots(conn: &rusqlite::Connection, load_id: &str) -> Result<std::collections::HashMap<i64, (String, f64, f64, bool)>, String> {
+pub(crate) fn pallet_spots(conn: &rusqlite::Connection, load_id: &str) -> Result<std::collections::HashMap<i64, (String, f64, f64, bool)>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT COALESCE(number,0), COALESCE(floor_id,''), COALESCE(x,0), COALESCE(y,0), COALESCE(turned,0) \

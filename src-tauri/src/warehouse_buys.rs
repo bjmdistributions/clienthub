@@ -987,6 +987,13 @@ fn detail(c: &rusqlite::Connection, id: &str) -> Result<Value, String> {
     detail_as(c, id, None)
 }
 
+/// R-717: what the load cost, its goods less refunds plus its shipping in: the rollup's `load_cost`, for Inventory's
+/// cost a unit when a count is put in.
+pub(crate) fn load_cost(c: &rusqlite::Connection, id: &str) -> Result<f64, String> {
+    let w = work(c, id, None, None)?;
+    Ok(core::r2(w.plan.goods_net + w.t.ship))
+}
+
 /// R-715: why the load as worked out cannot be marked sold out, or None.
 fn close_error(w: &Worked) -> Option<&'static str> {
     let ins: Vec<core::OrderIn> = w

@@ -45,6 +45,10 @@ pub struct CountBox {
     pub number: i64,
     pub qty: i64,
     pub what: String,
+    /// R-716: the part of the sheet the pallet is in, from 1. A pallet number met again further down, after other
+    /// pallets, starts the next part: two loads counted on one sheet, each from Pallet 1. A list is one part.
+    #[serde(default)]
+    pub part: i64,
 }
 
 /// What a sheet holds, before anything is saved.
@@ -59,6 +63,8 @@ pub struct CountRead {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PalletSum {
+    #[serde(default)]
+    pub part: i64,
     pub pallet: i64,
     pub boxes: i64,
     pub units: i64,
@@ -166,6 +172,15 @@ fn is_label(s: &str, words: &[&str]) -> bool {
     words.contains(&t.as_str())
 }
 
+/// "Pallet 3", or "Pallet 3 in part 2 of the sheet" past the first part (R-716).
+pub fn pallet_name(part: i64, pallet: i64) -> String {
+    if part > 1 {
+        format!("Pallet {pallet} in part {part} of the sheet")
+    } else {
+        format!("Pallet {pallet}")
+    }
+}
+
 /// Read a pallet count. Rows are the sheet's cells as text.
 pub fn read_count(rows: &[Vec<String>]) -> CountRead {
     let mut out = CountRead::default();
@@ -177,11 +192,22 @@ pub fn read_count(rows: &[Vec<String>]) -> CountRead {
     } else {
         let mut template = false;
         let mut r = 0;
+        // R-716: the part of the sheet, the pallets met in it, and the last pallet met.
+        let (mut part, mut seen, mut last) = (1, Vec::<i64>::new(), 0);
         while r < rows.len() {
             let Some((lc, pallet)) = (0..3).find_map(|c| pallet_no(&cell(rows, r, c)).map(|p| (c, p))) else {
                 r += 1;
                 continue;
             };
+            if pallet != last && seen.contains(&pallet) {
+                part += 1;
+                seen.clear();
+            }
+            if !seen.contains(&pallet) {
+                seen.push(pallet);
+            }
+            last = pallet;
+            let name = pallet_name(part, pallet);
             let label_at = |row: usize, words: &[&str]| (0..3).any(|c| is_label(&cell(rows, row, c), words));
             if label_at(r + 1, &["how many", "qty", "quantity"]) && label_at(r + 2, &["what it is", "item", "what", "description"]) {
                 template = true;
@@ -194,14 +220,14 @@ pub fn read_count(rows: &[Vec<String>]) -> CountRead {
                         continue;
                     }
                     if what.is_empty() {
-                        warn.push(format!("Pallet {pallet}, box {n} says how many but not what it is, so it was left out."));
+                        warn.push(format!("{name}, box {n} says how many but not what it is, so it was left out."));
                         continue;
                     }
                     match whole(&q) {
-                        Some(qty) if qty > 0 => boxes.push(CountBox { pallet, number: n, qty, what }),
+                        Some(qty) if qty > 0 => boxes.push(CountBox { pallet, number: n, qty, what, part }),
                         Some(_) => {}
-                        None if q.is_empty() => warn.push(format!("Pallet {pallet}, box {n} says what it is but not how many, so it was left out.")),
-                        None => warn.push(format!("Pallet {pallet}, box {n}: \"{q}\" is not a number of items, so the box was left out.")),
+                        None if q.is_empty() => warn.push(format!("{name}, box {n} says what it is but not how many, so it was left out.")),
+                        None => warn.push(format!("{name}, box {n}: \"{q}\" is not a number of items, so the box was left out.")),
                     }
                 }
                 r += 3;
@@ -218,9 +244,9 @@ pub fn read_count(rows: &[Vec<String>]) -> CountRead {
                     break;
                 }
                 match split_cell(&v) {
-                    Some((qty, what)) if qty > 0 => boxes.push(CountBox { pallet, number: n, qty, what }),
+                    Some((qty, what)) if qty > 0 => boxes.push(CountBox { pallet, number: n, qty, what, part }),
                     Some(_) => {}
-                    None => warn.push(format!("Pallet {pallet}, box {n} reads \"{v}\" with no number in front, so it was left out.")),
+                    None => warn.push(format!("{name}, box {n} reads \"{v}\" with no number in front, so it was left out.")),
                 }
             }
             r += 1;
@@ -228,32 +254,32 @@ pub fn read_count(rows: &[Vec<String>]) -> CountRead {
         out.layout = if template { "template".into() } else { "one cell".into() };
     }
     // The same box twice: the later one counts.
-    let mut seen: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+    let mut seen: BTreeMap<(i64, i64, i64), usize> = BTreeMap::new();
     let mut kept: Vec<CountBox> = Vec::new();
     for b in boxes {
-        let b = CountBox { qty: b.qty.min(MAX_QTY), what: one_line(&b.what), ..b };
-        match seen.get(&(b.pallet, b.number)) {
+        let b = CountBox { qty: b.qty.min(MAX_QTY), what: one_line(&b.what), part: b.part.max(1), ..b };
+        match seen.get(&(b.part, b.pallet, b.number)) {
             Some(&i) => {
-                warn.push(format!("Pallet {}, box {} is in the sheet twice; the second one was used.", b.pallet, b.number));
+                warn.push(format!("{}, box {} is in the sheet twice; the second one was used.", pallet_name(b.part, b.pallet), b.number));
                 kept[i] = b;
             }
             None => {
-                seen.insert((b.pallet, b.number), kept.len());
+                seen.insert((b.part, b.pallet, b.number), kept.len());
                 kept.push(b);
             }
         }
     }
-    kept.sort_by_key(|b| (b.pallet, b.number));
+    kept.sort_by_key(|b| (b.part, b.pallet, b.number));
     out.units = kept.iter().map(|b| b.qty).sum();
-    let mut sums: BTreeMap<i64, PalletSum> = BTreeMap::new();
+    let mut sums: BTreeMap<(i64, i64), PalletSum> = BTreeMap::new();
     for b in &kept {
-        let s = sums.entry(b.pallet).or_insert_with(|| PalletSum { pallet: b.pallet, ..Default::default() });
+        let s = sums.entry((b.part, b.pallet)).or_insert_with(|| PalletSum { part: b.part, pallet: b.pallet, ..Default::default() });
         s.boxes += 1;
         s.units += b.qty;
     }
     for s in sums.values_mut() {
         let mut by: Vec<(String, i64)> = Vec::new();
-        for b in kept.iter().filter(|b| b.pallet == s.pallet) {
+        for b in kept.iter().filter(|b| b.part == s.part && b.pallet == s.pallet) {
             match by.iter_mut().find(|x| fold(&x.0) == fold(&b.what)) {
                 Some(x) => x.1 += b.qty,
                 None => by.push((b.what.clone(), b.qty)),
@@ -323,11 +349,133 @@ fn read_list(rows: &[Vec<String>], warn: &mut Vec<String>) -> Option<Vec<CountBo
                 }
             };
             next.insert(pallet, (*next.get(&pallet).unwrap_or(&0)).max(number));
-            out.push(CountBox { pallet, number, qty, what });
+            out.push(CountBox { pallet, number, qty, what, part: 1 });
         }
         return Some(out);
     }
     None
+}
+
+/// R-716: where one pallet of the sheet goes: a load, and the pallet of that load it fills. No load leaves it out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Allot {
+    #[serde(default)]
+    pub part: i64,
+    pub pallet: i64,
+    #[serde(default)]
+    pub load_id: String,
+    #[serde(default)]
+    pub to: i64,
+}
+
+/// R-716: the sheet's boxes by the load each goes on, each on the pallet chosen for its pallet, the loads in the order
+/// first chosen. With no choices every box goes on `here`, on the pallet the sheet numbers; with choices, a pallet with
+/// none is left out. Err is the load and pallet two of the sheet's pallets were both put on.
+pub fn allot(boxes: &[CountBox], allots: Option<&[Allot]>, here: &str) -> Result<Vec<(String, Vec<CountBox>)>, (String, i64)> {
+    let mut out: Vec<(String, Vec<CountBox>)> = Vec::new();
+    let mut from: BTreeMap<(String, i64), (i64, i64)> = BTreeMap::new();
+    for b in boxes {
+        let (load, to) = match allots {
+            None => (here.to_string(), b.pallet),
+            Some(a) => match a.iter().find(|a| a.part.max(1) == b.part.max(1) && a.pallet == b.pallet) {
+                Some(a) if !a.load_id.is_empty() => (a.load_id.clone(), if (1..=MAX_PALLET).contains(&a.to) { a.to } else { b.pallet }),
+                _ => continue,
+            },
+        };
+        let sheet = (b.part.max(1), b.pallet);
+        match from.get(&(load.clone(), to)) {
+            Some(s) if *s != sheet => return Err((load, to)),
+            Some(_) => {}
+            None => {
+                from.insert((load.clone(), to), sheet);
+            }
+        }
+        let b = CountBox { pallet: to, ..b.clone() };
+        match out.iter_mut().find(|x| x.0 == load) {
+            Some(x) => x.1.push(b),
+            None => out.push((load, vec![b])),
+        }
+    }
+    Ok(out)
+}
+
+/// R-716: a pallet of a load, as choosing where a sheet's pallet goes needs it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TargetPallet {
+    pub number: i64,
+    /// Its name on the map ("A3"), or "".
+    #[serde(default)]
+    pub location: String,
+    /// It stands on the map.
+    #[serde(default)]
+    pub on_map: bool,
+    /// Boxes on it now.
+    #[serde(default)]
+    pub boxes: i64,
+}
+
+/// R-716: a load a sheet's pallet can go on, with its pallets.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct Target {
+    pub id: String,
+    pub name: String,
+    pub pallets: Vec<TargetPallet>,
+}
+
+/// R-716: every pallet of the sheet with the load and the pallet it goes on. A pallet given a load but no pallet (`to`
+/// 0) is given one, never one another of the sheet's pallets goes on there: the pallet with the sheet's number when it
+/// stands on the map, else the load's first empty pallet on the map, else the sheet's number, else the next number
+/// free. With no choices at all, the first part of the sheet goes on `here` and the other parts wait for a load.
+pub fn fill_allot(pallets: &[PalletSum], allots: Option<&[Allot]>, here: &str, targets: &[Target]) -> Vec<Allot> {
+    let mut out: Vec<Allot> = pallets
+        .iter()
+        .map(|s| {
+            let part = s.part.max(1);
+            let (load_id, to) = match allots {
+                None => (if part == 1 { here.to_string() } else { String::new() }, 0),
+                Some(a) => match a.iter().find(|a| a.part.max(1) == part && a.pallet == s.pallet) {
+                    Some(a) if !a.load_id.is_empty() => (a.load_id.clone(), if (1..=MAX_PALLET).contains(&a.to) { a.to } else { 0 }),
+                    _ => (String::new(), 0),
+                },
+            };
+            Allot { part, pallet: s.pallet, load_id, to }
+        })
+        .collect();
+    for i in 0..out.len() {
+        if out[i].load_id.is_empty() || out[i].to > 0 {
+            continue;
+        }
+        let load = out[i].load_id.clone();
+        let taken: Vec<i64> = out.iter().filter(|a| a.load_id == load && a.to > 0).map(|a| a.to).collect();
+        let free = |x: i64| !taken.contains(&x);
+        let ps: &[TargetPallet] = targets.iter().find(|t| t.id == load).map(|t| t.pallets.as_slice()).unwrap_or(&[]);
+        let n = out[i].pallet;
+        let to = ps
+            .iter()
+            .find(|p| p.number == n && p.on_map && free(n))
+            .map(|p| p.number)
+            .or_else(|| ps.iter().filter(|p| p.on_map && p.boxes == 0 && free(p.number)).map(|p| p.number).min())
+            .or_else(|| Some(n).filter(|x| free(*x)))
+            .unwrap_or_else(|| ps.iter().map(|p| p.number).chain(taken.iter().copied()).max().unwrap_or(0) + 1);
+        out[i].to = to.min(MAX_PALLET);
+    }
+    out
+}
+
+/// R-716: the pallet a sheet's pallet was put on before, now that it goes on pallet `to`: one off the map, not `to`,
+/// whose boxes are exactly the ones it brings (box number, line, how many) and nothing else. `on` is every box on the
+/// load as (pallet, box number, line, how many), a box holding more than one line as line "".
+pub fn put_before(bring: &[PlannedBox], on: &[(i64, i64, String, i64)], off_map: &[i64], to: i64) -> Option<i64> {
+    let mut want: Vec<(i64, String, i64)> = bring.iter().map(|b| (b.number, b.line_id.clone(), b.qty)).collect();
+    want.sort();
+    if want.is_empty() {
+        return None;
+    }
+    off_map.iter().copied().filter(|p| *p != to).find(|p| {
+        let mut have: Vec<(i64, String, i64)> = on.iter().filter(|x| x.0 == *p).map(|x| (x.1, x.2.clone(), x.3)).collect();
+        have.sort();
+        have == want
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -863,6 +1011,32 @@ pub fn lot_details_after(details: Option<&str>, quantity: i64, load_id: &str, lo
     (Value::Object(d).to_string(), qty)
 }
 
+/// R-717: a load's cost a unit put on the count it gave a lot (None takes it off), and the lot's cost a unit after:
+/// every count it holds at its own load's cost a unit, averaged by units. None when no count it holds has a cost.
+pub fn priced(details: &str, load_id: &str, unit_cost: Option<f64>) -> (String, Option<f64>) {
+    let mut d = obj(Some(details));
+    let mut counts: Vec<Value> = d.get("from_counts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    for e in counts.iter_mut().filter(|e| e.get("load_id").and_then(|v| v.as_str()) == Some(load_id)) {
+        if let Some(m) = e.as_object_mut() {
+            match unit_cost {
+                Some(c) if c.is_finite() && c > 0.0 => m.insert("unit_cost".into(), json!(c)),
+                _ => m.remove("unit_cost"),
+            };
+        }
+    }
+    let (mut units, mut cost) = (0i64, 0.0);
+    for e in &counts {
+        let Some(c) = e.get("unit_cost").and_then(|v| v.as_f64()) else { continue };
+        let q: i64 = e.get("items").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| i.get("qty").and_then(|q| q.as_i64())).sum()).unwrap_or(0);
+        units += q;
+        cost += q as f64 * c;
+    }
+    if !counts.is_empty() {
+        d.insert("from_counts".into(), Value::Array(counts));
+    }
+    (Value::Object(d).to_string(), if units > 0 { Some(cost / units as f64) } else { None })
+}
+
 /// Whether a lot holds a count from this load.
 pub fn holds_load(details: Option<&str>, load_id: &str) -> bool {
     obj(details).get("from_counts").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.get("load_id").and_then(|v| v.as_str()) == Some(load_id)))
@@ -1076,8 +1250,8 @@ mod tests {
         ));
         assert_eq!(r.layout, "one cell");
         assert_eq!(r.boxes.len(), 5);
-        assert_eq!(r.boxes[2], CountBox { pallet: 1, number: 3, qty: 2, what: "2/XL White MP".into() });
-        assert_eq!(r.boxes[4], CountBox { pallet: 7, number: 2, qty: 100, what: "pet massage brush".into() });
+        assert_eq!(r.boxes[2], CountBox { pallet: 1, number: 3, qty: 2, what: "2/XL White MP".into(), part: 1 });
+        assert_eq!(r.boxes[4], CountBox { pallet: 7, number: 2, qty: 100, what: "pet massage brush".into(), part: 1 });
         assert_eq!(r.units, 115);
         assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
         assert!(r.warnings[0].contains("Pallet 7, box 3"));
@@ -1091,8 +1265,8 @@ mod tests {
         ));
         assert_eq!(r.layout, "template");
         assert_eq!(r.boxes, vec![
-            CountBox { pallet: 1, number: 1, qty: 2, what: "King Mint MP".into() },
-            CountBox { pallet: 1, number: 3, qty: 9, what: "Cooling Pillows".into() },
+            CountBox { pallet: 1, number: 1, qty: 2, what: "King Mint MP".into(), part: 1 },
+            CountBox { pallet: 1, number: 3, qty: 9, what: "Cooling Pillows".into(), part: 1 },
         ]);
         assert_eq!(r.warnings.len(), 1);
         assert!(r.warnings[0].contains("box 2"));
@@ -1103,8 +1277,8 @@ mod tests {
         let r = read_count(&rows("Pallet\tBox\tHow many\tWhat it is\tSize\n1\t1\t2\tMP Mint\tKing\n1\t\t3\tMP White\tQueen\n2\t4\tx\tSleep Mask\t"));
         assert_eq!(r.layout, "list");
         assert_eq!(r.boxes, vec![
-            CountBox { pallet: 1, number: 1, qty: 2, what: "MP Mint King".into() },
-            CountBox { pallet: 1, number: 2, qty: 3, what: "MP White Queen".into() },
+            CountBox { pallet: 1, number: 1, qty: 2, what: "MP Mint King".into(), part: 1 },
+            CountBox { pallet: 1, number: 2, qty: 3, what: "MP White Queen".into(), part: 1 },
         ]);
         assert_eq!(r.warnings.len(), 1);
     }
@@ -1154,9 +1328,9 @@ mod tests {
     fn plans_boxes_on_order_lines_and_new_ones() {
         let lines = vec![LineRef { id: "o1".into(), what: "King Mint MP".into() }];
         let boxes = vec![
-            CountBox { pallet: 1, number: 1, qty: 2, what: "king  mint mp".into() },
-            CountBox { pallet: 1, number: 2, qty: 9, what: "Cooling Pillows".into() },
-            CountBox { pallet: 2, number: 1, qty: 9, what: "cooling pillows".into() },
+            CountBox { pallet: 1, number: 1, qty: 2, what: "king  mint mp".into(), part: 1 },
+            CountBox { pallet: 1, number: 2, qty: 9, what: "Cooling Pillows".into(), part: 1 },
+            CountBox { pallet: 2, number: 1, qty: 9, what: "cooling pillows".into(), part: 1 },
         ];
         let p = plan_boxes(&boxes, &lines);
         assert_eq!(p.new_lines, vec![LineRef { id: count_line_id("Cooling Pillows"), what: "Cooling Pillows".into() }]);
@@ -1193,6 +1367,113 @@ mod tests {
         assert!(!holds_load(Some(&d4), "L1") && holds_load(Some(&d4), "L2"));
         let v4: Value = serde_json::from_str(&d4).unwrap();
         assert_eq!(v4["variants"].as_array().unwrap().len(), 2, "the priced variant stays at 0: {v4}");
+    }
+
+    #[test]
+    fn r716_two_loads_on_one_sheet_read_as_two_parts() {
+        let r = read_count(&rows(
+            "	Box 1	Box 2
+Pallet 1	2 King Mint MP	3 Queen White MP
+Pallet 2	4 Cooling Pillows
+Second load
+Pallet 1	5 Sleep Mask
+Pallet 2	6 Pet Brush",
+        ));
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.boxes.len(), 5);
+        assert_eq!(r.boxes[3], CountBox { pallet: 1, number: 1, qty: 5, what: "Sleep Mask".into(), part: 2 });
+        assert_eq!(r.pallets.iter().map(|p| (p.part, p.pallet, p.units)).collect::<Vec<_>>(), vec![(1, 1, 5), (1, 2, 4), (2, 1, 5), (2, 2, 6)]);
+        // The same pallet on the next row is the same pallet, not a new part.
+        let r = read_count(&rows("Pallet 1	2 A
+Pallet 1	3 B"));
+        assert_eq!(r.pallets.len(), 1);
+        assert_eq!(r.warnings, vec!["Pallet 1, box 1 is in the sheet twice; the second one was used.".to_string()]);
+        // A warning past the first part says which part.
+        let r = read_count(&rows("Pallet 1	2 A
+Pallet 2	3 B
+Pallet 1	C"));
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].starts_with("Pallet 1 in part 2 of the sheet, box 1"), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn r716_each_pallet_goes_on_the_load_and_pallet_chosen() {
+        let r = read_count(&rows("Pallet 1	2 A	3 B
+Pallet 2	4 C
+Pallet 1	5 D
+Pallet 2	6 E"));
+        let a = |part: i64, pallet: i64, load: &str, to: i64| Allot { part, pallet, load_id: load.into(), to };
+        let got = allot(&r.boxes, Some(&[a(1, 1, "L1", 3), a(1, 2, "L1", 4), a(2, 1, "L2", 1), a(2, 2, "", 0)]), "L1").unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0, "L1");
+        assert_eq!(got[0].1.iter().map(|b| (b.pallet, b.number, b.qty)).collect::<Vec<_>>(), vec![(3, 1, 2), (3, 2, 3), (4, 1, 4)]);
+        assert_eq!(got[1].0, "L2");
+        assert_eq!(got[1].1.iter().map(|b| (b.pallet, b.qty)).collect::<Vec<_>>(), vec![(1, 5)]);
+        // Two of the sheet's pallets on one pallet are refused, naming it.
+        assert_eq!(allot(&r.boxes, Some(&[a(1, 1, "L1", 3), a(1, 2, "L1", 3)]), "L1").unwrap_err(), ("L1".to_string(), 3));
+        // No choices: everything on this load by the sheet's numbers, so a sheet in two parts clashes.
+        assert_eq!(allot(&r.boxes, None, "H").unwrap_err(), ("H".to_string(), 1));
+        let one = read_count(&rows("Pallet 1	2 A
+Pallet 2	4 C"));
+        assert_eq!(allot(&one.boxes, None, "H").unwrap()[0].1.len(), 2);
+    }
+
+    #[test]
+    fn r716_a_pallet_goes_on_the_map_by_itself() {
+        let r = read_count(&rows("Pallet 1	2 A
+Pallet 2	4 C
+Pallet 1	5 D
+Pallet 2	6 E"));
+        let tp = |number: i64, on_map: bool, boxes: i64| TargetPallet { number, location: String::new(), on_map, boxes };
+        let targets = vec![
+            // Brought in before onto pallets 1 and 2, off the map; drawn on the map as 7 and 8, empty.
+            Target { id: "H".into(), name: "Load 1".into(), pallets: vec![tp(1, false, 1), tp(2, false, 1), tp(7, true, 0), tp(8, true, 0)] },
+            Target { id: "L2".into(), name: "Load 2".into(), pallets: vec![tp(1, true, 0)] },
+        ];
+        let f = fill_allot(&r.pallets, None, "H", &targets);
+        assert_eq!(f.iter().map(|a| (a.part, a.pallet, a.load_id.as_str(), a.to)).collect::<Vec<_>>(), vec![(1, 1, "H", 7), (1, 2, "H", 8), (2, 1, "", 0), (2, 2, "", 0)]);
+        let a = |part: i64, pallet: i64, load: &str, to: i64| Allot { part, pallet, load_id: load.into(), to };
+        let f = fill_allot(&r.pallets, Some(&[a(1, 1, "H", 2), a(1, 2, "H", 0), a(2, 1, "L2", 0), a(2, 2, "L2", 5000)]), "H", &targets);
+        // A chosen pallet stays; the sheet's number on the map; then the next free.
+        assert_eq!(f.iter().map(|a| (a.load_id.as_str(), a.to)).collect::<Vec<_>>(), vec![("H", 2), ("H", 7), ("L2", 1), ("L2", 2)]);
+        // A load with nothing on the map keeps the sheet's numbers.
+        let bare = vec![Target { id: "H".into(), name: "Load 1".into(), pallets: vec![] }];
+        assert_eq!(fill_allot(&r.pallets[..2], None, "H", &bare).iter().map(|a| a.to).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn r716_a_pallet_brought_in_before_is_found() {
+        let pb = |pallet: i64, number: i64, line: &str, qty: i64| PlannedBox { pallet, number, line_id: line.into(), qty };
+        let bring = vec![pb(7, 1, "o1", 2), pb(7, 2, "n1", 3)];
+        let on = vec![(1, 2, "n1".to_string(), 3), (1, 1, "o1".to_string(), 2), (2, 1, "o1".to_string(), 9)];
+        assert_eq!(put_before(&bring, &on, &[1, 2], 7), Some(1));
+        // On the map, or the pallet it goes on now: not moved.
+        assert_eq!(put_before(&bring, &on, &[2], 7), None);
+        assert_eq!(put_before(&bring, &on, &[1, 2], 1), None);
+        // A box of its own on that pallet: not the same pallet.
+        let mut more = on.clone();
+        more.push((1, 3, "o1".to_string(), 1));
+        assert_eq!(put_before(&bring, &more, &[1, 2], 7), None);
+    }
+
+    #[test]
+    fn r717_a_lots_cost_is_each_loads_cost_a_unit_by_units() {
+        let g = group(&[counted("King Mint MP", 10)], &Plan::default());
+        let (d, q) = lot_details_after(None, 0, "L1", "Load 1", Some(&g[0]), "t1", true);
+        let (d, c) = priced(&d, "L1", Some(2.0));
+        assert_eq!(c, Some(2.0));
+        let g2 = group(&[counted("King White MP", 30)], &Plan::default());
+        let (d, q) = lot_details_after(Some(&d), q, "L2", "Load 2", Some(&g2[0]), "t2", false);
+        assert_eq!(q, 40);
+        let (d, c) = priced(&d, "L2", Some(4.0));
+        assert_eq!(c, Some(3.5));
+        // Load 2 taken back out: load 1's cost stands.
+        let (d, _) = lot_details_after(Some(&d), q, "L2", "Load 2", None, "t3", false);
+        assert_eq!(priced(&d, "L2", None).1, Some(2.0));
+        // No cost on any count: none.
+        let (d0, _) = lot_details_after(None, 0, "L3", "Load 3", Some(&g[0]), "t", true);
+        assert_eq!(priced(&d0, "L3", None).1, None);
+        assert_eq!(priced(&d0, "L3", Some(0.0)).1, None);
     }
 
     #[test]
