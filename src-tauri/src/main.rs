@@ -1155,6 +1155,8 @@ fn main() {
             save_policy_clause_settings,
             get_newsletter_product_template,
             save_newsletter_product_template,
+            get_welcome_email,
+            save_welcome_email,
             open_lot_folder,
             whatsapp_web_reachable,
             open_whatsapp_window,

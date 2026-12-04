@@ -13189,6 +13189,65 @@ pub async fn save_newsletter_product_template(intro: String, outro: String, lot_
     Ok(())
 }
 
+// R-718: the welcome email. The server sends it (routes/welcome.rs) to each customer approved
+// at or after `welcome_email_since`; these keys reach it through the shared-settings push.
+// Same default words as the server's DEFAULT_SUBJECT / DEFAULT_BODY.
+const DEFAULT_WELCOME_SUBJECT: &str = "Welcome to {sender_name}";
+const DEFAULT_WELCOME_BODY: &str = "Hi {first_name},\n\nThanks for signing up with {sender_name}. You're on our list now, so you'll hear from us when we have loads and lots for sale.\n\nIf you're looking for something in particular, reply to this email and tell us what you buy.\n\nThanks,\n{sender_name}";
+
+#[derive(serde::Serialize)]
+pub struct WelcomeEmail {
+    pub enabled: bool,
+    /// When the switch was last turned on; only customers approved from then on are welcomed.
+    pub since: String,
+    pub subject: String,
+    pub body: String,
+}
+
+fn read_welcome_email(conn: &rusqlite::Connection) -> WelcomeEmail {
+    let get = |k: &str| conn.query_row("SELECT value FROM settings WHERE key=?1", [k], |r| r.get::<_, String>(0)).ok();
+    let or_default = |v: Option<String>, d: &str| v.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| d.to_string());
+    WelcomeEmail {
+        enabled: matches!(get("welcome_email_enabled").as_deref(), Some("1") | Some("true")),
+        since: get("welcome_email_since").unwrap_or_default(),
+        subject: or_default(get("welcome_email_subject"), DEFAULT_WELCOME_SUBJECT),
+        body: or_default(get("welcome_email_body"), DEFAULT_WELCOME_BODY),
+    }
+}
+
+#[tauri::command]
+pub async fn get_welcome_email() -> Result<WelcomeEmail, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    Ok(read_welcome_email(&conn))
+}
+
+/// Save what was sent; a field left out keeps its value. Turning the switch on from off stamps
+/// `welcome_email_since` with now, so customers approved before that never get the email.
+#[tauri::command]
+pub async fn save_welcome_email(enabled: Option<bool>, subject: Option<String>, body: Option<String>) -> Result<WelcomeEmail, String> {
+    let out = {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let was_on = read_welcome_email(&conn).enabled;
+        let mut writes: Vec<(&str, String)> = Vec::new();
+        if let Some(on) = enabled {
+            if on && !was_on { writes.push(("welcome_email_since", Utc::now().to_rfc3339())); }
+            writes.push(("welcome_email_enabled", if on { "1".into() } else { "0".into() }));
+        }
+        if let Some(s) = subject { writes.push(("welcome_email_subject", s)); }
+        if let Some(b) = body { writes.push(("welcome_email_body", b)); }
+        for (k, v) in writes {
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                rusqlite::params![k, v],
+            ).map_err(|e| e.to_string())?;
+        }
+        read_welcome_email(&conn)
+    };
+    // The server does the sending, so tell it now rather than at the next tick.
+    tokio::spawn(async { crate::netsync::push_shared_settings().await; });
+    Ok(out)
+}
+
 /// Open a lot's media folder in the OS file manager (Explorer/Finder) so files
 /// can be dragged straight into WhatsApp Web.
 #[tauri::command]
