@@ -37,6 +37,7 @@ import {
   FbPageLite,
   CalendarState,
   NewsletterProductTemplate,
+  WelcomeEmail,
 } from "../lib/api";
 import StatusPill from "./StatusPill";
 import Switch from "./Switch";
@@ -261,7 +262,7 @@ const SETTINGS_GROUPS: {
   {
     group: "Messaging",
     items: [
-      { id: "email",      label: "Email",      icon: Mail,          desc: "Sending, inboxes, policy clauses and newsletter format" },
+      { id: "email",      label: "Email",      icon: Mail,          desc: "Sending, inboxes, policy clauses, newsletter format and welcome email" },
       { id: "whatsapp",   label: "WhatsApp",   icon: MessageCircle, desc: "Inventory share message" },
       { id: "automation", label: "Automation", icon: Zap,           desc: "Signup detection and follow-ups" },
     ],
@@ -378,6 +379,7 @@ const SETTINGS_INDEX: IndexRow[] = [
   { tab: "email", card: "Policy clauses", label: "24-hour notice", kw: "standing terms boilerplate legal wording disclaimer" },
   { tab: "email", card: "Policy clauses", label: "Return policy", kw: "returns wording prefill invoices terms" },
   { tab: "email", card: "Inventory newsletter", label: "Newsletter format", kw: "intro outro per-product block template preview lot format" },
+  { tab: "email", card: "Welcome email", label: "Welcome email", kw: "new customer approve approved greeting first email template automatic" },
   // WhatsApp
   { tab: "whatsapp", label: "WhatsApp message template", kw: "share inventory variables preview" },
   { tab: "whatsapp", label: "Lot format", kw: "per item line format" },
@@ -2204,6 +2206,7 @@ function EmailTab() {
       <SendingCard />
       <PolicyClauseCard />
       <NewsletterTemplateCard />
+      <WelcomeEmailCard />
       <InboxCard />
       <CaptureCard />
     </div>
@@ -2350,6 +2353,76 @@ function NewsletterTemplateCard() {
       </div>
       <button onClick={save} disabled={busy} className="px-4 h-9 rounded-lg bg-accent text-on-accent text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity">
         {saved ? "Saved" : busy ? "Saving…" : "Save template"}
+      </button>
+    </div>
+  );
+}
+
+// R-718: one email to each customer approved after the switch went on. The server sends it
+// (routes/welcome.rs), so the switch saves the moment it moves and the server learns of it at
+// once; the text has its own Save. Turning it on stamps the start time on the save, never here.
+function WelcomeEmailCard() {
+  const [w, setW] = useState<WelcomeEmail>({ enabled: false, since: "", subject: "", body: "" });
+  const [sender, setSender] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.getWelcomeEmail().then(setW).catch(() => {});
+    api.getCompanyInfo().then((c) => setSender(c?.name || "")).catch(() => {});
+  }, []);
+  const toggle = async () => {
+    setBusy(true);
+    try { setW(await api.saveWelcomeEmail({ enabled: !w.enabled })); }
+    catch (e: any) { toast(String(e), "error"); }
+    setBusy(false);
+  };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const out = await api.saveWelcomeEmail({ subject: w.subject, body: w.body });
+      setW(out); setSaved(true); setTimeout(() => setSaved(false), 2500);
+    } catch (e: any) { toast(String(e), "error"); }
+    setBusy(false);
+  };
+  const sample = (s: string) => s
+    .replace(/\{\{?first_name\}?\}/g, "Dana")
+    .replace(/\{\{?company\}?\}/g, "Reyes Wholesale")
+    .replace(/\{\{?sender_name\}?\}/g, sender || "Your business");
+  const sinceText = w.since
+    ? new Date(w.since).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+    : "";
+  const ta = "w-full bg-surface-2 border border-line rounded-lg px-3 py-2 text-[13px] text-ink resize-y focus:outline-none focus:border-accent";
+  return (
+    <div className="border-t border-line pt-4 space-y-4">
+      <div>
+        <SectionLabel>Welcome email</SectionLabel>
+        <p className="text-[13px] text-muted mt-1 leading-relaxed">
+          Sends this email once to each customer you approve, on any device, about a minute after you approve them.
+          Customers approved before you turn it on never get it. It goes out the way your newsletters do, with the unsubscribe link at the bottom.
+        </p>
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="text-[12.5px] font-medium text-muted">Send to customers I approve</span>
+        <Switch on={w.enabled} onToggle={toggle} disabled={busy} label="Send a welcome email to customers I approve" />
+        <span className="text-[12px] text-muted">{w.enabled ? (sinceText ? `On since ${sinceText}` : "On") : "Off"}</span>
+      </div>
+      <div>
+        <div className="text-[12.5px] font-medium text-muted mb-1.5">Subject</div>
+        <input value={w.subject} onChange={(e) => setW({ ...w, subject: e.target.value })} className={inp} />
+      </div>
+      <div>
+        <div className="text-[12.5px] font-medium text-muted mb-1.5">Message</div>
+        <textarea value={w.body} onChange={(e) => setW({ ...w, body: e.target.value })} rows={9} className={ta} />
+        <p className="text-[12px] text-muted mt-1">
+          Filled in for each customer: <code className="text-ink-2 text-[12px]">{"{first_name} {company} {sender_name}"}</code>. A customer with no first name reads “Hi there”.
+        </p>
+      </div>
+      <div>
+        <div className="text-[12.5px] font-medium text-muted mb-1.5">Preview</div>
+        <pre className="bg-surface-2 border border-line rounded-lg px-3 py-2.5 text-[12px] text-ink-2 whitespace-pre-wrap max-h-72 overflow-y-auto">{`Subject: ${sample(w.subject)}\n\n${sample(w.body)}`}</pre>
+      </div>
+      <button onClick={save} disabled={busy} className="px-4 h-9 rounded-lg bg-accent text-on-accent text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity">
+        {saved ? "Saved" : busy ? "Saving…" : "Save welcome email"}
       </button>
     </div>
   );
