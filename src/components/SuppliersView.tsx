@@ -2,10 +2,10 @@ import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
 import { Archive, ArrowLeft, Download, Package, Upload, Pencil, Plus, Save, Search, Trash2, ArrowUp, ArrowDown, User, CreditCard, CheckCircle2, History, StickyNote, Truck } from "lucide-react";
 import { api, Client, DealFlow, Invoice, PartyLink, Supplier, SupplierInput, SupplierPriceEntry, CounterpartyPaymentRow, type PurchaseRow } from "../lib/api";
 import { openBuyInDealFlow } from "../lib/buyLoads";
-import { fromSupplier, loadResults, loadTotals, STATE_TONE, STATE_WORD } from "../lib/purchases";
+import { fromSupplier, loadResults, loadTotals } from "../lib/purchases";
 import { fmtAmount, fmtPhone, localDay } from "../lib/format";
 import SupplierDealsList from "./SupplierDealsList";
-import StatusPill from "./StatusPill";
+import StatusPill, { LoadStatus } from "./StatusPill";
 import { AddressInput, Button, PageActions, Tabs } from "./ui";
 import SupplierLeadsInbox, { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import { openColdLead, outreach, type SupplierLink } from "../lib/outreach";
@@ -940,7 +940,7 @@ function SupplierLoads({ s }: { s: Supplier }) {
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
                   {x && <span className={`text-[12.5px] font-medium tabular-nums ${x.made < 0 ? "text-danger-ink" : "text-success-ink"}`}>{x.made < 0 ? "−" : ""}{fmtAmount(Math.abs(x.made))}</span>}
-                  <StatusPill tone={STATE_TONE[p.rollup.state]}>{STATE_WORD[p.rollup.state]}</StatusPill>
+                  <LoadStatus r={p.rollup} />
                 </div>
               </button>
             );

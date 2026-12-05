@@ -4766,7 +4766,8 @@ export const api = {
   setOrderPasscode: (invoiceId: string, passcode: string) => invoke<WarehousePallet[]>("set_order_passcode", { invoiceId, passcode }),
   warehousePalletLabels: (ids: string[]) => invoke<string>("warehouse_pallet_labels", { ids }),
   // R-519: a delivery read from its manifest, and the cases received onto its pallets (case_core.rs)
-  listWarehouseLoads: () => invoke<LoadSummary[]>("list_warehouse_loads"),
+  /** `lean` (R-722): names only, for a picker. No manifest or case is read, so `totals` is empty and `sold_out` is false. */
+  listWarehouseLoads: (lean?: boolean) => invoke<LoadSummary[]>("list_warehouse_loads", { lean: lean ?? null }),
   readLoadManifest: (path: string) => invoke<ManifestRead>("read_load_manifest", { path }),
   /** R-537: put a sheet's pictures on a saved delivery (same row and style, never a guess). */
   addLoadPictures: (loadId: string, path: string) => invoke<LoadDetail & { pictures: PicturesAdded }>("add_load_pictures", { loadId, path }),

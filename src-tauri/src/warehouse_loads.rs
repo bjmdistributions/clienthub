@@ -518,8 +518,23 @@ fn new_case_cols(load_id: &str, pallet: i64, number: i64, contents: &[CaseLine],
 
 /// Every delivery, newest first, with its totals.
 #[tauri::command]
-pub async fn list_warehouse_loads() -> Result<Vec<LoadSummary>, String> {
+pub async fn list_warehouse_loads(lean: Option<bool>) -> Result<Vec<LoadSummary>, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
+    // R-722: a picker only names the deliveries. `lean` leaves every manifest and every case unread, so the totals are
+    // empty and `sold_out` is not worked out: a caller that shows either must not ask for it.
+    if lean.unwrap_or(false) {
+        let mut stmt = conn
+            .prepare(&format!("SELECT {} FROM warehouse_loads ORDER BY created_at DESC", LOAD_COLS.replace("COALESCE(lines_json,'[]')", "'[]'")))
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<LoadRow> = stmt.query_map([], map_load).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
+        return Ok(rows
+            .into_iter()
+            .map(|r| {
+                let h = r.head;
+                LoadSummary { id: h.id, name: h.name, source: h.source, notes: h.notes, archived: h.archived, created_at: h.created_at, updated_at: h.updated_at, totals: core::tally(&[], &[]).totals, unit: h.unit, buy_id: h.buy_id, sold_out: false }
+            })
+            .collect());
+    }
     let mut stmt = conn
         .prepare(&format!("SELECT {LOAD_COLS} FROM warehouse_loads ORDER BY created_at DESC"))
         .map_err(|e| e.to_string())?;
@@ -1568,8 +1583,11 @@ mod tests {
         let d = update_warehouse_load(id.clone(), None, None, Some(true), None).await.unwrap();
         assert!(d.load.archived);
         assert!(save_warehouse_case(id.clone(), None, 1, c, None, None, None, None, None, None, None).await.is_err());
-        let all = list_warehouse_loads().await.unwrap();
+        let all = list_warehouse_loads(None).await.unwrap();
         assert!(all.iter().any(|x| x.id == id && x.totals.cases == 2));
+        // R-722: the names-only list still names it and says it was removed, without reading its cases.
+        let lean = list_warehouse_loads(Some(true)).await.unwrap();
+        assert!(lean.iter().any(|x| x.id == id && x.archived && x.totals.cases == 0));
     }
 
     /// R-519 phase 2: an invoice's pairs leave the delivery once, a retry takes nothing twice,

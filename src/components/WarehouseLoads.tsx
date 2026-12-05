@@ -9,14 +9,14 @@ import { api, type BuyDetail, type PurchaseRow } from "../lib/api";
 import { fmtAmount } from "../lib/format";
 import { OPEN_BUY_KEY, perUnit } from "../lib/buyLoads";
 import { canSeePayments } from "../lib/dealPayments";
-import { dayWord, STATE_TONE, STATE_WORD } from "../lib/purchases";
+import { dayWord } from "../lib/purchases";
 import { useSessionMe } from "../lib/useSessionMe";
 import { PageActions } from "./ui";
 import PurchaseForm from "./PurchaseForm";
 import PurchasePanel from "./PurchasePanel";
 import { OrderBoxes } from "./WarehouseDeliveries";
 import type { FloorRequest } from "../lib/floor";
-import StatusPill from "./StatusPill";
+import { LoadStatus } from "./StatusPill";
 import { toast } from "./Toast";
 import WhatnotImport from "./WhatnotImport";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
@@ -164,7 +164,7 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
                     {numbers && <td className={`r ${r.sold > 0 ? (r.made_so_far >= 0 ? "text-success-ink" : "text-danger-ink") : "text-muted"}`}>{r.sold > 0 ? fmtAmount(r.made_so_far) : "-"}</td>}
                     <td className="r">
                       <span className="inline-flex items-center gap-2">
-                        <StatusPill tone={STATE_TONE[r.state]}>{STATE_WORD[r.state]}</StatusPill>
+                        <LoadStatus r={r} />
                         <ChevronRight size={14} className="text-faint" />
                       </span>
                     </td>

@@ -11,15 +11,16 @@ import { fmtAmount } from "../lib/format";
 import { openManifestForBuy, perUnit } from "../lib/buyLoads";
 import { canSeePayments } from "../lib/dealPayments";
 import { can, isAdmin } from "../lib/permissions";
-import { csvRowCount, dayWord, receivedProblem, STATE_TONE, STATE_WORD } from "../lib/purchases";
+import { csvRowCount, dayWord, receivedProblem } from "../lib/purchases";
 import { useSessionMe } from "../lib/useSessionMe";
 import { MoneyPicture, Notice, OrderRow, PayPicker, Payments, RemoveBuy, Tile } from "./BuyPanel";
 import BuyShipping from "./BuyShipping";
 import CountImport from "./CountImport";
+import LinkDelivery from "./LinkDelivery";
 import LoadSoldOut from "./LoadSoldOut";
 import NumberInput from "./NumberInput";
 import PurchaseForm from "./PurchaseForm";
-import StatusPill from "./StatusPill";
+import { LoadStatus } from "./StatusPill";
 import { toast } from "./Toast";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
@@ -41,6 +42,8 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
   const [busy, setBusy] = useState<string | null>(null);
   // R-711: what the boxes on its pallets hold, offered as the count.
   const [boxed, setBoxed] = useState(0);
+  // R-721: an invoice that already exists goes on this load here, before the load is here too.
+  const [linking, setLinking] = useState(false);
 
   const load = useCallback(async () => {
     try { setD(await api.getWarehouseBuy(buyId)); }
@@ -78,7 +81,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="text-[15px] font-semibold text-ink">{b.name}</h3>
-            <StatusPill tone={STATE_TONE[r.state]} size="md">{STATE_WORD[r.state]}</StatusPill>
+            <LoadStatus r={r} size="md" />
           </div>
           <p className="text-[12.5px] text-muted mt-0.5">
             {[b.supplier_name ? `From ${b.supplier_name}` : "", b.invoice_no ? `Invoice ${b.invoice_no}` : "", dayWord(b.invoice_date)].filter(Boolean).join(" · ") || "No supplier or invoice number yet"}
@@ -125,7 +128,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
       {numbers && <Payments d={d} busy={busy} run={run} />}
       <BuyShipping d={d} numbers={numbers} onChanged={load} />
 
-      <Pallets buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} />
+      <Pallets buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} onChanged={() => { void load().then(() => onChanged?.()); }} />
 
       {b.on_the_way ? (
         // R-648: boxes are never needed. Importing a manifest box by box stays one quiet line away.
@@ -147,10 +150,18 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
       <div className={`${WH_CARD} overflow-hidden`}>
         <div className="px-4 py-3 border-b border-line flex items-center justify-between">
           <span className="text-[13px] font-semibold text-ink">Sales from this load</span>
-          <span className="text-[12px] text-muted">{n0(r.sold)} of {n0(r.bought)} sold, {n0(r.left)} left{numbers && r.sold > 0 ? `, made ${fmtAmount(r.made_so_far)}` : ""}</span>
+          <span className="flex items-center gap-3">
+            <span className="text-[12px] text-muted">{n0(r.sold)} of {n0(r.bought)} sold, {n0(r.left)} left{numbers && r.sold > 0 ? `, made ${fmtAmount(r.made_so_far)}` : ""}</span>
+            {canEdit && !b.sold_out_at && !linking && <button type="button" onClick={() => setLinking(true)} className={WH_BTN_SECONDARY}><Plus size={13} /> Add an invoice</button>}
+          </span>
         </div>
+        {linking && (
+          <div className="px-4 pt-3">
+            <LinkDelivery buyId={b.id} exclude={new Set(live.map((o) => o.invoice_id))} onLinked={() => { setLinking(false); void load().then(() => onChanged?.()); }} onCancel={() => setLinking(false)} />
+          </div>
+        )}
         {live.length === 0 ? (
-          <p className="text-[12.5px] text-muted px-4 py-6">No sales yet. On an invoice, choose this load under From purchase order and say how many, or import Whatnot sales from the Loads list.</p>
+          <p className="text-[12.5px] text-muted px-4 py-6">No sales yet. Press Add an invoice to put one on this load, even before the load is here, or import Whatnot sales from the Loads list.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-[13px]">
@@ -182,9 +193,11 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
 
 /** R-648: the pallets the load stands on (made by Receive a load, a delivery that holds only them), shown on the map; or,
  *  when it has none, Put it on pallets, asked the same way. */
-function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void;
+function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed, onChanged }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void;
   /** R-711: open the pallets to count them box by box; and what their boxes hold, told to the page. */
-  onCount?: (loadId: string) => void; onBoxed?: (units: number) => void }) {
+  onCount?: (loadId: string) => void; onBoxed?: (units: number) => void;
+  /** R-719: a count brought in set the load's count: read the load again. */
+  onChanged?: () => void }) {
   const [held, setHeld] = useState<LoadDetail | null | undefined>(undefined);
   const [asking, setAsking] = useState(false);
   const [count, setCount] = useState(0);
@@ -194,7 +207,7 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: st
   const [importing, setImporting] = useState<"sheet" | "products" | null>(null);
   const read = useCallback(async () => {
     try {
-      const mine = (await api.listWarehouseLoads()).find((l) => l.buy_id === buyId && !l.archived);
+      const mine = (await api.listWarehouseLoads(true)).find((l) => l.buy_id === buyId && !l.archived);
       setHeld(mine ? await api.getWarehouseLoad(mine.id) : null);
     } catch { setHeld(null); }
   }, [buyId]);
@@ -232,7 +245,7 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: st
         )}
         {!held && canEdit && !asking && <button type="button" onClick={() => setAsking(true)} className={WH_BTN_SECONDARY}>Put it on pallets</button>}
       </div>
-      {held && importing && <CountImport loadId={held.load.id} start={importing} onClose={() => setImporting(null)} onSaved={read} />}
+      {held && importing && <CountImport loadId={held.load.id} start={importing} onClose={() => setImporting(null)} onSaved={() => { void read(); onChanged?.(); }} />}
       {asking && (
         <div className="flex items-end gap-3 flex-wrap mt-3">
           <label className="block">

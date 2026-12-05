@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cleanLines, csvRowCount, dayWord, fromSupplier, gotWord, linesTotals, loadResults, loadTotals, purchaseName, receivedProblem, shortsToAsk } from "./purchases";
+import { cleanLines, csvRowCount, dayWord, fromSupplier, gotWord, linesTotals, loadOwes, loadResults, loadStage, loadTotals, purchaseName, receivedProblem, shortsToAsk } from "./purchases";
 
 describe("the invoice lines", () => {
   it("add up to the total and the units, to the cent, leaving out a line with no name or count", () => {
@@ -66,5 +66,26 @@ describe("R-715 a load marked sold out", () => {
     expect(fromSupplier({ supplier_id: "s2", supplier_name: "Invented Supplier" }, s)).toBe(false);
     expect(fromSupplier({ supplier_id: "", supplier_name: " invented supplier " }, s)).toBe(true);
     expect(fromSupplier({ supplier_id: "", supplier_name: "" }, s)).toBe(false);
+  });
+});
+
+// R-719: the pill says where the goods are; the supplier's side is a second word, only when something is owed.
+describe("loadStage and loadOwes", () => {
+  const f = (o: Partial<Parameters<typeof loadStage>[0]>) => ({ state: "ordered" as const, units_received: null, bought: 100, sold: 0, left: 100, owed_supplier: 0, ...o });
+  it("reads not here yet until it is counted in, truck or no truck", () => {
+    expect(loadStage(f({})).word).toBe("Ordered, not here yet");
+    expect(loadStage(f({ state: "on_truck" })).word).toBe("On the truck");
+  });
+  it("reads in stock once counted, whatever the supplier is owed", () => {
+    expect(loadStage(f({ state: "received", units_received: 100, owed_supplier: 50 })).word).toBe("In stock");
+    expect(loadStage(f({ state: "done", units_received: 100 })).word).toBe("In stock");
+    expect(loadOwes(f({ state: "received", units_received: 100, owed_supplier: 50 }))).toBe("Supplier owed");
+    expect(loadOwes(f({ state: "done", units_received: 100 }))).toBe("");
+    expect(loadOwes(f({ state: "refund_owed", units_received: 90 }))).toBe("Refund owed");
+  });
+  it("counts down as it sells and ends sold", () => {
+    expect(loadStage(f({ state: "done", units_received: 100, sold: 40, left: 60 })).word).toBe("Selling, 60 left");
+    expect(loadStage(f({ state: "done", units_received: 100, sold: 100, left: 0 })).word).toBe("All sold");
+    expect(loadStage(f({ state: "sold_out", units_received: 100, sold: 80, left: 0 })).word).toBe("Sold out");
   });
 });

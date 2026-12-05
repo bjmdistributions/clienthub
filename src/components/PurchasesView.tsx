@@ -8,12 +8,12 @@ import { api, type PurchaseRow } from "../lib/api";
 import { fmtAmount } from "../lib/format";
 import { OPEN_BUY_KEY } from "../lib/buyLoads";
 import { canSeePayments } from "../lib/dealPayments";
-import { gotWord, dayWord, STATE_TONE, STATE_WORD } from "../lib/purchases";
+import { gotWord, dayWord } from "../lib/purchases";
 import { useSessionMe } from "../lib/useSessionMe";
 import { Button, PageHeader } from "./ui";
 import PurchaseForm from "./PurchaseForm";
 import PurchasePanel from "./PurchasePanel";
-import StatusPill from "./StatusPill";
+import { LoadStatus } from "./StatusPill";
 import { toast } from "./Toast";
 import { openInWarehouse } from "./BuysView";
 import { WH_CARD, WH_INPUT, WH_INPUT_BG } from "./warehouseUi";
@@ -112,7 +112,7 @@ export default function PurchasesView() {
                     {numbers && <td className={`r ${r.refund_left > 0.005 ? "text-warning-ink font-medium" : "text-muted"}`}>{r.refund_left > 0.005 ? fmtAmount(r.refund_left) : "-"}</td>}
                     <td className="r">
                       <span className="inline-flex items-center gap-2">
-                        <StatusPill tone={STATE_TONE[r.state]}>{STATE_WORD[r.state]}</StatusPill>
+                        <LoadStatus r={r} />
                         <ChevronRight size={14} className="text-faint" />
                       </span>
                     </td>

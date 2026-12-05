@@ -1370,7 +1370,7 @@ function SellView({ d, lines, merge, live, buy }: { d: LoadDetail; lines: LoadLi
         </div>
       </div>
       {linking && <LinkDelivery loadId={loadId} exclude={linked} pick={{ pairs: totalPairs, takes: pickTakes() }}
-        onLinked={(next, usedPick) => { merge(next); if (usedPick) setPick({}); setLinking(false); }} onCancel={() => setLinking(false)} />}
+        onLinked={(next, usedPick) => { if (next) merge(next); if (usedPick) setPick({}); setLinking(false); }} onCancel={() => setLinking(false)} />}
       {d.stock.not_boxed > 0 && <p className="text-[12.5px] text-muted mb-3">{n0(d.stock.not_boxed)} pairs are sold but not in a box yet. They come off as their cases are recorded.</p>}
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <div className="relative w-[300px] max-w-full">

@@ -51,9 +51,56 @@ export default function CountImport({ loadId, start, onClose, onSaved }: {
         </div>
         {step === "sheet"
           ? <SheetStep loadId={loadId} onCancel={onClose} onSaved={(loads) => { onSaved(); if (loads.length) setQueue(loads); setStep("products"); }} />
-          : <ProductsStep key={queue[0].id} loadId={queue[0].id} more={queue.length - 1} onCancel={onClose}
-              onDone={() => { onSaved(); if (queue.length > 1) setQueue(queue.slice(1)); else onClose(); }} />}
+          : <><CountAsk key={`ask-${queue[0].id}`} loadId={queue[0].id} onSaved={onSaved} /><ProductsStep key={queue[0].id} loadId={queue[0].id} more={queue.length - 1} onCancel={onClose}
+              onDone={() => { onSaved(); if (queue.length > 1) setQueue(queue.slice(1)); else onClose(); }} /></>}
       </div>
+    </div>
+  );
+}
+
+/** R-719: Jack, "i literally imported my sheet of inventory but it didnt update or properly link my count to the actual
+ *  load". Boxes on a load's pallets never set the load's count by themselves, because the day it came in is a fact only he
+ *  has. So the moment the boxes are on, this asks that one thing and sets the count here, in the same step. */
+function CountAsk({ loadId, onSaved }: { loadId: string; onSaved: () => void }) {
+  const [ask, setAsk] = useState<{ buyId: string; name: string; boxed: number; had: number | null } | null>(null);
+  const [day, setDay] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      const d = await api.getWarehouseLoad(loadId);
+      const boxed = d.tally.totals.received;
+      if (!d.load.buy_id || !(boxed > 0)) return;
+      const b = await api.getWarehouseBuy(d.load.buy_id);
+      if (off || b.buy.units_received === boxed || b.buy.sold_out_at) return;
+      setDay(b.buy.received_at || "");
+      setAsk({ buyId: b.buy.id, name: b.buy.supplier_name || b.buy.name, boxed, had: b.buy.units_received });
+    })().catch(() => {});
+    return () => { off = true; };
+  }, [loadId]);
+  if (!ask) return null;
+  const save = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { toast("Say the day it came in.", "error"); return; }
+    setBusy(true);
+    try {
+      await api.updateWarehouseBuy(ask.buyId, { units_received: ask.boxed, received_at: day });
+      toast(`${ask.name}: counted in at ${n0(ask.boxed)} ${ask.boxed === 1 ? "unit" : "units"}.`);
+      setAsk(null); onSaved();
+    } catch (e) { toast(String(e), "error"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="px-5 py-3 border-b border-line bg-surface-2 flex items-end gap-3 flex-wrap">
+      <p className="text-[13px] text-ink min-w-0 flex-1 basis-[280px]">
+        The boxes on {ask.name || "this load"} hold <span className="font-semibold tabular-nums">{n0(ask.boxed)}</span> {ask.boxed === 1 ? "unit" : "units"}.{" "}
+        <span className="text-muted">{ask.had == null ? "The load is not counted in yet, so it still reads as not here." : `The load's count says ${n0(ask.had)}.`}</span>
+      </p>
+      <label className="block">
+        <span className="text-[12px] text-muted">The day it came in</span>
+        <input type="date" value={day} onChange={(e) => setDay(e.target.value)} className={`${INLINE_INPUT} w-44 mt-1 block`} style={WH_INPUT_BG} />
+      </label>
+      <button type="button" onClick={() => { void save(); }} disabled={busy} className={WH_BTN_PRIMARY}>{busy ? "Saving…" : `Use ${n0(ask.boxed)} as the count`}</button>
+      <button type="button" onClick={() => setAsk(null)} disabled={busy} className={WH_BTN_SECONDARY}>Not now</button>
     </div>
   );
 }

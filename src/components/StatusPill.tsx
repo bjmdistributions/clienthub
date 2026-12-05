@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import type { ReactNode } from "react";
+import { loadOwes, loadStage } from "../lib/purchases";
 
 // One pill for every status / flag / source tag in the app.
 //
@@ -50,6 +51,18 @@ export default function StatusPill({ children, tone = "neutral", className, titl
       className={`inline-flex items-center whitespace-nowrap flex-shrink-0 rounded-full border font-medium leading-none ${size === "md" ? "px-2.5 py-[5px] text-[13px]" : "px-2 py-[4px] text-[12px]"} ${cls}`}
     >
       {children}
+    </span>
+  );
+}
+
+/** R-719: a load's status the same on every screen: where the goods are, then what the supplier's side still owes. */
+export function LoadStatus({ r, size }: { r: Parameters<typeof loadStage>[0]; size?: "sm" | "md" }) {
+  const s = loadStage(r);
+  const owes = loadOwes(r);
+  return (
+    <span className="inline-flex items-center gap-1.5 flex-nowrap">
+      <StatusPill tone={s.tone} size={size}>{s.word}</StatusPill>
+      {owes && <StatusPill tone="warning" size={size}>{owes}</StatusPill>}
     </span>
   );
 }

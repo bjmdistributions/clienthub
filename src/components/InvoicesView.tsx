@@ -1628,9 +1628,9 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
                   <Trash2 size={13} /> Delete
                 </button>
               </div>
-              <button onClick={() => setLinking(true)} title="Take this invoice's pairs off a shoe delivery and put the landed cost on its deal"
+              <button onClick={() => setLinking(true)} title="Put this invoice on a load or a delivery: its units come off it and the landed cost goes on its deal"
                 className="ui-btn ui-btn-block">
-                Link to a delivery
+                Link to a load
               </button>
               <button onClick={() => onVoid(true)} title="Void this invoice: drops it from the owed totals; nothing is deleted"
                 className="ui-btn ui-btn-block">

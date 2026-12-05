@@ -1398,7 +1398,7 @@ function DealFlowCard({
                     </button>
                     {/* R-574: link this deal's invoice to a shoe delivery, the same card as the delivery's Sell tab. */}
                     <button className="ui-btn ui-btn-sm" onClick={() => { api.getInvoice(flow.invoice_id).then(setLinkInv).catch((e) => toast(String(e), "error")); }}>
-                      <Link2 size={14} /> Link to a delivery
+                      <Link2 size={14} /> Link to a load
                     </button>
                     {/* R-633: the buyer gets the invoice stamped PAID. The command refuses until the payments linked to this deal cover it. */}
                     {pay.buyerIn && (

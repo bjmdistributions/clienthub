@@ -14,6 +14,25 @@ export const STATE_TONE: Record<PurchaseState, "neutral" | "shipping" | "step" |
   ordered: "neutral", on_truck: "shipping", received: "step", refund_owed: "warning", done: "success", sold_out: "success",
 };
 
+type StageTone = "neutral" | "shipping" | "step" | "warning" | "success";
+type StageFacts = { state: PurchaseState; units_received: number | null; bought: number; sold: number; left: number; owed_supplier: number };
+/** R-719: Jack, "the status of deliveries makes absolutely zero sense". The state above is the supplier's bill (Received
+ *  meant counted but still owed, Done meant counted and paid with every unit unsold). This says where the goods are, from
+ *  the same facts: not here yet, in stock, selling, sold. */
+export function loadStage(r: StageFacts): { word: string; tone: StageTone } {
+  if (r.state === "sold_out") return { word: "Sold out", tone: "success" };
+  if (r.units_received == null) return r.state === "on_truck" ? { word: "On the truck", tone: "shipping" } : { word: "Ordered, not here yet", tone: "neutral" };
+  const left = Math.max(0, Math.round(r.left));
+  if (r.bought > 0 && left === 0) return { word: "All sold", tone: "success" };
+  if (r.sold > 0) return { word: `Selling, ${left.toLocaleString("en-US")} left`, tone: "step" };
+  return { word: "In stock", tone: "step" };
+}
+/** R-719: the supplier's side of a load, shown beside where the goods are and only when something is owed. */
+export function loadOwes(r: StageFacts): string {
+  if (r.state === "refund_owed") return "Refund owed";
+  return r.owed_supplier > 0.005 ? "Supplier owed" : "";
+}
+
 /** What the invoice lines add up to, live as they are typed: the units and the total to the cent. A line with no name or no
  *  count adds nothing yet. */
 export function linesTotals(lines: { what: string; qty: number; price: number }[]): { units: number; total: number } {
