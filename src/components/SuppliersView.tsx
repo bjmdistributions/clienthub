@@ -1,10 +1,12 @@
 import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
 import { Archive, ArrowLeft, Download, Package, Upload, Pencil, Plus, Save, Search, Trash2, ArrowUp, ArrowDown, User, CreditCard, CheckCircle2, History, StickyNote, Truck } from "lucide-react";
-import { api, Client, DealFlow, Invoice, PartyLink, Supplier, SupplierInput, SupplierPriceEntry, CounterpartyPaymentRow } from "../lib/api";
+import { api, Client, DealFlow, Invoice, PartyLink, Supplier, SupplierInput, SupplierPriceEntry, CounterpartyPaymentRow, type PurchaseRow } from "../lib/api";
+import { openBuyInDealFlow } from "../lib/buyLoads";
+import { fromSupplier, loadResults, loadTotals, STATE_TONE, STATE_WORD } from "../lib/purchases";
 import { fmtAmount, fmtPhone } from "../lib/format";
 import SupplierDealsList from "./SupplierDealsList";
 import StatusPill from "./StatusPill";
-import { Button, PageActions, Tabs } from "./ui";
+import { AddressInput, Button, PageActions, Tabs } from "./ui";
 import SupplierLeadsInbox, { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import { openColdLead, outreach, type SupplierLink } from "../lib/outreach";
 import { ProfileGrid, ProfileCard, Facts, Fact, KpiBand } from "./ProfileLayout";
@@ -832,6 +834,8 @@ function SupplierPage({ s, history, payments, deals, onReloadDeals, onEdit, onUn
         </ProfileCard>
       </div>
 
+      <SupplierLoads s={s} />
+
       <div className="mt-4">
         <ProfileGrid
           main={<>
@@ -901,6 +905,52 @@ function SupplierPage({ s, history, payments, deals, onReloadDeals, onEdit, onUn
   );
 }
 
+/** R-715: the loads bought from this supplier (Warehouse, Loads), and for each one marked sold out what it made. Nothing shows
+ *  until they have a load. */
+function SupplierLoads({ s }: { s: Supplier }) {
+  const [rows, setRows] = useState<PurchaseRow[]>([]);
+  const { id, name } = s;
+  useEffect(() => {
+    let gone = false;
+    api.listWarehouseBuys().then((v) => { if (!gone) setRows((v.purchases ?? []).filter((p) => fromSupplier(p, { id, name }))); }).catch(() => {});
+    return () => { gone = true; };
+  }, [id, name]);
+  if (rows.length === 0) return null;
+  const done = loadResults(rows);
+  const made = new Map(done.map((x) => [x.id, x]));
+  const t = loadTotals(done);
+  return (
+    <div className="mt-4">
+      <ProfileCard title="Loads bought from them" icon={<Package size={15} className="text-muted" />}
+        right={<span className="text-[12px] text-muted tabular-nums flex-shrink-0">
+          {rows.length} {rows.length === 1 ? "load" : "loads"}{t.loads > 0 ? `, ${t.loads} sold out, made ${t.made < 0 ? "−" : ""}${fmtAmount(Math.abs(t.made))}${t.margin === null ? "" : ` (${(t.margin * 100).toFixed(1)}%)`}` : ""}
+        </span>}>
+        <div className="border border-line rounded-lg divide-y divide-line-2 overflow-hidden">
+          {rows.map((p) => {
+            const x = made.get(p.id);
+            return (
+              <button key={p.id} type="button" onClick={() => openBuyInDealFlow(p.id)} title="Open this load"
+                className="w-full text-left flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-surface-2 transition-colors">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] text-ink-2 truncate">{p.buy.invoice_no ? `Invoice ${p.buy.invoice_no}` : p.name}</div>
+                  <div className="text-[11px] text-muted tabular-nums">
+                    {Math.round(p.rollup.bought).toLocaleString("en-US")} units, paid {fmtAmount(p.rollup.load_cost)}
+                    {x ? `, sold for ${fmtAmount(x.sales)}` : `, ${Math.round(Math.max(0, p.rollup.left)).toLocaleString("en-US")} left`}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {x && <span className={`text-[12.5px] font-medium tabular-nums ${x.made < 0 ? "text-danger-ink" : "text-success-ink"}`}>{x.made < 0 ? "−" : ""}{fmtAmount(Math.abs(x.made))}</span>}
+                  <StatusPill tone={STATE_TONE[p.rollup.state]}>{STATE_WORD[p.rollup.state]}</StatusPill>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </ProfileCard>
+    </div>
+  );
+}
+
 function Form({ input, setInput }: { input: SupplierInput; setInput: (i: SupplierInput) => void }) {
   return (
     <>
@@ -921,7 +971,7 @@ function Form({ input, setInput }: { input: SupplierInput; setInput: (i: Supplie
           </Field>
         </div>
         <Field label="Address">
-          <input value={input.address || ""} onChange={(e) => setInput({ ...input, address: e.target.value })} className="field-input" placeholder="Street, City, State ZIP" />
+          <AddressInput value={input.address || ""} onChange={(v) => setInput({ ...input, address: v })} className="field-input" placeholder="Street, city, state ZIP" />
         </Field>
       </div>
 

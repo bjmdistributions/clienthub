@@ -8,10 +8,10 @@ const r2 = (x: number) => Math.round(x * 100) / 100 + 0;
 
 /** The one word for where an order stands. The state itself is read on the server's rules and the desktop's, never set by hand. */
 export const STATE_WORD: Record<PurchaseState, string> = {
-  ordered: "Ordered", on_truck: "On the truck", received: "Received", refund_owed: "Refund owed", done: "Done",
+  ordered: "Ordered", on_truck: "On the truck", received: "Received", refund_owed: "Refund owed", done: "Done", sold_out: "Sold out",
 };
 export const STATE_TONE: Record<PurchaseState, "neutral" | "shipping" | "step" | "warning" | "success"> = {
-  ordered: "neutral", on_truck: "shipping", received: "step", refund_owed: "warning", done: "success",
+  ordered: "neutral", on_truck: "shipping", received: "step", refund_owed: "warning", done: "success", sold_out: "success",
 };
 
 /** What the invoice lines add up to, live as they are typed: the units and the total to the cent. A line with no name or no
@@ -60,4 +60,45 @@ export function receivedProblem(units: number | null, day: string): string {
   if (units == null || !Number.isFinite(units) || units < 0) return "Enter how many arrived.";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "Say the day it was counted.";
   return "";
+}
+
+/** R-715: the invoices whose buyer got a refund with no units short recorded and none typed yet. The close-out screen asks
+ *  how many units each was short (0 is an answer) before the load can be marked sold out. */
+export function shortsToAsk(orders: { id: string; refunded?: boolean; short?: number }[], typed: Record<string, number>): string[] {
+  return orders.filter((o) => o.refunded && !((o.short ?? 0) > 0) && !(o.id in typed)).map((o) => o.id);
+}
+
+/** R-715: one load marked sold out, as Analytics and the supplier's page show it: what it cost with its shipping in (`paid`),
+ *  what its invoices sold for, what it made (sales less that cost, the deals' other costs and refunds) and the margin. */
+export interface LoadResult {
+  id: string; name: string; supplier_id: string; supplier_name: string; invoice_no: string; day: string;
+  units: number; paid: number; sales: number; made: number; margin: number | null;
+}
+type LoadRow = {
+  id: string; name: string; supplier_id: string; supplier_name: string;
+  buy: { invoice_no: string; sold_out_at?: string };
+  rollup: { bought: number; load_cost: number; sales: number; made_on_sold: number };
+};
+export function loadResults(rows: LoadRow[]): LoadResult[] {
+  return rows
+    .filter((p) => !!p.buy.sold_out_at)
+    .map((p) => {
+      const r = p.rollup;
+      return {
+        id: p.id, name: p.name, supplier_id: p.supplier_id, supplier_name: p.supplier_name, invoice_no: p.buy.invoice_no,
+        day: (p.buy.sold_out_at ?? "").slice(0, 10), units: r.bought, paid: r.load_cost, sales: r.sales, made: r.made_on_sold,
+        margin: r.sales > 0.005 ? r.made_on_sold / r.sales : null,
+      };
+    })
+    .sort((a, b) => b.day.localeCompare(a.day));
+}
+export function loadTotals(rs: LoadResult[]): { loads: number; units: number; paid: number; sales: number; made: number; margin: number | null } {
+  const t = rs.reduce((a, x) => ({ units: a.units + x.units, paid: a.paid + x.paid, sales: a.sales + x.sales, made: a.made + x.made }), { units: 0, paid: 0, sales: 0, made: 0 });
+  return { loads: rs.length, units: t.units, paid: r2(t.paid), sales: r2(t.sales), made: r2(t.made), margin: t.sales > 0.005 ? t.made / t.sales : null };
+}
+
+/** R-715: whether a load was bought from this supplier: their id when the load has one, else the same name. */
+export function fromSupplier(p: { supplier_id: string; supplier_name: string }, s: { id: string; name: string }): boolean {
+  if (p.supplier_id) return p.supplier_id === s.id;
+  return !!p.supplier_name.trim() && p.supplier_name.trim().toLowerCase() === s.name.trim().toLowerCase();
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import StatusPill from "./StatusPill";
-import { Button, PageActions } from "./ui";
+import { Button, PageActions, Tabs } from "./ui";
 import BuysView from "./BuysView";
 import { api, Lot, Deal, ParsedLoad, Client, LotDetails, LotOption, LotPriceTier, LotVariant, CompanyInfo, StorefrontConfig, Offer, FbStatus, LotMatch } from "../lib/api";
 import { fmtAmount } from "../lib/format";
@@ -16,7 +16,7 @@ import LotImport from "./LotImport";
 import LotBulkEdit from "./LotBulkEdit";
 import type { LotDraft } from "../lib/lotImport";
 import { buildNewsletterBody, LotBlockInput } from "../lib/newsletter";
-import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, CheckSquare, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock } from "lucide-react";
+import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock, EyeOff } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -26,8 +26,7 @@ import { copyText, COPY_FAILED } from "../lib/clipboard";
 import NumberInput from "./NumberInput";
 import { FromPicker, useSendFromOptions } from "./FromPicker";
 
-const STATUS_FILTERS = ["all", "available", "reserved", "sold", "archived"] as const;
-type StatusFilter = typeof STATUS_FILTERS[number] | "all";
+type StatusFilter = "all" | "available" | "reserved" | "sold" | "archived";
 type SortKey = "newest" | "profit" | "margin" | "value" | "stale";
 
 // A lot goes "stale" and should be renewed once it's been STALE_DAYS since it last
@@ -139,7 +138,7 @@ const resolvePhoto = (p: string, base: string) => {
 // module-level counter (on an `inventory-media-updated` event) and appending it as a
 // cache-buster forces every photo to re-fetch, so newly-arrived images appear live
 // instead of staying blank until the tab is reopened. It's a plain module var read at
-// render time, so no prop-threading through LotCard/LotDetail/LotForm is needed.
+// render time, so no prop-threading through LotRow/LotDetail/LotForm is needed.
 let mediaBust = 0;
 const photoSrc = (p: string, base: string): string => {
   const u = convertFileSrc(resolvePhoto(p, base));
@@ -381,31 +380,47 @@ export default function InventoryView() {
   };
 
   // ── Multi-select / bulk actions ──
-  const [selectMode, setSelectMode] = useState(false);
+  // R-700: there is no select mode. Every row carries its tick box, and the actions act on `picked`
+  // (declared below, after the filters): the ticked lots that are in the list right now, so a lot
+  // ticked under one tab is never changed or deleted from another tab where it cannot be seen.
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkEditing, setBulkEditing] = useState(false);
   const toggleSelect = (id: string) => setSelected((prev) => {
     const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n;
   });
-  const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
+  const exitSelect = () => setSelected(new Set());
 
   const deleteOne = async (lot: Lot) => {
     if (!confirm(`Delete "${lot.name}"? This cannot be undone.`)) return;
     try { await api.deleteLot(lot.id); setDetailId(null); load(); } catch (e: any) { toast(String(e), "error"); }
   };
   const bulkDelete = async () => {
-    if (selected.size === 0) return;
-    if (!confirm(`Delete ${selected.size} selected lot${selected.size !== 1 ? "s" : ""}? This cannot be undone.`)) return;
-    try { await api.deleteLots([...selected]); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
+    if (picked.length === 0) return;
+    if (!confirm(`Delete ${picked.length} selected lot${picked.length !== 1 ? "s" : ""}? This cannot be undone.`)) return;
+    try { await api.deleteLots(picked.map((l) => l.id)); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
   };
   const bulkStatus = async (status: string) => {
-    if (selected.size === 0) return;
-    try { for (const id of selected) await api.setLotStatus(id, status); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
+    if (picked.length === 0) return;
+    try { for (const { id } of picked) await api.setLotStatus(id, status); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
+  };
+  // R-714: lots made from a pallet count wait off the storefront; this puts the ticked ones on (and starts their
+  // clock again) or takes them off. A lot with no price goes on too, but says so first.
+  const heldOff = (l: Lot) => { try { return !!(JSON.parse(l.details_json || "{}") as LotDetails)?.off_site; } catch { return false; } };
+  const bulkOnSite = async (on: boolean) => {
+    const these = picked.filter((l) => heldOff(l) === on);
+    if (these.length === 0) { toast(on ? "Those are already on the storefront" : "Those are already off the storefront"); return; }
+    const unpriced = on ? these.filter((l) => l.price_type !== "custom" && !(l.asking_price > 0)).length : 0;
+    if (unpriced > 0 && !confirm(`${unpriced} of these ${unpriced === 1 ? "has" : "have"} no price yet and will show on the storefront without one. Send anyway?`)) return;
+    try {
+      await api.bulkEditLots(these.map((l) => l.id), { on_site: on });
+      toast(`${these.length} ${these.length === 1 ? "lot" : "lots"} ${on ? "on" : "off"} the storefront`);
+      exitSelect(); load();
+    } catch (e: any) { toast(String(e), "error"); }
   };
   const bulkSent = async (channel: "whatsapp" | "email" | "facebook", val: boolean) => {
-    if (selected.size === 0) return;
+    if (picked.length === 0) return;
     const arg = channel === "whatsapp" ? "sentWhatsapp" : channel === "email" ? "sentEmail" : "sentFacebook";
-    try { for (const id of selected) await api.updateLot(id, { [arg]: val }); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
+    try { for (const { id } of picked) await api.updateLot(id, { [arg]: val }); exitSelect(); load(); } catch (e: any) { toast(String(e), "error"); }
   };
   // Build a per-lot newsletter block input from a lot: per-unit price (per_unit lots, or
   // computed for total lots), a fixed/custom price line only when listed, and the exact
@@ -435,8 +450,7 @@ export default function InventoryView() {
   // "Send to newsletter": build the body from the editable template + selected lots,
   // preselect buyers in those categories, and drop the user into the Newsletter screen
   // with everything preloaded (mirrors the Clients-view "Email" bulk action).
-  const sendSelectedToNewsletter = async () => {
-    const chosen = lots.filter((l) => selected.has(l.id));
+  const sendToNewsletter = async (chosen: Lot[]) => {
     if (!chosen.length) return;
     try {
       const tmpl = await api.getNewsletterProductTemplate();
@@ -454,6 +468,8 @@ export default function InventoryView() {
       )];
       sessionStorage.setItem("newsletter_preselect_categories", JSON.stringify(cats));
       sessionStorage.setItem("newsletter_prefill_content", JSON.stringify({ subject, body }));
+      // R-702: the Newsletter screen ticks these lots Emailed when the newsletter goes out.
+      sessionStorage.setItem("newsletter_lot_ids", JSON.stringify(chosen.map((l) => l.id)));
       exitSelect();
       window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "newsletter" }));
     } catch (e: any) { toast(String(e), "error"); }
@@ -475,8 +491,6 @@ export default function InventoryView() {
     } catch (e: any) { toast(String(e), "error"); }
     setPhotoSyncBusy(false);
   };
-  // In select mode the card click selects instead of opening detail.
-  const onCardOpen = (id: string) => { if (selectMode) toggleSelect(id); else setDetailId(id); };
 
   // Custom-priced lots have no numeric ask, so every ask/profit/margin helper
   // returns a neutral zero/dash for them — the display never renders those lines.
@@ -541,7 +555,23 @@ export default function InventoryView() {
   };
 
   const startAdd = () => { setEditing(null); setPrefill(null); setShowForm(true); };
-  const clearFilters = () => { setSearch(""); setFilter("all"); setRenewOnly(false); setCategoryFilter("all"); setTagFilter("all"); setSentFilter("any"); };
+  // R-702: per category, how many lots it has and which available ones have not been emailed yet ("to send").
+  // Counted over every lot, not the filtered list, so a category's number is the same under any tab.
+  const needsEmail = (l: Lot) => l.status === "available" && !l.sent_email;
+  const catLots = (c: string) => lots.filter((l) => lotCategories(l.details_json, l.category).includes(c));
+  const categoryChips = categoryOptions
+    .map((c) => ({ name: c, total: catLots(c).length, toSend: catLots(c).filter(needsEmail).length }))
+    .filter((c) => c.total > 0 || c.name === categoryFilter);
+  const catToSend = categoryFilter === "all" ? [] : catLots(categoryFilter).filter(needsEmail);
+  // The ticked lots that are in the list as it is filtered now. Every bulk action works on these.
+  const picked = filtered.filter((l) => selected.has(l.id));
+  // The tab bar is one choice over three older switches: a status, "need renewing", or "to fix".
+  const view = attentionOnly ? "fix" : renewOnly ? "renew" : filter;
+  const pickView = (id: string) => {
+    setAttentionOnly(id === "fix"); setRenewOnly(id === "renew");
+    setFilter(id === "fix" || id === "renew" ? "all" : (id as StatusFilter));
+  };
+  const clearFilters = () => { setSearch(""); setFilter("all"); setRenewOnly(false); setAttentionOnly(false); setCategoryFilter("all"); setTagFilter("all"); setSentFilter("any"); };
 
   return (
     <div>
@@ -549,14 +579,8 @@ export default function InventoryView() {
 
       {/* Band A: the shell draws the title, so the lot count rides as a quiet line and the buttons go in its actions slot */}
       <PageActions>
-        {selectMode ? (
-          <Button onClick={exitSelect}>Cancel</Button>
-        ) : (
-          <>
             <Button onClick={() => setPasting(true)} title="Paste a supplier load message: it fills the form for you" icon={<Clipboard size={14} />}>Paste a load</Button>
             <Button onClick={() => setImporting(true)} title="Add many lots at once from a spreadsheet" icon={<FileSpreadsheet size={14} />}>Import</Button>
-            {/* R-566: out of the ... menu, so select all and mass edit are one click away. */}
-            <Button onClick={() => setSelectMode(true)} title="Pick lots to edit, mark or send together" icon={<CheckSquare size={14} />}>Select</Button>
             <Button variant="ink" onClick={startAdd} icon={<Plus size={14} />}>Add lot</Button>
             {/* Overflow: low-emphasis utilities */}
             <div className="relative" ref={overflowRef}>
@@ -572,8 +596,6 @@ export default function InventoryView() {
                 </div>
               )}
             </div>
-          </>
-        )}
       </PageActions>
       <p className="text-[13px] text-muted mb-4 flex items-center gap-1.5 flex-wrap">
         <span className="text-ink-2 tabular-nums">{counts.all}</span> lots
@@ -584,7 +606,7 @@ export default function InventoryView() {
       </p>
 
       {/* Storefront link — one calm row; live link when on, quiet hint when off */}
-      {storefront && !selectMode && (
+      {storefront && (
         storeUrl ? (
           <>
             <div className="flex items-center gap-3 py-3">
@@ -601,27 +623,6 @@ export default function InventoryView() {
             <Link2 size={14} className="text-faint flex-shrink-0" /> Your public storefront is off. Turn it on in Settings → Storefront.
           </p>
         )
-      )}
-
-      {/* Bulk action bar */}
-      {selectMode && (
-        <div className="sticky top-0 z-20 mb-4 flex flex-wrap items-center gap-2 bg-surface py-2.5 shadow-[0_1px_0_rgb(var(--c-line))] inv-fade">
-          <span className="text-[14px] font-medium text-ink mr-1 tabular-nums">{selected.size} selected</span>
-          <button onClick={() => setSelected(new Set(filtered.map((l) => l.id)))} className="ui-link">Select all</button>
-          {selected.size > 0 && <button onClick={() => setSelected(new Set())} className="ui-link muted">Clear</button>}
-          <div className="flex-1" />
-          <button onClick={() => setBulkEditing(true)} disabled={!selected.size} className="ui-btn ui-btn-sm"><Pencil size={12} /> Edit</button>
-          <button onClick={() => bulkStatus("sold")} disabled={!selected.size} className="ui-btn ui-btn-sm"><DollarSign size={12} /> Sold</button>
-          <button onClick={() => bulkStatus("archived")} disabled={!selected.size} className="ui-btn ui-btn-sm ui-btn-danger"><Ban size={12} /> Unavailable</button>
-          <button onClick={() => bulkSent("whatsapp", true)} disabled={!selected.size} className="ui-btn ui-btn-sm"><MessageCircle size={12} /> WA sent</button>
-          <button onClick={() => bulkSent("email", true)} disabled={!selected.size} className="ui-btn ui-btn-sm"><Mail size={12} /> Emailed</button>
-          <button onClick={() => bulkSent("facebook", true)} disabled={!selected.size} className="ui-btn ui-btn-sm"><Facebook size={12} /> FB posted</button>
-          <button onClick={bulkDelete} disabled={!selected.size} className="ui-btn ui-btn-sm ui-btn-danger"><Trash2 size={12} /> Delete</button>
-          <button onClick={() => {
-            window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: Array.from(selected) }));
-          }} disabled={!selected.size} className="ui-btn ui-btn-sm"><Send size={12} /> Share WA</button>
-          <button onClick={sendSelectedToNewsletter} disabled={!selected.size} className="ui-btn ui-btn-sm ui-btn-ink"><Mail size={12} /> Send to newsletter</button>
-        </div>
       )}
 
       {/* New buyer offers — surfaced so you don't miss them */}
@@ -656,137 +657,173 @@ export default function InventoryView() {
       )}
 
       {/* R-488: the stock in hand, from the Warehouse's own rows, with what each buy cost and made. */}
-      {!selectMode && <InWarehouse />}
+      <InWarehouse />
 
-      {/* Band B — toolbar */}
-      {!selectMode && (
-        <><div className="hsep mt-3 mb-4" /><div className="flex flex-wrap items-center gap-2.5 mb-4">
-          {/* Search */}
-          <label className="ui-search flex-1 min-w-[200px]">
-            <Search size={14} />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, supplier, category, location" aria-label="Search lots" />
-            {search && (
-              <button onClick={() => setSearch("")} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>
-            )}
-          </label>
+      {/* R-700: the page is a list. Tabs choose which lots, then search and filters, then one row per lot.
+          Every row has its tick box from the start: there is no select mode to enter first. */}
+      <div className="hsep mt-3 mb-4" />
+      <Tabs label="Lots" className="mb-3" value={view} onChange={pickView} tabs={[
+        { id: "all", label: "All", count: counts.all },
+        { id: "available", label: "Available", count: counts.available },
+        { id: "reserved", label: "Reserved", count: counts.reserved },
+        { id: "sold", label: "Sold", count: counts.sold },
+        { id: "archived", label: "Unavailable", count: counts.archived },
+        { id: "renew", label: "Need renewing", count: staleCount, countTone: "draft", title: `Available lots not re-shared in over ${STALE_DAYS} days` },
+        { id: "fix", label: "To fix", count: attentionCount, countTone: "draft", title: "Missing photos, price, category, or media that hasn’t synced across devices" },
+      ]} />
 
-          {/* Status segmented control */}
-          <div className="flex items-center gap-0.5 bg-surface-2 rounded-lg p-0.5 ring-1 ring-line">
-            {STATUS_FILTERS.map((f) => (
-              <button key={f} onClick={() => { setFilter(f); if (f !== "all" && f !== "available") setRenewOnly(false); }}
-                className={`text-[13px] font-medium px-2.5 h-[26px] rounded-md transition-colors duration-150 flex items-center gap-1 ${filter === f ? "bg-surface-3 text-ink" : "text-muted hover:text-ink"}`}>
-                <span>{f === "all" ? "All" : f.charAt(0).toUpperCase() + f.slice(1)}</span>
-                <span className="text-faint tabular-nums">{counts[f]}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Need renewing */}
-          {staleCount > 0 && (
-            <button onClick={() => { const next = !renewOnly; setRenewOnly(next); if (next && filter !== "all" && filter !== "available") setFilter("available"); }}
-              title="Available lots not re-shared in over 2 days"
-              className={`ui-btn ${renewOnly ? "text-warning-ink bg-warning-bg" : "text-warning-ink"}`}>
-              <RefreshCw size={13} /> <span className="tabular-nums">{staleCount}</span> need renewing
+      {/* R-702: categories are buttons, not a dropdown. Each says how many of its available lots have not been
+          emailed yet. Pressing one shows that category, and one more press sends those lots to the newsletter. */}
+      {categoryChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          <button className={`ui-opt ${categoryFilter === "all" ? "on" : ""}`} onClick={() => setCategoryFilter("all")}>All categories</button>
+          {categoryChips.map((c) => (
+            <button key={c.name} className={`ui-opt ${categoryFilter === c.name ? "on" : ""}`}
+              title={c.toSend ? `${c.toSend} available lot${c.toSend !== 1 ? "s" : ""} not emailed yet` : "No available lots here are waiting to be emailed"}
+              onClick={() => setCategoryFilter(categoryFilter === c.name ? "all" : c.name)}>
+              {c.name}{c.toSend > 0 && <span className="ml-1.5 font-normal tabular-nums opacity-70">{c.toSend} to send</span>}
             </button>
-          )}
-
-          {/* Category filter */}
-          <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}
-            className="ui-btn max-w-[170px]">
-            <option value="all">All categories</option>
-            {categoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-
-          {/* Tag filter (R-310) — only once something is tagged; an empty filter is noise. */}
-          {tagOptions.length > 0 && (
-            <select value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}
-              className="ui-btn max-w-[170px]">
-              <option value="all">All tags</option>
-              {tagOptions.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          )}
-
-          {/* Sent status filter */}
-          <select value={sentFilter} onChange={(e) => setSentFilter(e.target.value as any)}
-            className="ui-btn">
-            <option value="any">Any send status</option>
-            <option value="email">Emailed</option>
-            <option value="whatsapp">Sent on WhatsApp</option>
-            <option value="facebook">Posted to Facebook</option>
-            <option value="none">Not sent yet</option>
-          </select>
-
-          {/* Sort */}
-          <div className="relative" ref={sortRef}>
-            <button onClick={() => setSortOpen((o) => !o)}
-              className="ui-btn">
-              {({ newest: "Newest", profit: "Profit", margin: "Margin", value: "Value", stale: "Stale first" } as Record<SortKey, string>)[sort]}
-              <ChevronDown size={13} className={`text-muted transition-transform ${sortOpen ? "rotate-180" : ""}`} />
-            </button>
-            {sortOpen && (
-              <div className="ui-pop right-0 top-9 w-44 inv-fade">
-                {([["newest", "Newest"], ["profit", "Profit"], ["margin", "Margin"], ["value", "Value"], ["stale", "Stale first"]] as [SortKey, string][]).map(([k, label]) => (
-                  <button key={k} onClick={() => { setSort(k); setSortOpen(false); }}
-                    className={`ui-pop-item ${sort === k ? "bg-surface-3" : ""}`}>
-                    {label} {sort === k && <Check size={13} />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Include sold & archived — only meaningful under "all" */}
-          {filter === "all" && (
-            <button onClick={() => { const next = !includeDone; setShowSold(next); setShowArchived(next); }}
-              className={`ui-link muted ${includeDone ? "!text-ink" : ""}`}>
-              {includeDone ? "Hide sold & archived" : "Include sold & archived"}
-            </button>
-          )}
-        </div></>
+          ))}
+        </div>
       )}
-
-      {/* Needs-attention banner — missing info or media that hasn't fully synced */}
-      {attentionCount > 0 && (
-        <button type="button" onClick={() => { if (!attentionOnly) clearFilters(); setAttentionOnly(!attentionOnly); }}
-          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors duration-150 mb-4 hover:bg-surface-2 ${attentionOnly ? "bg-surface-2" : ""}`}>
-          <RefreshCw size={16} className="text-warning-ink flex-shrink-0" />
-          <span className="text-[13px] text-ink-2 flex-1 min-w-0">
-            <span className="font-medium text-ink">{attentionCount} lot{attentionCount !== 1 ? "s" : ""}</span> need attention: missing photos, price, category, or media that hasn’t synced across devices.
+      {categoryFilter !== "all" && (
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <Button variant="ink" icon={<Mail size={14} />} disabled={!catToSend.length} onClick={() => sendToNewsletter(catToSend)}>
+            {catToSend.length ? `Send ${catToSend.length} to newsletter` : "Nothing to send"}
+          </Button>
+          <span className="text-[13px] text-muted">
+            {catToSend.length
+              ? `The available ${categoryFilter} lots not emailed yet. They are ticked Emailed when the newsletter goes out.`
+              : `No available ${categoryFilter} lots are waiting to be emailed.`}
           </span>
-          <span className="text-[13px] font-medium text-ink-2 flex-shrink-0">{attentionOnly ? "Show all" : "Show these"}</span>
-        </button>
+        </div>
       )}
 
-      {/* Band C — content */}
-      <div className="min-w-0 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3 content-start">
-        {filtered.map((lot, i) => (
-          <LotCard
-            key={lot.id}
-            lot={lot}
-            index={i}
-            mediaBase={mediaBase}
-            selectMode={selectMode}
-            selected={selected.has(lot.id)}
-            warnings={lotWarnings(lot, mediaIssues[lot.id])}
-            onOpen={() => onCardOpen(lot.id)}
-            onToggleSent={(c) => toggleSent(lot, c)}
-            onEdit={() => { setEditing(lot); setShowForm(true); }}
-            onStatus={(s) => setStatus(lot, s)}
-            onDelete={() => deleteOne(lot)}
-            onBlast={() => setBlastLot(lot)}
-            onPostFacebook={() => setFbLot(lot)}
-            onRenew={() => renewLot(lot)}
-            storeUrl={storeUrl}
-            onCopyStoreLink={() => copyStoreLink(lot.id)}
-            unitCost={unitCost(lot)}
-            unitAsk={unitAsk(lot)}
-            marginStr={margin(lot)}
-            profit={totalProfit(lot)}
-          />
-        ))}
+      <div className="flex flex-wrap items-center gap-2.5 mb-4">
+        {/* Search */}
+        <label className="ui-search flex-1 min-w-[200px]">
+          <Search size={14} />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, supplier, category, location" aria-label="Search lots" />
+          {search && (
+            <button onClick={() => setSearch("")} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>
+          )}
+        </label>
+
+        {/* Tag filter (R-310) — only once something is tagged; an empty filter is noise. */}
+        {tagOptions.length > 0 && (
+          <select value={tagFilter} onChange={(e) => setTagFilter(e.target.value)}
+            className="ui-btn max-w-[170px]">
+            <option value="all">All tags</option>
+            {tagOptions.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        )}
+
+        {/* Sent status filter */}
+        <select value={sentFilter} onChange={(e) => setSentFilter(e.target.value as any)}
+          className="ui-btn">
+          <option value="any">Any send status</option>
+          <option value="email">Emailed</option>
+          <option value="whatsapp">Sent on WhatsApp</option>
+          <option value="facebook">Posted to Facebook</option>
+          <option value="none">Not sent yet</option>
+        </select>
+
+        {/* Sort */}
+        <div className="relative" ref={sortRef}>
+          <button onClick={() => setSortOpen((o) => !o)}
+            className="ui-btn">
+            {({ newest: "Newest", profit: "Profit", margin: "Margin", value: "Value", stale: "Stale first" } as Record<SortKey, string>)[sort]}
+            <ChevronDown size={13} className={`text-muted transition-transform ${sortOpen ? "rotate-180" : ""}`} />
+          </button>
+          {sortOpen && (
+            <div className="ui-pop right-0 top-9 w-44 inv-fade">
+              {([["newest", "Newest"], ["profit", "Profit"], ["margin", "Margin"], ["value", "Value"], ["stale", "Stale first"]] as [SortKey, string][]).map(([k, label]) => (
+                <button key={k} onClick={() => { setSort(k); setSortOpen(false); }}
+                  className={`ui-pop-item ${sort === k ? "bg-surface-3" : ""}`}>
+                  {label} {sort === k && <Check size={13} />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Include sold & unavailable — only meaningful under "all" */}
+        {view === "all" && (
+          <button onClick={() => { const next = !includeDone; setShowSold(next); setShowArchived(next); }}
+            className={`ui-link muted ${includeDone ? "!text-ink" : ""}`}>
+            {includeDone ? "Hide sold and unavailable" : "Include sold and unavailable"}
+          </button>
+        )}
+      </div>
+
+      <div className="min-w-0 rounded-xl border border-line">
+        {/* Ticked lots: what can be done to them takes the place of the column headings, and stays in
+            view while the list scrolls. Outside the sideways-scrolling box so it can stick. */}
+        {picked.length > 0 && (
+          <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-t-xl bg-surface-2 border-b border-line">
+            <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked aria-label="Untick every lot"
+              ref={(el) => { if (el) el.indeterminate = picked.length < filtered.length; }} onChange={exitSelect} />
+            <span className="text-[14px] font-medium text-ink ml-1.5 tabular-nums">{picked.length} selected</span>
+            {picked.length < filtered.length && (
+              <button onClick={() => setSelected(new Set(filtered.map((l) => l.id)))} className="ui-link ml-1">Select all {filtered.length}</button>
+            )}
+            <div className="flex-1" />
+            <button onClick={() => setBulkEditing(true)} className="ui-btn ui-btn-sm"><Pencil size={12} /> Edit</button>
+            {picked.some(heldOff)
+              ? <button onClick={() => bulkOnSite(true)} className="ui-btn ui-btn-sm"><ExternalLink size={12} /> Send to storefront</button>
+              : <button onClick={() => bulkOnSite(false)} className="ui-btn ui-btn-sm"><EyeOff size={12} /> Take off the storefront</button>}
+            <button onClick={() => bulkStatus("sold")} className="ui-btn ui-btn-sm"><DollarSign size={12} /> Sold</button>
+            <button onClick={() => bulkStatus("archived")} className="ui-btn ui-btn-sm ui-btn-danger"><Ban size={12} /> Unavailable</button>
+            <button onClick={() => bulkSent("whatsapp", true)} className="ui-btn ui-btn-sm"><MessageCircle size={12} /> WA sent</button>
+            <button onClick={() => bulkSent("email", true)} className="ui-btn ui-btn-sm"><Mail size={12} /> Emailed</button>
+            <button onClick={() => bulkSent("facebook", true)} className="ui-btn ui-btn-sm"><Facebook size={12} /> FB posted</button>
+            <button onClick={bulkDelete} className="ui-btn ui-btn-sm ui-btn-danger"><Trash2 size={12} /> Delete</button>
+            <button onClick={() => {
+              window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: picked.map((l) => l.id) }));
+            }} className="ui-btn ui-btn-sm"><Send size={12} /> Share WA</button>
+            <button onClick={() => sendToNewsletter(picked)} className="ui-btn ui-btn-sm ui-btn-ink"><Mail size={12} /> Send to newsletter</button>
+          </div>
+        )}
+
+        {filtered.length > 0 && (
+          <div className="overflow-x-auto">
+            <div className="min-w-[1090px]">
+              {picked.length === 0 && (
+                <div className={`${LOT_COLS} h-11 rounded-t-xl bg-surface-2 border-b border-line text-[12.5px] font-medium text-muted`}>
+                  <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={false} aria-label="Tick every lot"
+                    onChange={() => setSelected(new Set(filtered.map((l) => l.id)))} />
+                  <span>Lot</span><span>Status</span><span>Units</span><span>Price</span><span>Profit</span><span>Sent</span><span>On the site</span><span />
+                </div>
+              )}
+              {filtered.map((lot) => (
+                <LotRow
+                  key={lot.id}
+                  lot={lot}
+                  mediaBase={mediaBase}
+                  selected={selected.has(lot.id)}
+                  warnings={lotWarnings(lot, mediaIssues[lot.id])}
+                  onToggle={() => toggleSelect(lot.id)}
+                  onOpen={() => setDetailId(lot.id)}
+                  onToggleSent={(c) => toggleSent(lot, c)}
+                  onEdit={() => { setEditing(lot); setShowForm(true); }}
+                  onStatus={(s) => setStatus(lot, s)}
+                  onDelete={() => deleteOne(lot)}
+                  onBlast={() => setBlastLot(lot)}
+                  onPostFacebook={() => setFbLot(lot)}
+                  onRenew={() => renewLot(lot)}
+                  storeUrl={storeUrl}
+                  onCopyStoreLink={() => copyStoreLink(lot.id)}
+                  unitCost={unitCost(lot)}
+                  marginStr={margin(lot)}
+                  profit={totalProfit(lot)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
 
         {filtered.length === 0 && lots.length === 0 && (
-          <div className="col-span-full flex flex-col items-center text-center py-16 inv-rise">
+          <div className="flex flex-col items-center text-center py-16 inv-rise">
             <Package size={20} className="text-muted mb-3" />
             <p className="text-[15px] font-medium text-ink mb-1">No inventory yet</p>
             <p className="text-[13px] text-muted max-w-xs">Add your first lot, or paste a supplier message and let it fill the form.</p>
@@ -798,10 +835,10 @@ export default function InventoryView() {
           </div>
         )}
         {filtered.length === 0 && lots.length > 0 && (
-          <div className="col-span-full flex flex-col items-center text-center py-16 inv-rise">
+          <div className="flex flex-col items-center text-center py-16 inv-rise">
             <Package size={20} className="text-muted mb-3" />
             <p className="text-[15px] font-medium text-ink mb-1">No lots match</p>
-            <p className="text-[13px] text-muted max-w-xs">Try a different status or clear your search.</p>
+            <p className="text-[13px] text-muted max-w-xs">Try a different tab or clear your search.</p>
             <Button className="mt-4" onClick={clearFilters}>Clear filters</Button>
           </div>
         )}
@@ -891,7 +928,7 @@ export default function InventoryView() {
       {locFixOpen && <LocationCleanup onClose={() => setLocFixOpen(false)} onDone={load} />}
 
       {bulkEditing && (
-        <LotBulkEdit lots={lots.filter((l) => selected.has(l.id))} categories={categoryOptions} conditions={CONDITIONS}
+        <LotBulkEdit lots={picked} categories={categoryOptions} conditions={CONDITIONS}
           onClose={() => setBulkEditing(false)}
           onSaved={() => { setBulkEditing(false); exitSelect(); load(); }} />
       )}
@@ -917,24 +954,34 @@ export default function InventoryView() {
   );
 }
 
-// ── Lot card ────────────────────────────────────────────────────────────────
-// Calm card with progressive disclosure: numbers always visible, actions tuck
-// behind a hover bar + a MoreVertical menu so the grid reads quiet.
-function LotCard({
-  lot, index, mediaBase, selectMode, selected, warnings,
-  onOpen, onToggleSent, onEdit, onStatus, onDelete, onBlast, onPostFacebook, onRenew, storeUrl, onCopyStoreLink,
-  unitCost, unitAsk, marginStr, profit,
+// R-700: one lot is one row of the list. The tick box is always there; the rest of the row opens
+// the lot. The header row in InventoryView uses the same columns, so they stay lined up.
+const LOT_COLS = "grid grid-cols-[20px_minmax(240px,1fr)_96px_116px_184px_112px_156px_112px_28px] gap-x-3.5 items-center px-3.5";
+
+function LotRow({
+  lot, mediaBase, selected, warnings,
+  onToggle, onOpen, onToggleSent, onEdit, onStatus, onDelete, onBlast, onPostFacebook, onRenew, storeUrl, onCopyStoreLink,
+  unitCost, marginStr, profit,
 }: {
-  lot: Lot; index: number; mediaBase: string; selectMode: boolean; selected: boolean; warnings: string[];
-  onOpen: () => void; onToggleSent: (c: "whatsapp" | "email" | "facebook") => void;
+  lot: Lot; mediaBase: string; selected: boolean; warnings: string[];
+  onToggle: () => void; onOpen: () => void; onToggleSent: (c: "whatsapp" | "email" | "facebook") => void;
   onEdit: () => void; onStatus: (s: string) => void; onDelete: () => void; onBlast: () => void; onPostFacebook: () => void; onRenew: () => void;
   storeUrl: string | null; onCopyStoreLink: () => void;
-  unitCost: number; unitAsk: number; marginStr: string; profit: number;
+  unitCost: number; marginStr: string; profit: number;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  // The menu is drawn on the page body at the button's place: inside the list's sideways-scrolling
+  // box it would be cut off on the last rows.
+  const [menuAt, setMenuAt] = useState<{ top: number; right: number } | null>(null);
   const [imgErr, setImgErr] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  useDismiss(menuRef, menuOpen, () => setMenuOpen(false));
+  const closeMenu = () => setMenuAt(null);
+  useDismiss(menuRef, !!menuAt, closeMenu);
+  useEffect(() => {
+    if (!menuAt) return;
+    window.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("resize", closeMenu);
+    return () => { window.removeEventListener("scroll", closeMenu, true); window.removeEventListener("resize", closeMenu); };
+  }, [menuAt]);
 
   const photos: string[] = (() => { try { return JSON.parse(lot.photos_json || "[]") ?? []; } catch { return []; } })();
   // Custom-priced lots show a free-text price verbatim (no per-unit / profit math).
@@ -943,190 +990,155 @@ function LotCard({
   const offIn = timeLeft(lot);
   const sold = lot.status === "sold";
   const archived = lot.status === "archived";
-  const reserved = lot.status === "reserved";
-  // Price-reduction: the prior (higher) asking, shown in the same "total" terms as loadPrice.
-  const prevAsk = (() => { try { return (JSON.parse(lot.details_json || "{}") as LotDetails)?.prev_price ?? null; } catch { return null; } })();
-  // A per-pallet lot was quoted by the pallet, so the pallet price is what gets shown
-  // under the load total — with the per-unit price at that pallet size beside it.
-  const cardDet: LotDetails = (() => { try { return (JSON.parse(lot.details_json || "{}") as LotDetails) ?? {}; } catch { return {} as LotDetails; } })();
-  // Brand / style tags (R-310) — a separate strip from the category, which stays on the
-  // meta line above. Capped at 3 with a +N so a heavily tagged lot cannot stack the card.
-  const cardTags = lotTags(lot.details_json);
-  // R-311: one block — per-unit headline, minimum order, whole-lot total, pallet price.
-  const price = lotPriceBlock(lot, cardDet);
+  const det: LotDetails = (() => { try { return (JSON.parse(lot.details_json || "{}") as LotDetails) ?? {}; } catch { return {} as LotDetails; } })();
+  // Price-reduction: the prior (higher) asking, shown in the same "total" terms as the lot total.
+  const prevAsk = det.prev_price ?? null;
   const prevTotal = prevAsk != null && prevAsk > lot.asking_price ? (lot.price_type === "per_unit" ? prevAsk * lot.quantity : prevAsk) : null;
-  // Stagger cap 8, +20ms each — enter feedback, not decoration.
-  const delay = `${Math.min(index, 8) * 20}ms`;
+  // R-311: one block — per-unit headline, minimum order, whole-lot total, pallet price.
+  const price = lotPriceBlock(lot, det);
+  // Brand / style tags (R-310) close the line under the name, as words: pills beside the name squeezed it out.
+  const meta = [lot.category, lot.supplier, lot.location, lotTags(lot.details_json).join(", ")].filter(Boolean).join(" · ");
+  const units = unitsLabel(lot, det);
+  const priceUnder = [price.moq, price.total, price.pallet].filter(Boolean).join(" · ");
 
   const stop = (e: React.MouseEvent) => e.stopPropagation();
+  const openMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (menuAt) { closeMenu(); return; }
+    const r = e.currentTarget.getBoundingClientRect();
+    // 330px is the tallest the menu gets; open upward when the window has no room under the button.
+    const top = r.bottom + 330 > window.innerHeight ? Math.max(8, r.top - 330) : r.bottom + 4;
+    setMenuAt({ top, right: window.innerWidth - r.right });
+  };
+  const act = (fn: () => void) => () => { closeMenu(); fn(); };
+  const item = "w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors";
 
   return (
-    <div onClick={onOpen} title={selectMode ? "Select" : "Open lot"}
-      style={{ animationDelay: delay }}
-      className={`group relative bg-surface border rounded-xl overflow-hidden transition-[box-shadow,border-color] duration-150 cursor-pointer flex flex-col inv-rise hover:shadow-[0_4px_16px_rgba(0,0,0,0.06)] ${selected ? "border-accent ring-2 ring-accent/20" : "border-line hover:border-line-3"} ${reserved ? "border-l-2 border-l-info" : ""}`}>
-      {/* Media */}
-      <div className="relative w-full h-36 bg-surface-2 flex items-center justify-center overflow-hidden">
-        {photos.length > 0 && !imgErr ? (
-          <img src={photoSrc(photos[0], mediaBase)} alt=""
-            className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] inv-photo-zoom ${sold ? "opacity-70" : archived ? "opacity-60 grayscale-[0.3]" : ""}`}
-            onError={() => setImgErr(true)} />
-        ) : (
-          <Package size={26} className={`text-faint ${archived ? "opacity-60" : ""}`} />
-        )}
+    <div onClick={onOpen} title="Open lot"
+      className={`${LOT_COLS} min-h-[64px] py-2 border-b border-line last:border-b-0 last:rounded-b-xl cursor-pointer transition-colors duration-150 ${selected ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+      {/* Tick box: a wider target than the box itself, and it never opens the lot */}
+      <label onClick={stop} title="Select" className="-m-2.5 p-2.5 grid place-items-center cursor-pointer">
+        <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={selected} onChange={onToggle} aria-label={`Select ${lot.name}`} />
+      </label>
 
-        {/* Status pill — sentence case */}
-        <span className="absolute top-2.5 left-2.5">
-          <StatusPill tone={lotTone(lot.status)}>{lot.status.charAt(0).toUpperCase() + lot.status.slice(1)}</StatusPill>
-        </span>
-
-        {/* Needs-attention chip — missing info or unsynced media (tooltip lists them) */}
-        {!archived && warnings.length > 0 && (
-          <span className="absolute bottom-2.5 left-2.5"><StatusPill tone="warning" title={warnings.join(", ")}>{warnings.length} to fix</StatusPill></span>
-        )}
-
-        {/* Bottom-right meta chips */}
-        <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
-          {lot.manifest_path && (
-            <StatusPill title="Manifest attached">Manifest</StatusPill>
-          )}
-          {photos.length > 1 && (
-            <StatusPill title={`${photos.length} photo${photos.length === 1 ? "" : "s"}`}>{photos.length} photo{photos.length === 1 ? "" : "s"}</StatusPill>
+      {/* Photo, name, where it came from */}
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="w-11 h-11 rounded-lg bg-surface-3 flex items-center justify-center overflow-hidden flex-shrink-0">
+          {photos.length > 0 && !imgErr ? (
+            <img src={photoSrc(photos[0], mediaBase)} alt=""
+              className={`w-full h-full object-cover ${sold ? "opacity-70" : archived ? "opacity-60 grayscale-[0.3]" : ""}`}
+              onError={() => setImgErr(true)} />
+          ) : (
+            <Package size={18} className={`text-faint ${archived ? "opacity-60" : ""}`} />
           )}
         </div>
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-hidden">
+            <span className={`text-[14px] font-semibold truncate ${sold || archived ? "text-ink-2" : "text-ink"}`}>{lot.name}</span>
+            {lot.manifest_path && <span title="Manifest attached" className="flex-shrink-0 text-muted"><FileText size={12} /></span>}
+          </div>
+          <p className="text-[12px] text-muted truncate" title={meta}>{meta || "No category or supplier yet"}</p>
+        </div>
+      </div>
 
-        {/* Top-right: select checkbox, or hover menu button */}
-        {selectMode ? (
-          <span className={`absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-md flex items-center justify-center border-2 ${selected ? "bg-accent border-accent" : "bg-surface/95 border-line-3"}`}>
-            {selected && <Check size={14} className="text-on-accent" />}
-          </span>
-        ) : (
-          <div className="absolute top-2.5 right-2.5 z-10" ref={menuRef} onClick={stop}>
-            <button onClick={() => setMenuOpen((o) => !o)} title="Actions"
-              className={`w-7 h-7 rounded-md bg-surface/90 backdrop-blur-sm border border-line-3 text-ink-2 flex items-center justify-center transition-opacity duration-150 hover:bg-surface ${menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
-              style={{ transitionTimingFunction: "cubic-bezier(0.16,1,0.3,1)" }}>
-              <MoreVertical size={15} />
-            </button>
-            {menuOpen && (
-              <div className="absolute right-0 mt-1 w-44 bg-surface border border-line rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.12)] py-1 inv-fade">
-                {!sold && (
-                  <button onClick={() => { setMenuOpen(false); onEdit(); }} className="w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors"><Pencil size={13} className="text-muted" /> Edit</button>
-                )}
-                {!sold && !archived && (
-                  <>
-                    <button onClick={() => { setMenuOpen(false); onStatus("sold"); }} className="w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors"><DollarSign size={13} className="text-muted" /> Mark sold</button>
-                    <button onClick={() => { setMenuOpen(false); onStatus("archived"); }} className="w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors"><Ban size={13} className="text-muted" /> Mark unavailable</button>
-                  </>
-                )}
-                {(sold || archived) && (
-                  <button onClick={() => { setMenuOpen(false); onStatus("available"); }} className="w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors"><RotateCcw size={13} className="text-muted" /> Restore</button>
-                )}
-                {storeUrl && lot.status !== "archived" && (
-                  <button onClick={() => { setMenuOpen(false); onCopyStoreLink(); }} className="w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors"><Link2 size={13} className="text-muted" /> Copy product link</button>
-                )}
-                <div className="my-1 border-t border-line" />
-                <button onClick={() => { setMenuOpen(false); onDelete(); }} className="w-full text-left px-3 py-2 text-[13px] text-danger-ink hover:bg-danger-bg flex items-center gap-2 transition-colors"><Trash2 size={13} /> Delete</button>
-              </div>
-            )}
+      {/* Status, and what is missing */}
+      <div className="flex flex-col items-start gap-1 min-w-0">
+        <StatusPill tone={lotTone(lot.status)}>{archived ? "Unavailable" : lot.status.charAt(0).toUpperCase() + lot.status.slice(1)}</StatusPill>
+        {!archived && !sold && warnings.length > 0 && <StatusPill tone="warning" title={warnings.join(", ")}>{warnings.length} to fix</StatusPill>}
+      </div>
+
+      {/* Units */}
+      <div className="min-w-0">
+        <div className="text-[13px] text-ink tabular-nums truncate" title={units}>{units}</div>
+        {(det.pallets ?? 0) > 0 && <div className="text-[12px] text-muted tabular-nums truncate">{det.pallets} pallet{det.pallets === 1 ? "" : "s"}</div>}
+      </div>
+
+      {/* Price (R-311): the per-unit figure leads; minimum, lot total and pallet price sit under it */}
+      <div className="min-w-0">
+        <div className="flex items-baseline gap-1 min-w-0">
+          <span className={`text-[14px] font-semibold truncate ${isCustom ? "" : "tabular-nums"} ${sold || !price.priced ? "text-muted" : "text-ink"}`} title={price.headline}>{price.headline}</span>
+          {price.unit && <span className="text-[11px] text-muted whitespace-nowrap flex-shrink-0">{price.unit}</span>}
+        </div>
+        {(prevTotal != null || priceUnder) && (
+          <div className="text-[12px] text-muted tabular-nums truncate" title={priceUnder}>
+            {prevTotal != null && !sold && !archived && <><span className="text-success-ink">Reduced</span> <span className="line-through">{fmtAmount(prevTotal)}</span>{priceUnder ? " · " : ""}</>}
+            {priceUnder}
           </div>
         )}
       </div>
 
-      {/* Body */}
-      <div className="p-3.5 flex flex-col flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <h3 className="text-[14px] font-semibold text-ink leading-snug line-clamp-1 group-hover:text-accent transition-colors duration-[140ms]">{lot.name}</h3>
-          <span className="text-[11px] text-muted whitespace-nowrap flex-shrink-0 mt-px tabular-nums">{unitsLabel(lot, cardDet)}</span>
-        </div>
-        {/* Always render (reserve one line) so the price line below sits at the same height on every card. */}
-        <p className="text-[11px] text-muted truncate mt-0.5 min-h-[15px]">{[lot.category, lot.supplier, lot.location].filter(Boolean).join(" · ")}</p>
+      {/* Profit */}
+      <div className="min-w-0">
+        {unitCost > 0 && !isCustom && (
+          <>
+            <div className="text-[13px] text-ink tabular-nums truncate">{fmtAmount(profit)}</div>
+            <div className="text-[12px] text-muted tabular-nums">{marginStr} margin</div>
+          </>
+        )}
+      </div>
 
-        {/* Money block (R-311) — the per-unit price is the headline, the minimum order
-            sits under it and the whole-lot total under that. A lot with one flat rate
-            keeps that figure up top and names what it buys; a custom-priced lot shows its
-            free text verbatim. Profit stays a discreet internal line. */}
-        <div className={`mt-3 ${sold ? "opacity-90" : ""}`}>
-          <div className="flex items-baseline gap-x-1.5 gap-y-0.5 flex-wrap">
-            <div className={`text-[19px] font-semibold ${isCustom ? "leading-snug line-clamp-2" : "tabular-nums leading-none"} ${sold || !price.priced ? "text-muted" : "text-ink"}`}>{price.headline}</div>
-            {price.unit && <span className="text-[10.5px] text-muted">{price.unit}</span>}
-            {prevTotal != null && !sold && !archived && (
-              <StatusPill tone="success">Reduced</StatusPill>
+      {/* Sent toggles — always visible & clickable; tap to mark WhatsApp / Email / Facebook. */}
+      <div className="flex items-center gap-1" onClick={stop}>
+        <button onClick={() => onToggleSent("whatsapp")} title={lot.sent_whatsapp ? "Sent on WhatsApp, tap to unmark" : "Mark sent on WhatsApp"}
+          className={`flex items-center gap-1 text-[11px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_whatsapp ? "text-success-ink bg-success-bg border-success" : "text-muted border-line hover:text-ink-2"}`}>
+          WA {lot.sent_whatsapp && <Check size={10} />}
+        </button>
+        <button onClick={() => onToggleSent("email")} title={lot.sent_email ? "Emailed, tap to unmark" : "Mark emailed"}
+          className={`flex items-center gap-1 text-[11px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_email ? "text-info-ink bg-info-bg border-info" : "text-muted border-line hover:text-ink-2"}`}>
+          Email {lot.sent_email && <Check size={10} />}
+        </button>
+        <button onClick={() => onToggleSent("facebook")} title={lot.sent_facebook ? "Posted to Facebook, tap to unmark" : "Mark posted to Facebook"}
+          className={`flex items-center gap-1 text-[11px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_facebook ? "text-accent bg-accent/10 border-accent/40" : "text-muted border-line hover:text-ink-2"}`}>
+          FB {lot.sent_facebook && <Check size={10} />}
+        </button>
+      </div>
+
+      {/* Time left on the site, or a renew when it has gone stale. R-714: a lot made from a count is held off
+          the storefront until it is sent there, so the clock means nothing yet. */}
+      <div className="min-w-0" onClick={stop}>
+        {det.off_site && !sold && !archived && (
+          <StatusPill tone="warning" title="Made from a pallet count. Tick it and Send to storefront to list it.">Off the storefront</StatusPill>
+        )}
+        {offIn && !det.off_site && (
+          <button onClick={onRenew}
+            title={offIn === "now" ? "Coming off the site now. Renew to keep it up." : `Comes off the site in ${offIn}. Renew to start its time again.`}
+            className="flex items-center gap-1 text-[11px] text-ink-2 bg-surface-2 border border-line px-2 h-6 rounded-full hover:text-ink transition-colors tabular-nums whitespace-nowrap">
+            <Clock size={11} /> {offIn === "now" ? "Coming off" : `Off in ${offIn}`}
+          </button>
+        )}
+        {stale && !offIn && !det.off_site && (
+          <button onClick={onRenew}
+            title={`Last shared ${daysSince(lot.updated_at)} days ago, renew to reset freshness (no email sent).`}
+            className="flex items-center gap-1 text-[11px] text-warning-ink bg-warning-bg border border-warning px-2 h-6 rounded-full hover:opacity-90 transition-opacity whitespace-nowrap">
+            <RefreshCw size={11} /> Renew
+          </button>
+        )}
+      </div>
+
+      {/* Everything else for this one lot */}
+      <div onClick={stop}>
+        <button onClick={openMenu} onMouseDown={stop} title="Actions" aria-label={`Actions for ${lot.name}`} className="ui-ib">
+          <MoreVertical size={15} />
+        </button>
+        {menuAt && createPortal(
+          <div ref={menuRef} style={{ top: menuAt.top, right: menuAt.right }}
+            className="fixed z-50 w-48 bg-surface border border-line rounded-lg shadow-[0_8px_24px_rgba(0,0,0,0.12)] py-1 inv-fade">
+            {!sold && <button onClick={act(onEdit)} className={item}><Pencil size={13} className="text-muted" /> Edit</button>}
+            {!sold && !archived && (
+              <>
+                <button onClick={act(() => window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: [lot.id] })))} className={item}><Send size={13} className="text-muted" /> Share on WhatsApp</button>
+                <button onClick={act(onPostFacebook)} className={item}><Facebook size={13} className="text-muted" /> Post to Facebook</button>
+                <button onClick={act(onBlast)} className={item}><Mail size={13} className="text-muted" /> Email to buyers</button>
+                <div className="my-1 border-t border-line" />
+                <button onClick={act(() => onStatus("sold"))} className={item}><DollarSign size={13} className="text-muted" /> Mark sold</button>
+                <button onClick={act(() => onStatus("archived"))} className={item}><Ban size={13} className="text-muted" /> Mark unavailable</button>
+              </>
             )}
-          </div>
-          {price.moq && <div className="text-[11px] text-muted tabular-nums mt-1">{price.moq}</div>}
-          {(prevTotal != null || price.total || price.pallet) && (
-            <div className="text-[11px] text-muted tabular-nums mt-1 truncate">
-              {prevTotal != null && <span className="line-through">{fmtAmount(prevTotal)}</span>}
-              {prevTotal != null && (price.total || price.pallet) ? " · " : ""}
-              {[price.total, price.pallet].filter(Boolean).join(" · ")}
-            </div>
-          )}
-          {unitCost > 0 && (
-            <div className="text-[11px] text-muted tabular-nums mt-1.5">
-              Profit {fmtAmount(profit)} · {marginStr}
-            </div>
-          )}
-        </div>
-
-        {cardTags.length > 0 && (
-          <div className="flex items-center gap-1 mt-2.5 flex-nowrap overflow-hidden">
-            {cardTags.slice(0, 3).map((t) => (
-              <StatusPill key={t}>{t}</StatusPill>
-            ))}
-            {cardTags.length > 3 && <span className="text-[10px] text-muted whitespace-nowrap flex-shrink-0" title={cardTags.slice(3).join(" · ")}>+{cardTags.length - 3}</span>}
-          </div>
-)}
-
-        {/* Spacer — pushes the toggles + actions to the bottom so they line up across every
-            card no matter how long the name / details / price run above them. */}
-        <div className="flex-1" />
-
-        {/* Sent toggles — always visible & clickable; tap to mark WhatsApp / Email / Facebook. */}
-        <div className="flex items-center gap-1 mt-2.5 pt-2.5 border-t border-line">
-          <button onClick={(e) => { stop(e); onToggleSent("whatsapp"); }} title={lot.sent_whatsapp ? "Sent on WhatsApp, tap to unmark" : "Mark sent on WhatsApp"}
-            className={`flex items-center gap-1 text-[10px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_whatsapp ? "text-success-ink bg-success-bg border-success" : "text-faint border-line hover:text-ink-2"}`}>
-            <MessageCircle size={11} /> WA {lot.sent_whatsapp && <Check size={10} />}
-          </button>
-          <button onClick={(e) => { stop(e); onToggleSent("email"); }} title={lot.sent_email ? "Emailed, tap to unmark" : "Mark emailed"}
-            className={`flex items-center gap-1 text-[10px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_email ? "text-info-ink bg-info-bg border-info" : "text-faint border-line hover:text-ink-2"}`}>
-            <Mail size={11} /> Email {lot.sent_email && <Check size={10} />}
-          </button>
-          <button onClick={(e) => { stop(e); onToggleSent("facebook"); }} title={lot.sent_facebook ? "Posted to Facebook, tap to unmark" : "Mark posted to Facebook"}
-            className={`flex items-center gap-1 text-[10px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_facebook ? "text-accent bg-accent/10 border-accent/40" : "text-faint border-line hover:text-ink-2"}`}>
-            <Facebook size={11} /> FB {lot.sent_facebook && <Check size={10} />}
-          </button>
-          <div className="flex-1" />
-          {offIn && (
-            <button onClick={(e) => { stop(e); onRenew(); }}
-              title={offIn === "now" ? "Coming off the site now. Renew to keep it up." : `Comes off the site in ${offIn}. Renew to start its time again.`}
-              className="flex items-center gap-1 text-[10px] text-ink-2 bg-surface-2 border border-line px-2 h-6 rounded-full hover:text-ink transition-colors tabular-nums whitespace-nowrap">
-              <Clock size={11} /> {offIn === "now" ? "Coming off" : `Off in ${offIn}`}
-            </button>
-          )}
-          {stale && !offIn && (
-            <button onClick={(e) => { stop(e); onRenew(); }}
-              title={`Last shared ${daysSince(lot.updated_at)} days ago, renew to reset freshness (no email sent).`}
-              className="flex items-center gap-1 text-[10px] text-warning-ink bg-warning-bg border border-warning px-2 h-6 rounded-full hover:opacity-90 transition-opacity">
-              <RefreshCw size={11} /> Renew
-            </button>
-          )}
-        </div>
-
-        {/* Send actions — ALWAYS visible so they're easy to see + press without opening the lot. */}
-        {!selectMode && !sold && !archived && (
-          <div onClick={stop} className="flex items-center gap-1.5 mt-2">
-            <button onClick={() => window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: [lot.id] }))} title="Share this lot on WhatsApp"
-              className="flex-1 flex items-center justify-center gap-1 text-[11.5px] font-medium text-success-ink border border-success bg-success-bg hover:opacity-90 h-8 rounded-lg transition-opacity">
-              <Send size={12} /> WhatsApp
-            </button>
-            <button onClick={onPostFacebook} title="Post this lot to your Facebook Page"
-              className="flex-1 flex items-center justify-center gap-1 text-[11.5px] font-medium text-ink-2 border border-line hover:border-accent hover:text-accent h-8 rounded-lg transition-colors">
-              <Facebook size={12} /> Facebook
-            </button>
-            <button onClick={onBlast} title="Email this lot to a buyer segment"
-              className="flex-1 flex items-center justify-center gap-1 text-[11.5px] font-medium bg-accent hover:bg-accent-hover text-on-accent h-8 rounded-lg transition-colors">
-              <Mail size={12} /> Email
-            </button>
-          </div>
+            {(sold || archived) && <button onClick={act(() => onStatus("available"))} className={item}><RotateCcw size={13} className="text-muted" /> Restore</button>}
+            {storeUrl && !archived && <button onClick={act(onCopyStoreLink)} className={item}><Link2 size={13} className="text-muted" /> Copy product link</button>}
+            <div className="my-1 border-t border-line" />
+            <button onClick={act(onDelete)} className="w-full text-left px-3 py-2 text-[13px] text-danger-ink hover:bg-danger-bg flex items-center gap-2 transition-colors"><Trash2 size={13} /> Delete</button>
+          </div>,
+          document.body
         )}
       </div>
     </div>
@@ -1914,7 +1926,11 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
         if (showBrands) detailsObj.show_brands = true;
         if (details0.sold_by_count) detailsObj.sold_by_count = true;
       }
-      const hasDetails = !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
+      // R-714: kept through an edit. off_site holds a lot made from a count off the storefront; from_counts is what
+      // each load's count put in, so bringing that load in again replaces it instead of adding it twice.
+      if (details0.off_site) detailsObj.off_site = true;
+      if (details0.from_counts) detailsObj.from_counts = details0.from_counts;
+      const hasDetails = !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
       const detailsJson = hasDetails ? JSON.stringify(detailsObj) : undefined;
       // Canonicalise on the way out. LocationField already emits the right shape,
       // but a PREFILLED lot (paste-a-load) can reach save without the field ever

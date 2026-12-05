@@ -66,10 +66,11 @@ export interface SendFields {
 }
 
 export const NEED: [keyof SendFields, string][] = [
-  ["pickup_name", "the pickup name"], ["pickup_address", "the pickup address"], ["pickup_phone", "the pickup phone"],
+  ["pickup_name", "the pickup company name"], ["pickup_address", "the pickup address"], ["pickup_phone", "the pickup phone"],
   ["pickup_date", "the pickup day"], ["pickup_window", "the pickup time"], ["bol_to", "who gets the BOL"],
-  ["delivery_name", "the delivery name"], ["delivery_address", "the delivery address"], ["delivery_phone", "the delivery phone"],
-  ["delivery_date", "the delivery day"], ["equipment", "the equipment"],
+  ["delivery_name", "the delivery company name"], ["delivery_address", "the delivery address"], ["delivery_phone", "the delivery phone"],
+  // R-705: the delivery day is never asked for. It depends on when the truck gets there.
+  ["equipment", "the equipment"],
 ];
 /** R-415: the freight only while the team fills it in; otherwise the logistics person does. */
 export const FREIGHT: [keyof SendFields, string][] = [["pallets", "the pallets"], ["weight_lbs", "the weight"], ["dimensions", "the pallet dimensions"]];

@@ -14,6 +14,15 @@ pub type DbPool = Pool<SqliteConnectionManager>;
 static POOL: OnceLock<DbPool> = OnceLock::new();
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// R-701: how many connections the pool may open. It was 8. A command holds one connection and helpers inside it
+/// (`account_alias_map`, `read_setting`, the sync bookkeeping) take a second while it is held, so eight commands
+/// running at once each held one and waited on each other for r2d2's whole 30 seconds; every other command,
+/// those on the window's own thread included, waited behind them, and the app stood still. One sync makes the
+/// Financials screen send about 28 commands at once. Commands run on the async workers (one per processor
+/// core), so far fewer than 64 hold a connection at a time and the last one is never taken. Only 4 are kept open
+/// while idle; the rest open when asked for. Do not lower this without removing the nested checkouts first.
+pub const POOL_SIZE: u32 = 64;
+
 pub fn pool() -> &'static DbPool {
     POOL.get().expect("DB pool not initialized")
 }
@@ -46,7 +55,7 @@ pub fn init_test_store() -> std::sync::MutexGuard<'static, ()> {
         std::fs::create_dir_all(&dir).expect("test dir");
         let manager = SqliteConnectionManager::file(dir.join("clienthub.db"))
             .with_init(|c| c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"));
-        let pool = Pool::builder().max_size(8).build(manager).expect("test pool");
+        let pool = Pool::builder().max_size(POOL_SIZE).min_idle(Some(4)).build(manager).expect("test pool");
         {
             let conn = pool.get().expect("test conn");
             run_migrations(&conn).expect("migrations");
@@ -200,7 +209,8 @@ pub fn init(app: &App) -> Result<()> {
         )
     });
     let pool = Pool::builder()
-        .max_size(8)
+        .max_size(POOL_SIZE)
+        .min_idle(Some(4))
         .build(manager)
         .context("build pool")?;
 
@@ -2894,6 +2904,55 @@ const MIGRATIONS: &[(u32, &str)] = &[
             org_id TEXT NOT NULL DEFAULT 'org_default'
         );
         CREATE INDEX IF NOT EXISTS idx_personal_txns_date ON personal_txns(posted_at);
+        "#,
+    ),
+    (
+        130,
+        // R-701: the bank's own list, kept (bank_line: one row per posted transaction the bank lists, under the
+        // bank's id, with the ledger row it is tied to; a line the bank drops is marked gone, never deleted), and
+        // the proof per account per day (bank_proof). Written by Check against bank (bank_proof.rs). On this
+        // computer only: in neither sync.rs ALLOWED_TABLES nor any snapshot, because the bank's list belongs to
+        // the computer that holds the bank link.
+        r#"
+        CREATE TABLE IF NOT EXISTS bank_line (
+            id TEXT PRIMARY KEY,
+            account TEXT NOT NULL DEFAULT '',
+            posted_at TEXT NOT NULL DEFAULT '',
+            amount REAL NOT NULL DEFAULT 0,
+            direction TEXT NOT NULL DEFAULT '',
+            memo TEXT NOT NULL DEFAULT '',
+            ledger_id TEXT NOT NULL DEFAULT '',
+            exact INTEGER NOT NULL DEFAULT 0,
+            first_seen TEXT NOT NULL DEFAULT '',
+            last_seen TEXT NOT NULL DEFAULT '',
+            gone_at TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_bank_line_account ON bank_line(account, posted_at);
+        CREATE INDEX IF NOT EXISTS idx_bank_line_ledger ON bank_line(ledger_id);
+        CREATE TABLE IF NOT EXISTS bank_proof (
+            account TEXT NOT NULL,
+            day TEXT NOT NULL,
+            proven INTEGER NOT NULL DEFAULT 0,
+            posted INTEGER NOT NULL DEFAULT 0,
+            exact INTEGER NOT NULL DEFAULT 0,
+            missing INTEGER NOT NULL DEFAULT 0,
+            differs INTEGER NOT NULL DEFAULT 0,
+            extra INTEGER NOT NULL DEFAULT 0,
+            taken_back INTEGER NOT NULL DEFAULT 0,
+            drift REAL,
+            detail_json TEXT NOT NULL DEFAULT '[]',
+            checked_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account, day)
+        );
+        "#,
+    ),
+    (
+        131,
+        // R-715: when a load was marked sold out, '' while it is still selling. While set, the units its orders took
+        // less what their buyers came up short by are all it had, and its whole cost is spread over those. Synced
+        // (the server's sync.rs ALTER list adds the same column), so heal generation 21 refreshes warehouse_buys.
+        r#"
+        ALTER TABLE warehouse_buys ADD COLUMN sold_out_at TEXT NOT NULL DEFAULT '';
         "#,
     ),
 ];

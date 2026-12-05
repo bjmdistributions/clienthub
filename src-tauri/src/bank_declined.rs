@@ -265,6 +265,9 @@ pub struct Paired {
     pub tallies: Vec<AccountTally>,
     pub stands: std::collections::HashSet<String>,
     pub since: std::collections::HashMap<String, String>,
+    /// R-701: for each bank transaction (by its place in the list), the ledger row it was held to, if any. Kept in
+    /// `bank_line` so the tie is a stored fact (see bank_proof.rs).
+    pub pairs: Vec<Option<usize>>,
 }
 
 /// R-670 (Jack: "tracking duplicates the best and most effiecient way polssible by actually looking what has been
@@ -302,6 +305,40 @@ pub fn removal_trusted(not_at_bank: usize, posted: usize) -> bool {
 /// not line up (an account under another name), and bringing them all in would double the account.
 pub fn import_trusted(missing: usize, posted: usize) -> bool {
     missing <= std::cmp::max(10, posted / 5)
+}
+
+/// R-701 (Jack, 2026-12-01: "then i get duplicate questions about bringing stuff back"): a posted transaction the
+/// bank lists, whose own id was removed from the books, while the books still hold a row the bank took back for the
+/// same amount, on the same account and the same way, within five days. That removal was the exact-copy clean-up
+/// keeping the taken-back row and deleting the bank's real one (fixed in `bank_dedup::plan`), not a person's choice,
+/// so the transaction is brought back without asking and the booking moves onto it.
+pub fn replaces_taken_back(b: &BankTxn, ledger: &[LedgerTxn]) -> bool {
+    ledger.iter().any(|l| l.retracted && l.account == b.account && l.direction == b.direction
+        && cents(l.amount) == cents(b.amount) && days_apart(&l.date, &b.date) <= 5)
+}
+
+/// R-701 (Jack, 2026-12-02, with his bank's own page beside it: "ecliptr is saying the bank took away this charge but
+/// i see it in my bank account as posted from that date"). For each posted transaction the books lack, the row the
+/// bank took back that is the same payment: same account, direction and amount to the cent, within five days,
+/// nearest day first, each taken-back row answering for one transaction only. The bank's posted list is the fact, so
+/// these come back whatever was answered before: `replaces_taken_back` covered only an id the clean-up had removed
+/// and only while its question was still open, so once he had answered the question ("it is the same one") or
+/// removed the copy by hand, the posted charge never came in and the booked row read "taken back" for good.
+/// Keys are places in `bank`, values places in `ledger`.
+pub fn vouched_by_taken_back(bank: &[BankTxn], ledger: &[LedgerTxn], findings: &[Finding]) -> std::collections::HashMap<usize, usize> {
+    let mut out: std::collections::HashMap<usize, usize> = Default::default();
+    let mut used: std::collections::HashSet<usize> = Default::default();
+    for f in findings {
+        let Finding::Missing { bank: bi, .. } = f else { continue };
+        let b = &bank[*bi];
+        let best = (0..ledger.len())
+            .filter(|li| !used.contains(li))
+            .filter(|&li| { let l = &ledger[li]; l.retracted && l.account == b.account && l.direction == b.direction
+                && cents(l.amount) == cents(b.amount) && days_apart(&l.date, &b.date) <= 5 })
+            .min_by_key(|&li| (days_apart(&ledger[li].date, &b.date), ledger[li].id.clone()));
+        if let Some(li) = best { used.insert(li); out.insert(*bi, li); }
+    }
+    out
 }
 
 pub fn compare_paired(bank: &[BankTxn], ledger: &[LedgerTxn], removed: &std::collections::HashSet<String>,
@@ -372,7 +409,7 @@ pub fn compare_paired(bank: &[BankTxn], ledger: &[LedgerTxn], removed: &std::col
     }
     let stands = ledger.iter().enumerate().filter(|(li, _)| taken[*li]).map(|(_, l)| l.id.clone()).collect();
     let since = earliest.iter().map(|(a, d)| (a.to_string(), d.to_string())).collect();
-    Paired { findings, tallies: tallies.into_values().collect(), stands, since }
+    Paired { findings, tallies: tallies.into_values().collect(), stands, since, pairs: pair }
 }
 
 #[cfg(test)]
@@ -382,6 +419,41 @@ mod tests {
     fn b(id: &str, date: &str, amount: f64, memo: &str) -> BankTxn {
         BankTxn { id: id.into(), account: "Checking ··1111".into(), date: date.into(), amount, direction: "out".into(), memo: memo.into(), cols: Map::new() }
     }
+    #[test]
+    fn a_removed_posted_row_comes_back_when_a_taken_back_row_stands_in_its_place() {
+        // R-701: only a taken-back row of the same amount, account and way, within five days, proves it.
+        let bank = b("btpl_new", "2026-11-10", 265.92, "SAMPLE POWER CO");
+        let mut taken = l("btpl_old", "2026-11-10", 265.92, "SAMPLE POWER CO", "plaid");
+        assert!(!replaces_taken_back(&bank, &[taken.clone()]), "a row the bank still stands behind proves nothing");
+        taken.retracted = true;
+        assert!(replaces_taken_back(&bank, &[taken.clone()]));
+        assert!(!replaces_taken_back(&b("x", "2026-11-10", 265.93, "SAMPLE POWER CO"), &[taken.clone()]), "a cent off");
+        assert!(!replaces_taken_back(&b("x", "2026-11-20", 265.92, "SAMPLE POWER CO"), &[taken.clone()]), "too far apart");
+        let mut other = bank.clone();
+        other.account = "Other \u{00b7}\u{00b7}9999".into();
+        assert!(!replaces_taken_back(&other, &[taken]), "another account");
+    }
+
+    #[test]
+    fn a_posted_charge_the_books_lack_is_vouched_for_by_one_taken_back_row() {
+        // R-701: the bank lists it posted, the books hold only a taken-back row for it. Whether its id was removed
+        // before or never seen makes no difference, and one taken-back row answers for one transaction.
+        let bank = vec![b("btpl_new", "2026-11-10", 150.25, "SAMPLE POWER CO"), b("btpl_new2", "2026-11-12", 150.25, "SAMPLE POWER CO")];
+        let mut taken = l("btpl_old", "2026-11-10", 150.25, "SAMPLE POWER CO", "plaid");
+        taken.retracted = true;
+        let ledger = vec![taken];
+        for removed in [none(), ["btpl_new".to_string()].into_iter().collect()] {
+            let (f, _) = compare(&bank, &ledger, &removed, &fed());
+            let v = vouched_by_taken_back(&bank, &ledger, &f);
+            assert_eq!(v.len(), 1, "one taken-back row, one transaction");
+            assert_eq!(v.get(&0), Some(&0), "the nearest day");
+        }
+        // A row the bank still stands behind is paired, so nothing is missing and nothing is vouched.
+        let open = vec![l("btpl_old", "2026-11-10", 150.25, "SAMPLE POWER CO", "plaid")];
+        let (f, _) = compare(&bank[..1], &open, &none(), &fed());
+        assert!(vouched_by_taken_back(&bank[..1], &open, &f).is_empty());
+    }
+
     fn l(id: &str, date: &str, amount: f64, memo: &str, source: &str) -> LedgerTxn {
         LedgerTxn { id: id.into(), account: "Checking ··1111".into(), date: date.into(), amount, direction: "out".into(), memo: memo.into(), source: source.into(), pending: false, retracted: false, pa: "link1".into() }
     }

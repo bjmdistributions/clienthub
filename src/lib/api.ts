@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { shareReads } from "./shareReads";
 import { localDay } from "./format";
 import { queryText } from "./logisticsCarriers";
 import { bolPdfPath } from "./logisticsBols";
@@ -9,6 +10,9 @@ import type { ItemCode, Resolved } from "./receive";
 import type { Floor, FloorList, FloorShape, PalletSpot } from "./floor";
 import type { BuyTake } from "./buyPay";
 import type { DealLegs } from "./dealLegs";
+
+// R-701: the same read asked for at once is made once (see shareReads).
+const invoke = shareReads(tauriInvoke);
 
 // R-263: the lead-programme commands (call_requests, notifications, lead_clicks)
 // are server-proxied and don't exist until Pass 2. Every wrapper below routes
@@ -231,6 +235,8 @@ export interface BankDeclined {
   direction: "in" | "out";
   description: string;
   matched: string[];
+  /** R-701: the rows in the books this question is about (open rows only). */
+  in_books?: { id: string; account_id: string; posted_at: string; amount: number; direction: string; description: string; category: string; booked: boolean; pending: boolean; retracted: boolean }[];
   bank: {
     posted_at?: string; amount?: number; direction?: string; description?: string; removed_before?: boolean;
     fields?: ("date" | "amount" | "direction" | "memo")[];
@@ -340,7 +346,9 @@ export interface LeadNotification {
     // R-493: a new bank row a Plaid sync brought in (title "New deposit" or "New charge", body the amount).
     | "bank_txn"
     // R-496: a deal was completed (title "Deal completed", payload carries the deal and its invoice number).
-    | "deal_complete";
+    | "deal_complete"
+    // R-709: the team passed another hundred completed deals (title "300 deals closed", payload carries the number).
+    | "deal_milestone";
   title: string;
   body: string;
   payload_json: string | null;
@@ -1166,6 +1174,8 @@ export interface BankBalance {
   checked?: boolean | null;
   /** R-688: the computer that feeds and checks this account, when it is not this one (then `drift` is null). */
   checked_on?: string | null;
+  /** R-701: the latest saved proof against the bank's own list, when this computer made one. */
+  proof?: import("./bankProof").BankProof | null;
 }
 
 /** R-678: how he has set an account's card to look, by account key; a missing field is the bank's own. */
@@ -2447,6 +2457,10 @@ export interface LotDetails {
   show_brands?: boolean;
   /** R-569: the count reached 0 and marked it sold; pairs coming back make it available. */
   sold_by_count?: boolean;
+  /** R-714: made from a pallet count and kept off the storefront until Send to storefront. */
+  off_site?: boolean;
+  /** R-714: what each load's count put in (count_core::lot_details_after), so a load brought in again replaces it. */
+  from_counts?: unknown[];
   // Volume price breaks, ascending, per-unit prices. Absent on a lot that sells at one
   // price. See LotPriceTier for why the last row needs no upper bound.
   price_tiers?: LotPriceTier[] | null;
@@ -3383,7 +3397,7 @@ export type BuyKind = "goods" | "ship" | "refund";
 /** R-596: one line of a supplier's invoice. */
 export interface InvoiceLine { what: string; qty: number; price: number }
 /** R-596: where a purchase order stands, read from facts and never set by hand. */
-export type PurchaseState = "ordered" | "on_truck" | "received" | "refund_owed" | "done";
+export type PurchaseState = "ordered" | "on_truck" | "received" | "refund_owed" | "done" | "sold_out";
 export interface BuyInput {
   item_id?: string; load_id?: string; name?: string; supplier_id?: string; supplier_name?: string;
   units_bought?: number; goods_total?: number; ship_total?: number; notes?: string;
@@ -3417,6 +3431,9 @@ export interface BuyOrder {
   other_cost: number; refunds: number; made: number; created_at: string;
   /** R-576: the buy's line as it stands on the deal now (0 when it is not there) and what the buy says it should be. */
   on_deal: number; wanted: number;
+  /** R-715: the units its buyer came up short by, counted while the load is (or would be) sold out, and whether its deal
+   *  has a refund. Additive: absent from an older desktop's reply. */
+  short?: number; refunded?: boolean;
 }
 export interface BuyPayment {
   txn_id: string; kind: BuyKind; amount: number; posted_at: string; name: string; cash: boolean; booked_here: number; booked_elsewhere: number;
@@ -3441,11 +3458,15 @@ export interface BuyDetail {
     /** R-596 */
     invoice_no: string; invoice_date: string; lines: InvoiceLine[]; units_received: number | null; received_at: string;
     refund_owed_typed: number | null; manifest_name: string; from_deal_id: string; state: PurchaseState;
+    /** R-715: when the load was marked sold out, "" while it is still selling. */
+    sold_out_at?: string;
   };
   rollup: BuyRollup; unit_goods: number; unit_ship: number; unit_markup: number; trucks: TruckRow[]; truck_cost: TruckCost;
   orders: BuyOrder[]; payments: BuyPayment[];
   missing: { invoice_id: string; number: string; count: number; own_cost: boolean }[];
   in_step: boolean; can_book_bank?: boolean;
+  /** R-715: why the load cannot be marked sold out, on a sold-out read or a preview. */
+  sold_out_error?: string | null;
 }
 /** R-552: a buy a payment can be tied to, with what each leg cost and what is booked on it. */
 export interface BuyChoice {
@@ -3657,6 +3678,9 @@ export interface RetractedRow {
   booked: boolean;
   cancelled: boolean;
   matches: RetractedMatch[];
+  /** R-701: no posted copy of the same amount, so the posted rows on the account around then that could be it
+   *  under its final amount, closest amount first. Empty when `matches` is not. Absent from an older build. */
+  candidates?: RetractedMatch[];
 }
 /** R-614: one booking moved off a bank row onto another copy of the same payment, from this computer's backups. */
 export interface MovedBooking {
@@ -4269,6 +4293,12 @@ export interface FreightDraft {
   updated_by_name: string;
   files: { id: string; name: string; mime: string; size: number }[];
 }
+/** R-704: one load saved before it was sent, as the Drafts list on Logistics shows it. `key` is what the draft calls
+ *  take ("new", a deal's id or a buy's id); `label` is the deal's invoice number or the buy's name. */
+export interface FreightDraftRow {
+  key: string; kind: "new" | "deal" | "buy"; label: string; updated_at: string; updated_by_name: string;
+  pickup_name: string; pickup_address: string; delivery_name: string; delivery_address: string; pickup_date: string;
+}
 /** R-551: where a buy's trucks go (the supplier is the pickup, the company the delivery). */
 export type BuyPrefill = Omit<FreightPrefill, "pickup_options">;
 
@@ -4463,6 +4493,39 @@ function dealFilesRequest<T>(method: string, path: string, body?: unknown): Prom
 export const DEFAULT_READ_OPTIONS: ManifestReadOptions = { pages: null, sections_off: [], columns: null, rules: [], resolve_only: false };
 
 /** R-566: a mass edit. Absent = leave as is; expire_days 0 = stays up, n = off n days from today (a renewal). */
+// R-714: count_core.rs, as the screens read it.
+export interface CountBox { pallet: number; number: number; qty: number; what: string; part: number }
+export interface CountPalletSum { part: number; pallet: number; boxes: number; units: number; items: string[] }
+export interface CountRead { layout: string; boxes: CountBox[]; pallets: CountPalletSum[]; units: number; warnings: string[] }
+/** R-716: where one pallet of the sheet goes: a load ("" leaves it out) and the pallet of that load it fills. */
+export interface CountAllot { part: number; pallet: number; load_id: string; to: number }
+/** R-716: a load a sheet's pallet can go on, with its pallets and which stand on the map. */
+export interface CountTarget { id: string; name: string; pallets: { number: number; location: string; on_map: boolean; boxes: number }[] }
+export interface CountReadAnswer {
+  read: CountRead; new_lines: number; replaces: number;
+  allot: CountAllot[]; loads: CountTarget[]; clash: string; moves: number;
+}
+export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number; moved: number; loads: { id: string; name: string }[] }
+export interface CountPlan { joins: Record<string, string>; names: Record<string, string> }
+export interface CountProduct {
+  key: string; name: string; members: string[]; options: string[];
+  variants: { values: string[]; qty: number }[];
+  items: { line_id: string; what: string; v: Record<string, string>; qty: number; boxes: number }[];
+  qty: number; boxes: number;
+}
+export interface CountProductsAnswer {
+  load: string; products: { product: CountProduct; into: { id: string; name: string } | null }[];
+  /** R-717: what the load cost (goods less refunds plus shipping in), the units counted on it, and its cost a unit. */
+  cost: { load: number; units: number; unit: number | null };
+}
+export interface CountInventoryAnswer { made: number; added: number; taken_back: number; lots: string[] }
+export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number }
+export interface StockProduct {
+  name: string; lot_id: string; listing: string; unit_price: number; photo: string; qty: number; boxes: number;
+  variants: { label: string; qty: number; places: StockPlace[] }[];
+}
+export interface WarehouseStock { products: StockProduct[]; older: { name: string; kind: string; units: number }[]; units: number; boxes: number }
+
 export interface LotBulkEditFields {
   expire_days?: number;
   category?: string;
@@ -4471,6 +4534,8 @@ export interface LotBulkEditFields {
   location?: string;
   condition?: string;
   supplier?: string;
+  /** R-714: true sends a lot kept off the storefront to it (a renewal), false keeps it off. */
+  on_site?: boolean;
 }
 
 export const api = {
@@ -4715,6 +4780,15 @@ export const api = {
   /** R-648: a load (`buyId`) put on pallets by Receive a load: how many and where they stand, on the map. */
   createLoadPallets: (name: string, buyId: string, pallets: number, location?: string) =>
     invoke<LoadDetail>("create_load_pallets", { name, buyId, pallets, location: location ?? null }),
+  /** R-711: a load's pallets (`buy_id`) take that load's order as their lines, to be counted box by box. Answers with the lines. */
+  syncOrderLines: (loadId: string) => invoke<LoadDetail>("sync_order_lines", { loadId }),
+  // R-714: a pallet count into a load's boxes and Inventory, and Warehouse > Stock.
+  countRead: (loadId: string, rows: string[][], allot?: CountAllot[]) => invoke<CountReadAnswer>("count_read", { loadId, rows, allot: allot ?? null }),
+  countBoxes: (loadId: string, rows: string[][], allot: CountAllot[]) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows, allot }),
+  countProducts: (loadId: string, plan: CountPlan) => invoke<CountProductsAnswer>("count_products", { loadId, plan }),
+  countInventory: (loadId: string, plan: CountPlan, leaveOut: string[], newKeys: string[]) =>
+    invoke<CountInventoryAnswer>("count_inventory", { loadId, plan, leaveOut, new: newKeys }),
+  warehouseStock: () => invoke<WarehouseStock>("warehouse_stock"),
   updateWarehouseLoad: (id: string, patch: { name?: string; notes?: string; archived?: boolean; unit?: "pairs" | "units" }) =>
     invoke<LoadDetail>("update_warehouse_load", { id, name: patch.name ?? null, notes: patch.notes ?? null, archived: patch.archived ?? null, unit: patch.unit ?? null }),
   addWarehouseLoadLine: (id: string, line: NewLine) => invoke<LoadDetail>("add_warehouse_load_line", { id, line }),
@@ -4793,6 +4867,11 @@ export const api = {
     invoke<BuyDetail>("update_warehouse_buy_order", { id, orderId, goodsTyped: patch.goodsTyped ?? null, clearTyped: patch.clearTyped ?? null, undone: patch.undone ?? null }),
   addMissingWarehouseBuyOrders: (id: string) => invoke<BuyDetail>("add_missing_warehouse_buy_orders", { id }),
   applyWarehouseBuy: (id: string) => invoke<BuyDetail>("apply_warehouse_buy", { id }),
+  /** R-715: the load as it would read marked sold out, with the shorts typed on the screen (by order id). Writes nothing. */
+  previewWarehouseBuySoldOut: (id: string, shorts: Record<string, number>) => invoke<BuyDetail>("preview_warehouse_buy_sold_out", { id, shorts }),
+  /** R-715: mark the load sold out (each order's cost written at the exact cost a unit), or reopen it with `soldOut` false. */
+  markWarehouseBuySoldOut: (id: string, soldOut: boolean, shorts?: Record<string, number>) =>
+    invoke<BuyDetail>("mark_warehouse_buy_sold_out", { id, soldOut, shorts: shorts ?? null }),
   /** R-576: take a buy's line off its deal by putting the order's pairs back on the delivery. */
   putBackBuyOrder: (id: string, orderId: string) => invoke<BuyDetail>("put_back_buy_order", { id, orderId }),
   warehouseImportPreview: (rows: string[][], mapping: Mapping) => invoke<ImportResult>("warehouse_import_preview", { rows, mapping }),
@@ -4970,11 +5049,11 @@ export const api = {
     linkBuy: (id: string, buyId: string) =>
       logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/buy`, { buy_id: buyId }),
     /** R-584: New load, a quote for a load with no deal behind it. Needs deal edit access and the org's setting on. */
-    createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
+    createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean; draftSlot?: string }) =>
       logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", {
         today: localDay(), ...fields,
         // R-692: sent from this person's saved New load draft.
-        ...(opts?.fromDraft ? { from_draft: true } : {}),
+        ...(opts?.fromDraft ? { from_draft: true, ...(opts.draftSlot ? { draft_slot: opts.draftSlot } : {}) } : {}),
       }),
     /** "Send to logistics": needs deal edit access. Names and addresses left out are prefilled. */
     create: (dealFlowId: string, fields: FreightBookingPatch, opts?: { fromDraft?: boolean }) =>
@@ -4986,6 +5065,8 @@ export const api = {
     /** R-651: the deal's saved Send to logistics form (null when there is none), kept on the server for every device.
      *  R-692: the key is a deal's id, a buy's id, or "new" for this person's New load. */
     drafts: {
+      /** R-704: every draft this person can open again, newest first. */
+      list: () => logisticsRequest<{ drafts: FreightDraftRow[] }>("GET", "/api/logistics/drafts"),
       get: (dealFlowId: string) =>
         logisticsRequest<{ draft: FreightDraft | null }>("GET", `/api/logistics/drafts/${encodeURIComponent(dealFlowId)}`),
       save: (dealFlowId: string, body: object) =>

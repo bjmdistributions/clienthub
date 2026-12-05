@@ -15,6 +15,8 @@ import TierBadge from "./TierBadge";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
 import DealLabelsModal, { LabelFocus } from "./DealLabelsModal";
+import { openBuyInDealFlow } from "../lib/buyLoads";
+import { dayWord, loadResults, loadTotals, type LoadResult } from "../lib/purchases";
 import { Button, Kpi, MonoAreaChart, PageActions, Tabs } from "./ui";
 
 // ─── Chart colours (R-583) ─────────────────────────────────────────
@@ -893,6 +895,10 @@ export default function AnalyticsView() {
           />
           <div className="hsep" />
 
+          {/* ── R-715: every load marked sold out, and what it made ── */}
+          <SoldOutLoads />
+          <div className="hsep" />
+
           {/* ── R-402: what sells, by category and by brand ──────── */}
           <Cols
             a={<LabelCard kind="category" labels={labels} metric={catMetric} setMetric={setCatMetric}
@@ -1064,6 +1070,68 @@ export default function AnalyticsView() {
     </>
   );
 }
+
+// ─── R-715: loads marked sold out ─────────────────────────────────
+
+/** Every load marked sold out (Warehouse, Loads, Mark it all sold): what it cost with its shipping in, what its invoices sold
+ *  for and what it made. All time, not the date range: a load closes when its last unit sells, not on one day. */
+function SoldOutLoads() {
+  const [rows, setRows] = useState<LoadResult[] | null>(null);
+  useEffect(() => {
+    let gone = false;
+    api.listWarehouseBuys().then((v) => { if (!gone) setRows(loadResults(v.purchases ?? [])); }).catch(() => { if (!gone) setRows([]); });
+    return () => { gone = true; };
+  }, []);
+  const t = loadTotals(rows ?? []);
+  return (
+    <>
+      <Block className={rows && rows.length > 0 ? "!pb-2" : ""}>
+        <Head title="Loads"
+          sub={rows === null ? "Loading…" : rows.length ? `${plural1(t.loads, "load")} marked sold out, all time` : "A load shows here once it is marked sold out in Warehouse, Loads"} />
+        {rows && rows.length > 0 && (
+          <div className="grid grid-cols-2 min-[900px]:grid-cols-4 gap-x-10 gap-y-4 mt-4 max-w-[860px]">
+            <Fig label="Paid, with shipping in" value={fmtAmount(t.paid)} />
+            <Fig label="Sold for" value={fmtAmount(t.sales)} />
+            <Fig label="Made" value={signed(t.made)} tone={t.made >= 0 ? "up" : "down"} />
+            <Fig label="Margin" value={t.margin === null ? "-" : `${(t.margin * 100).toFixed(1)}%`} />
+          </div>
+        )}
+      </Block>
+      {rows && rows.length > 0 && <LoadsTable rows={rows} />}
+    </>
+  );
+}
+
+const LoadsTable = memo(function LoadsTable({ rows }: { rows: LoadResult[] }) {
+  return (
+    <div className="overflow-x-auto overflow-y-auto max-h-[460px] px-1.5 pb-4">
+      <table className="ui-table ui-table-click min-w-[760px]">
+        <thead>
+          <tr>
+            {["Load", "Sold out"].map((h) => <th key={h} className="sticky top-0 z-[2] bg-surface">{h}</th>)}
+            {["Units", "Paid", "Sold for", "Made", "Margin"].map((h) => <th key={h} className="r sticky top-0 z-[2] bg-surface">{h}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((x) => (
+            <tr key={x.id} onClick={() => openBuyInDealFlow(x.id)} title="Open this load">
+              <td>
+                <div className="truncate max-w-[260px]">{x.supplier_name || x.name}</div>
+                <div className="text-[12px] text-muted truncate max-w-[260px]">{x.invoice_no ? `Invoice ${x.invoice_no}` : x.supplier_name ? x.name : ""}</div>
+              </td>
+              <td className="text-muted tabular-nums whitespace-nowrap">{dayWord(x.day)}</td>
+              <td className="r tabular-nums">{Math.round(x.units).toLocaleString("en-US")}</td>
+              <td className="r text-muted">{fmtAmount(x.paid)}</td>
+              <td className="r">{fmtAmount(x.sales)}</td>
+              <td className={`r font-medium ${pnTone(x.made)}`}>{signed(x.made)}</td>
+              <td className="r tabular-nums text-muted">{x.margin === null ? "-" : `${(x.margin * 100).toFixed(1)}%`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+});
 
 // ─── Tables (memoised: a tab flip or a hover elsewhere must not rebuild hundreds of rows) ─────────
 

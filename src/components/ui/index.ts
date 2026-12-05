@@ -12,3 +12,5 @@ export { default as MonoAreaChart } from "./MonoAreaChart";
 export type { MonoAreaChartProps } from "./MonoAreaChart";
 export { useCountUp, prefersReducedMotion, easeOutQuart } from "./motion";
 export { compact, mono, niceMax } from "./chartMath";
+export { default as AddressInput } from "./AddressInput";
+export type { AddressInputProps } from "./AddressInput";

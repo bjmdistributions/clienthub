@@ -24,7 +24,7 @@ describe("needsYou", () => {
     const items = needsYou(pairs, [taken("r1", { matches: [posted("p1")] }), taken("r2", { cancelled: true })],
       [held("d1", "differs", { bank: { ledger: { posted_at: "2026-10-02", amount: 300, direction: "out", description: "CITY UTIL" }, amount: 310 } }), held("d2", "not_at_bank")]);
     expect(items.map((i) => i.question)).toEqual([
-      "Is the posted charge the same payment?", "Your bank cancelled this charge", "One payment or two?",
+      "Is the posted charge the same payment?", "Your bank took this charge back", "One payment or two?",
       "Your bank shows this one differently", "Your books have this and your bank does not list it",
     ]);
     expect(items.every((i) => i.answers.length <= 2)).toBe(true);
@@ -32,8 +32,20 @@ describe("needsYou", () => {
     expect(items[2].answers.map((a) => a.label)).toEqual(["One payment", "Two payments"]);
     expect(items[3].lines.map((l) => l.tag)).toEqual(["Your books", "Your bank"]);
     // Taking a transaction off the books is always a second click.
-    expect(items[1].answers[0].confirm).toBe(true);
+    expect(items[1].answers.map((x) => [x.id, !!x.confirm])).toEqual([["recheck", false], ["remove", true]]);
     expect(items[4].answers[0].confirm).toBe(true);
+  });
+
+  it("never says cancelled: a charge with no copy of the same amount shows the posted charges that could be it (R-701)", () => {
+    const tip = { ...posted("p9"), amount: 60 };
+    const stuck = { ...posted("p8", "The posted copy is already linked to a different deal."), amount: 71 };
+    const [n] = needsYou([], [taken("r3", { cancelled: true, candidates: [tip, stuck] })], []);
+    expect(n.question).toBe("Which posted charge replaced this one?");
+    expect(n.lines.map((l) => [l.tag, l.amount])).toEqual([["Taken back", 50], ["Posted", 60], ["Posted", 71]]);
+    expect(n.answers.map((x) => x.id)).toEqual(["swap:p9", "none"]);
+    expect(n.answers.some((x) => x.confirm)).toBe(false);
+    expect(n.blocked).toContain("different deal");
+    expect(JSON.stringify(needsYou([], [taken("r4", { cancelled: true })], []))).not.toMatch(/cancelled|did not move/);
   });
 
   it("leaves out what needs nothing from a person", () => {
@@ -68,6 +80,29 @@ describe("the books status strip", () => {
     expect(fixedSentence({ imported: 1, amended: 0, removed: 0, moved: 0, two_payments: 0, copies: 0, agreed: 0 })).toBe("The last check brought in 1 transaction.");
     expect(fixedSentence({ imported: 3, amended: 0, removed: 1, moved: 2, two_payments: 0, copies: 1, agreed: 0 }))
       .toBe("The last check brought in 3 transactions, removed 2 copies and moved 2 bookings to the posted charge.");
+  });
+});
+
+describe("R-701 a question shows the row in the books it is about", () => {
+  const inBooks = { id: "x1", account_id: "Checking ··1111", posted_at: "2026-10-02", amount: 310, direction: "out", description: "CITY UTILITIES PENDING", category: "utilities", booked: true, pending: false, retracted: true };
+  it("puts the row in the books under the bank's row, with its day, amount and what it is", () => {
+    for (const reason of ["copy", "held_reference", "feed_statement_twin", "statement_feed_twin", "missing", "change_unknown"] as const) {
+      const [n] = needsYou([], [], [held("d1", reason, { in_books: [inBooks] })]);
+      expect(n.lines.map((l) => l.tag)).toEqual(["Your bank", "Your books"]);
+      expect(n.lines[1]).toMatchObject({ date: "2026-10-02", amount: 310, description: "CITY UTILITIES PENDING" });
+      expect(n.lines[1].note).toBe("Booked as utilities · taken back by the bank");
+      expect(n.detail).toContain("shown under it");
+    }
+  });
+  it("says so plainly when the books have nothing like it, and never claims a copy", () => {
+    const [n] = needsYou([], [], [held("d1", "copy", { in_books: [] })]);
+    expect(n.question).toBe("Your bank lists this and your books have nothing like it");
+    expect(n.lines.length).toBe(1);
+    expect(n.answers[0]).toMatchObject({ id: "import", label: "Bring it in" });
+  });
+  it("shows the amount on both rows of a pair", () => {
+    const [n] = needsYou([{ keep: row("a"), extra: row("b", { amount: 80 }), reason: "different_text", gap_days: 2, automatic: false }], [], []);
+    expect(n.lines.map((l) => l.amount)).toEqual([80, 80]);
   });
 });
 

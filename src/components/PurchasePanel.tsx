@@ -15,6 +15,8 @@ import { csvRowCount, dayWord, receivedProblem, STATE_TONE, STATE_WORD } from ".
 import { useSessionMe } from "../lib/useSessionMe";
 import { MoneyPicture, Notice, OrderRow, PayPicker, Payments, RemoveBuy, Tile } from "./BuyPanel";
 import BuyShipping from "./BuyShipping";
+import CountImport from "./CountImport";
+import LoadSoldOut from "./LoadSoldOut";
 import NumberInput from "./NumberInput";
 import PurchaseForm from "./PurchaseForm";
 import StatusPill from "./StatusPill";
@@ -23,18 +25,22 @@ import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } 
 
 type Run = (key: string, f: () => Promise<BuyDetail | void>) => Promise<void>;
 
-export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRemoved, onShowPallets, onAddManifest }: {
+export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRemoved, onShowPallets, onAddManifest, onCountBoxes }: {
   buyId: string; onChanged?: () => void; onOpenWarehouse?: (d: BuyDetail) => void; onRemoved: () => void;
   /** R-648: show this load's pallets on the map (Warehouse > Map). */
   onShowPallets?: (loadId: string) => void;
   /** R-648: import this load's manifest box by box, from inside the Warehouse (else it goes there). */
   onAddManifest?: (b: { id: string; name: string }) => void;
+  /** R-711: count this load's pallets box by box from its order (the delivery holding its pallets). */
+  onCountBoxes?: (loadId: string) => void;
 }) {
   const me = useSessionMe();
   const numbers = canSeePayments(me);
   const [d, setD] = useState<BuyDetail | null | undefined>(undefined);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // R-711: what the boxes on its pallets hold, offered as the count.
+  const [boxed, setBoxed] = useState(0);
 
   const load = useCallback(async () => {
     try { setD(await api.getWarehouseBuy(buyId)); }
@@ -113,13 +119,13 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
       )}
 
       <InvoiceCard d={d} numbers={numbers} />
-      <ReceivedCard d={d} canEdit={canEdit} busy={busy} run={run} />
+      <ReceivedCard d={d} canEdit={canEdit} busy={busy} run={run} boxed={boxed} />
       <RefundCard d={d} numbers={numbers} canEdit={canEdit} busy={busy} run={run} />
 
       {numbers && <Payments d={d} busy={busy} run={run} />}
       <BuyShipping d={d} numbers={numbers} onChanged={load} />
 
-      <Pallets buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} />
+      <Pallets buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} />
 
       {b.on_the_way ? (
         // R-648: boxes are never needed. Importing a manifest box by box stays one quiet line away.
@@ -166,6 +172,8 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
         )}
       </div>
 
+      <LoadSoldOut d={d} numbers={numbers} canEdit={canEdit} onChanged={changed} />
+
       {canRemove && <RemoveBuy id={b.id} onRemoved={onRemoved} />}
       {b.notes && <p className="text-[12.5px] text-muted">Notes: {b.notes}</p>}
     </div>
@@ -174,12 +182,16 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
 
 /** R-648: the pallets the load stands on (made by Receive a load, a delivery that holds only them), shown on the map; or,
  *  when it has none, Put it on pallets, asked the same way. */
-function Pallets({ buyId, name, canEdit, onShow }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void }) {
+function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void;
+  /** R-711: open the pallets to count them box by box; and what their boxes hold, told to the page. */
+  onCount?: (loadId: string) => void; onBoxed?: (units: number) => void }) {
   const [held, setHeld] = useState<LoadDetail | null | undefined>(undefined);
   const [asking, setAsking] = useState(false);
   const [count, setCount] = useState(0);
   const [spot, setSpot] = useState("");
   const [busy, setBusy] = useState(false);
+  // R-714: bring in a count sheet, or put what the boxes hold in Inventory.
+  const [importing, setImporting] = useState<"sheet" | "products" | null>(null);
   const read = useCallback(async () => {
     try {
       const mine = (await api.listWarehouseLoads()).find((l) => l.buy_id === buyId && !l.archived);
@@ -187,9 +199,12 @@ function Pallets({ buyId, name, canEdit, onShow }: { buyId: string; name: string
     } catch { setHeld(null); }
   }, [buyId]);
   useEffect(() => { read(); }, [read]);
+  const boxedUnits = held ? held.tally.totals.received : 0;
+  useEffect(() => { onBoxed?.(boxedUnits); }, [boxedUnits, onBoxed]);
   if (held === undefined) return null;
   const pallets = held ? held.pallets.filter((p) => p.recorded) : [];
   const places = [...new Set(pallets.map((p) => p.location).filter(Boolean))];
+  const boxes = held ? held.cases.filter((c) => c.kind !== "loose").length : 0;
   const save = async () => {
     if (!(count >= 1 && count <= 60)) { toast("Say how many pallets, 1 to 60.", "error"); return; }
     setBusy(true);
@@ -204,11 +219,20 @@ function Pallets({ buyId, name, canEdit, onShow }: { buyId: string; name: string
           <div className="text-[13px] font-semibold text-ink">Pallets</div>
           <p className="text-[12.5px] text-muted mt-0.5">
             {held ? `On ${pallets.length} ${pallets.length === 1 ? "pallet" : "pallets"}${places.length ? `, at ${places.join(", ")}` : ""}.` : "Not on pallets. It sits loose, so it is not on the map."}
+            {held && boxedUnits > 0 && ` ${n0(boxedUnits)} ${boxedUnits === 1 ? "unit" : "units"} counted in ${n0(boxes)} ${boxes === 1 ? "box" : "boxes"}.`}
           </p>
         </div>
-        {held && onShow && <button type="button" onClick={() => onShow(held.load.id)} className={WH_BTN_SECONDARY}>Show on the map</button>}
+        {held && (onShow || onCount || canEdit) && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {onCount && <button type="button" onClick={() => onCount(held.load.id)} className={WH_BTN_SECONDARY} title="Say how many boxes are on each pallet and what is in each box, from the order's lines">Count box by box</button>}
+            {canEdit && <button type="button" onClick={() => setImporting("sheet")} className={WH_BTN_SECONDARY} title="Put a pallet count you kept on a spreadsheet on this load's boxes">Bring in a count</button>}
+            {canEdit && boxedUnits > 0 && <button type="button" onClick={() => setImporting("products")} className={WH_BTN_SECONDARY} title="Put what the boxes hold in Inventory, the same product with its sizes and colours together">Put in Inventory</button>}
+            {onShow && <button type="button" onClick={() => onShow(held.load.id)} className={WH_BTN_SECONDARY}>Show on the map</button>}
+          </div>
+        )}
         {!held && canEdit && !asking && <button type="button" onClick={() => setAsking(true)} className={WH_BTN_SECONDARY}>Put it on pallets</button>}
       </div>
+      {held && importing && <CountImport loadId={held.load.id} start={importing} onClose={() => setImporting(null)} onSaved={read} />}
       {asking && (
         <div className="flex items-end gap-3 flex-wrap mt-3">
           <label className="block">
@@ -264,7 +288,9 @@ function InvoiceCard({ d, numbers }: { d: BuyDetail; numbers: boolean }) {
 }
 
 /** What was counted in, and the day. The day is always asked for. Attaching the manifest keeps only its file name. */
-function ReceivedCard({ d, canEdit, busy, run }: { d: BuyDetail; canEdit: boolean; busy: string | null; run: Run }) {
+function ReceivedCard({ d, canEdit, busy, run, boxed = 0 }: { d: BuyDetail; canEdit: boolean; busy: string | null; run: Run;
+  /** R-711: the units the boxes on its pallets hold, offered as the count (the day is still asked). */
+  boxed?: number }) {
   const b = d.buy;
   const r = d.rollup;
   const [open, setOpen] = useState(false);
@@ -316,6 +342,12 @@ function ReceivedCard({ d, canEdit, busy, run }: { d: BuyDetail; canEdit: boolea
           The file has {n0(fromFile)} rows.
           <button type="button" className="text-accent-hover hover:underline" onClick={() => { setUnits(fromFile); setDay(b.received_at); setOpen(true); }}>Use {n0(fromFile)} as the count</button>
           <button type="button" className="text-muted hover:text-ink-2" onClick={() => setFromFile(null)}>No thanks</button>
+        </div>
+      )}
+      {canEdit && boxed > 0 && boxed !== b.units_received && !open && fromFile == null && (
+        <div className="mt-2 text-[12.5px] text-ink-2 flex items-center gap-2 flex-wrap">
+          The boxes on its pallets hold {n0(boxed)} {boxed === 1 ? "unit" : "units"}.
+          <button type="button" className="text-accent-hover hover:underline" onClick={() => { setUnits(boxed); setDay(b.received_at); setOpen(true); }}>Use {n0(boxed)} as the count</button>
         </div>
       )}
       {open && (

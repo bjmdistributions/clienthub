@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, X } from "lucide-react";
 import StatusPill from "./StatusPill";
-import { PageActions, Tabs, useCountUp } from "./ui";
+import { AddressInput, PageActions, Tabs, useCountUp } from "./ui";
 import ColdCallsMap from "./ColdCallsMap";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
 import { toast } from "./Toast";
@@ -1537,7 +1537,7 @@ function SettingsOverlay({ settings, onClose, onSaved }: { settings: LeadList["s
         </div>
         <div><label className={label}>Your name</label><input value={f.from_name} onChange={(e) => setF({ ...f, from_name: e.target.value })} className={field} />
           <p className="text-[12px] text-muted mt-1">Shown as the sender, and used where an email says {"{from_name}"}.</p></div>
-        <div><label className={label}>Business address</label><input value={f.address_line} onChange={(e) => setF({ ...f, address_line: e.target.value })} className={field} placeholder="Company, street, city, state" />
+        <div><label className={label}>Business address</label><AddressInput suggest={false} value={f.address_line} onChange={(v) => setF((x) => ({ ...x, address_line: v }))} className={field} placeholder="Company, street, city, state ZIP" />
           <p className="text-[12px] text-muted mt-1">Every cold email ends with it. The law asks for a real postal address.</p></div>
         <div><label className={label}>Emails a day</label><input type="number" min={1} max={200} value={f.daily_cap} onChange={(e) => setF({ ...f, daily_cap: e.target.value })} className={field + " w-32"} />
           <p className="text-[12px] text-muted mt-1">Spread across {settings.hours}. 30 to 40 a day keeps a mailbox out of spam folders.</p></div>

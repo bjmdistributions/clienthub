@@ -322,6 +322,10 @@ pub struct Retracted {
     /// No posted copy, and today is past the far edge of the pairing window (ten days after
     /// the row's date), so none can arrive: the bank cancelled the charge outright.
     pub cancelled: bool,
+    /// R-701: with no posted copy of the same amount, the posted rows on the account around then that could be
+    /// the charge under its final amount (`replacement_candidates`), closest amount first. Empty when `matches`
+    /// is not.
+    pub candidates: Vec<String>,
 }
 
 /// R-497 — "how do i ensure that that is actually the case". Every retracted row, each with
@@ -332,8 +336,34 @@ pub fn retracted_rows(rows: &[TxnRow], aliases: &HashMap<String, String>, today:
     rows.iter().filter(|r| meta(&r.raw_json).retracted).map(|r| {
         let matches: Vec<Takeover> = pairs.iter().filter(|t| t.from_id == r.id).cloned().collect();
         let cancelled = matches.is_empty() && signed_day_gap(today, &r.date).is_some_and(|g| g > 10);
-        Retracted { id: r.id.clone(), matches, cancelled }
+        let candidates = if matches.is_empty() { replacement_candidates(rows, aliases, r) } else { Vec::new() };
+        Retracted { id: r.id.clone(), matches, cancelled, candidates }
     }).collect()
+}
+
+/// R-701 (Jack, 2026-12-01: "its trying to say my bank cancelled a charge b ut it didnt"). A bank never says
+/// "cancelled": it withdraws an id. A charge that posts for another amount (a tip, a fuel or hotel hold, a foreign
+/// card), or later than the pairing window, has no copy under `takeover_pairs`' exact-cent rule (R-615, which stays:
+/// nothing here is ever automatic), and the list then told him the money never moved. These are the posted rows a
+/// person is shown beside the withdrawn one to pick from: same account (label or last four), same direction, dated
+/// from three days before to three weeks after, any amount, never a pair he marked not the same. Closest amount
+/// first, then closest day; six at most.
+pub fn replacement_candidates(rows: &[TxnRow], aliases: &HashMap<String, String>, from: &TxnRow) -> Vec<String> {
+    let acct_of = |a: &str| aliases.get(a).cloned().unwrap_or_else(|| a.to_string());
+    let f_acct = acct_of(&from.account);
+    let f_not = not_same_of(&from.raw_json);
+    let mut out: Vec<(i64, i64, &str)> = rows.iter().filter_map(|t| {
+        let m = meta(&t.raw_json);
+        if t.id == from.id || m.retracted || m.pending || t.date.is_empty() || t.dir != from.dir { return None; }
+        if f_not.iter().any(|x| x == &t.id) || not_same_of(&t.raw_json).iter().any(|x| x == &from.id) { return None; }
+        let same_mask = !label_mask(&t.account).is_empty() && label_mask(&t.account) == label_mask(&from.account);
+        if acct_of(&t.account) != f_acct && !same_mask { return None; }
+        let gap = signed_day_gap(&t.date, &from.date)?;
+        if !(-3..=21).contains(&gap) { return None; }
+        Some((((t.amount - from.amount).abs() * 100.0).round() as i64, gap.abs(), t.id.as_str()))
+    }).collect();
+    out.sort();
+    out.into_iter().take(6).map(|(_, _, id)| id.to_string()).collect()
 }
 
 /// R-579: the ids a person said are NOT this row's posted copy (`raw_json.nt`), so the pair is
@@ -785,9 +815,21 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
     let mut review: Vec<Value> = Vec::new();
     let mut removed: HashSet<usize> = HashSet::new();
 
+    // R-701 (Jack, 2026-12-01: "its trying to say my bank cancelled a charge b ut it didnt ... then i get duplicate
+    // questions about bringing stuff back"). A row the bank took back is not a copy of the posted row that replaced
+    // it, and neither is a pending row: the posted row is the payment, and the other one is on its way out. Ranked as
+    // copies, the booked one won, so the bank's real posted transaction was removed, the taken-back row was left
+    // with nothing to pair with (it read "cancelled"), and Check against bank then asked to bring the posted one
+    // back, which the next clean-up removed again. A taken-back row is never in this plan, and a pending row is
+    // never held against a posted one: `takeover_pairs` moves the booking onto the posted row instead.
+    let flags: Vec<(bool, bool)> = rows.iter().map(|r| pending_and_retracted(&r.raw_json)).collect();
     let mut buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, r) in rows.iter().enumerate() {
+        if flags[i].1 { continue; }
         buckets.entry(fingerprint(&acct_of(&r.account), r)).or_default().push(i);
+    }
+    for idxs in buckets.values_mut() {
+        if idxs.iter().any(|&i| !flags[i].0) { idxs.retain(|&i| !flags[i].0); }
     }
 
     for idxs in buckets.values() {
@@ -915,7 +957,7 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
     // to the cent, dates within five days, no disagreeing detail.
     let mut by_ref: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, r) in rows.iter().enumerate() {
-        if removed.contains(&i) { continue; }
+        if removed.contains(&i) || flags[i].1 { continue; } // R-701: never a taken-back row
         if let Some((kind, val)) = bank_txn_reference(&r.desc) {
             by_ref.entry(format!("{}|{}|{:.2}|{}|{}", acct_of(&r.account).to_lowercase(), r.dir, r.amount, kind, val))
                 .or_default().push(i);
@@ -933,6 +975,7 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
             continue;
         }
         let (a, b) = (&rows[idxs[0]], &rows[idxs[1]]);
+        if flags[idxs[0]].0 != flags[idxs[1]].0 { continue; } // R-701: a pending row and a posted one are a settle, not copies
         if day_gap(&a.date, &b.date).map_or(true, |d| d > 5) { continue; }
         let (pa, pb) = (meta(&a.raw_json).pa, meta(&b.raw_json).pa);
         // Two views: two connections, or — when a connection is unknown — two labels. The same
@@ -1463,6 +1506,68 @@ mod tests {
         assert!(!by["hold"].cancelled);
         assert!(by["gone"].matches.is_empty() && by["gone"].cancelled);
         assert!(by["wait"].matches.is_empty() && !by["wait"].cancelled);
+    }
+
+    #[test]
+    fn the_posted_row_is_never_removed_as_a_copy_of_a_taken_back_or_pending_row() {
+        // R-701: his utility debit. Booked while pending on the old connection, taken back, then posted with the
+        // same date, amount, text and trace number through the reconnected one.
+        let chk = "BUSINESS CHECKING \u{00b7}\u{00b7}1111";
+        let memo = "ORIG CO NAME:SAMPLE POWER CO TRACE#:091000019999999 EED:261110";
+        let taken = raw(booked(row("old", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-09T00:00:00Z"), "utilities"), "pa_old", false, true);
+        let posted = raw(row("new", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-12T00:00:00Z"), "pa_new", false, false);
+        let p = plan(&[taken.clone(), posted.clone()], &HashMap::new(), false);
+        assert!(p.groups.is_empty() && p.review.is_empty(), "the clean-up leaves both alone");
+        // The booking moves onto the posted row instead, by itself.
+        let t = takeover_pairs(&[taken.clone(), posted.clone()], &HashMap::new());
+        assert_eq!(t.len(), 1);
+        assert!(t[0].automatic && t[0].from_id == "old" && t[0].to_id == "new");
+        // Still pending, booked, beside the posted row from another connection: not copies either.
+        let pending = raw(booked(row("pnd", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-09T00:00:00Z"), "utilities"), "pa_old", true, false);
+        assert!(plan(&[pending.clone(), posted.clone()], &HashMap::new(), false).groups.is_empty());
+        // The same trace number on a moved date (the second pass) leaves them alone too.
+        let moved = TxnRow { date: "2026-11-12".into(), ..posted.clone() };
+        assert!(plan(&[taken.clone(), moved.clone()], &HashMap::new(), false).groups.is_empty());
+        assert!(plan(&[pending, moved], &HashMap::new(), false).groups.is_empty());
+        // Two posted rows through two connections are still one payment seen twice: one goes.
+        let twin = raw(row("twin", chk, "2026-11-10", 265.92, "out", memo, "", "2026-11-13T00:00:00Z"), "pa_old", false, false);
+        let p = plan(&[taken, posted, twin], &HashMap::new(), false);
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!(p.groups[0].remove.len(), 1);
+        assert!(!p.groups[0].remove.contains(&"old".to_string()), "never the taken-back row");
+    }
+
+    #[test]
+    fn a_charge_that_posted_for_another_amount_is_offered_not_called_cancelled() {
+        // R-701: a tip changes the final amount, so no exact copy exists; the posted row is still shown to pick.
+        let card = "BUSINESS CARD \u{00b7}\u{00b7}3456";
+        let chk = "BUSINESS CHECKING \u{00b7}\u{00b7}1111";
+        let v = vec![
+            raw(booked(row("hold", card, "2026-09-20", 80.0, "out", "SAMPLE DINER", "", "2026-09-20T00:00:00Z"), "meals"), "pa_1", true, true),
+            raw(row("tip", card, "2026-09-22", 96.0, "out", "SAMPLE DINER TOWNSVILLE", "", "2026-09-22T00:00:00Z"), "pa_1", false, false),
+            raw(row("far", card, "2026-09-21", 412.5, "out", "OTHER SHOP", "", "2026-09-21T00:00:00Z"), "pa_1", false, false),
+            // Not offered: money in, another account, outside the window, still pending, marked not the same.
+            raw(row("in", card, "2026-09-22", 80.0, "in", "REFUND", "", "2026-09-22T00:00:00Z"), "pa_1", false, false),
+            raw(row("acct", chk, "2026-09-22", 81.0, "out", "SAMPLE DINER", "", "2026-09-22T00:00:00Z"), "pa_2", false, false),
+            raw(row("late", card, "2026-10-20", 82.0, "out", "SAMPLE DINER", "", "2026-10-20T00:00:00Z"), "pa_1", false, false),
+            raw(row("pnd", card, "2026-09-23", 83.0, "out", "SAMPLE DINER", "", "2026-09-23T00:00:00Z"), "pa_1", true, false),
+        ];
+        let mut marked = raw(row("no", card, "2026-09-22", 84.0, "out", "SAMPLE DINER", "", "2026-09-22T00:00:00Z"), "pa_1", false, false);
+        marked.raw_json = with_not_same(&marked.raw_json, "hold");
+        let mut all = v.clone();
+        all.push(marked);
+        let r = retracted_rows(&all, &HashMap::new(), "2026-10-05");
+        assert_eq!(r.len(), 1);
+        assert!(r[0].matches.is_empty() && r[0].cancelled);
+        assert_eq!(r[0].candidates, vec!["tip".to_string(), "far".to_string()], "closest amount first");
+        // Nothing here is automatic: the exact-cent rule still offers no copy.
+        assert!(takeover_pairs(&all, &HashMap::new()).is_empty());
+        // A row with an exact copy lists that copy and no other candidates.
+        let mut exact = all.clone();
+        exact.push(raw(row("same", card, "2026-09-21", 80.0, "out", "SAMPLE DINER", "", "2026-09-21T00:00:00Z"), "pa_1", false, false));
+        let r = retracted_rows(&exact, &HashMap::new(), "2026-10-05");
+        assert_eq!(r[0].matches.len(), 1);
+        assert!(r[0].candidates.is_empty());
     }
 
     /// The live book, read-only: `ECLIPTR_DEDUP_DB=<path to a COPY> cargo test --bin clienthub

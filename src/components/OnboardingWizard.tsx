@@ -3,6 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, EmailSettings, CompanyInfo, CsvPreview, ColumnMapping, ImportSummary } from "../lib/api";
 import { Upload, Check, AlertCircle, ArrowLeft, ArrowRight } from "lucide-react";
 import NumberInput from "./NumberInput";
+import AddressInput from "./ui/AddressInput";
 
 const PRESETS: Record<string, Partial<EmailSettings>> = {
   Gmail:   { smtp_host: "smtp.gmail.com",  smtp_port: 587, imap_host: "imap.gmail.com",  imap_port: 993 },
@@ -149,7 +150,7 @@ export default function OnboardingWizard({ onDone }: { onDone: () => void }) {
                 <input className={inp} value={biz.phone} onChange={(e) => setBiz({ ...biz, phone: e.target.value })} placeholder="555-123-4567" />
               </Field>
               <Field label="Address">
-                <input className={inp} value={biz.address} onChange={(e) => setBiz({ ...biz, address: e.target.value })} placeholder="123 Main St, City, ST 12345" />
+                <AddressInput suggest={false} className={inp} value={biz.address} onChange={(v) => setBiz((b) => ({ ...b, address: v }))} placeholder="123 Main St, City, ST 12345" />
               </Field>
               <Field label="Logo (optional)">
                 <div className="flex items-center gap-3">

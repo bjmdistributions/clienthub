@@ -74,7 +74,9 @@ const POLL_SECS: u64 = 20;
 /// "20" is the same kind of pass for the R-648 columns, `warehouse_loads.buy_id` (the load whose pallets a
 /// delivery holds) and `warehouse_floors.cleared_json` (the map's last Clear inventory), so a desktop that
 /// updates after a load was received or the map cleared on the phone shows the same map.
-const HEAL_GENERATION: &str = "20";
+/// "21" is the same kind of pass for `warehouse_buys.sold_out_at` (R-715, a load marked sold out), so a desktop that
+/// updates after a load was marked sold out on the phone shows it sold out.
+const HEAL_GENERATION: &str = "21";
 /// Tables the current generation refreshes from the snapshot even when the counts agree, because
 /// it changed what a row CARRIES rather than which tables exist, so the count check in
 /// `auto_heal_if_behind` cannot see the gap. Only these tables are touched, never the whole
@@ -1414,12 +1416,12 @@ pub async fn netsync_reconnect(password: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn netsync_status() -> serde_json::Value {
     status_json()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn netsync_disconnect() -> Result<(), String> {
     disconnect();
     Ok(())
@@ -3267,6 +3269,15 @@ mod r400_sync_tests {
 
     /// R-568: the company's barcodes restore like the manifests, and the two delivery tables that gained
     /// columns are refreshed so a box scanned on the phone shows what is waiting in it (generation 15).
+    /// R-715: a load marked sold out on the phone reads sold out on a desktop that updates after it (generation 21).
+    #[test]
+    fn r715_a_load_marked_sold_out_restores_its_mark() {
+        assert!(HEAL_GENERATION.parse::<u32>().unwrap() >= 21, "generation 21 refreshes warehouse_buys for sold_out_at (R-715)");
+        assert!(HEAL_REFRESH_TABLES.contains(&"warehouse_buys"));
+        assert!(SNAPSHOT_TABLES.contains(&"warehouse_buys"));
+        assert!(crate::sync::is_synced_table("warehouse_buys"));
+    }
+
     #[test]
     fn r568_barcodes_and_scanned_boxes_force_one_more_restore_per_device() {
         // R-579: generation 16 adds bank_statement.

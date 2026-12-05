@@ -40,7 +40,7 @@ import {
 } from "../lib/api";
 import StatusPill from "./StatusPill";
 import Switch from "./Switch";
-import { PageHeader, Button, Section, Row, Tabs } from "./ui";
+import { AddressInput, PageHeader, Button, Section, Row, Tabs } from "./ui";
 import { buildNewsletterBody } from "../lib/newsletter";
 import { fmtAmount, parseAmount, parseCount } from "../lib/format";
 import { canViewLogistics, isAdmin, isLogisticsOnly } from "../lib/permissions";
@@ -83,7 +83,9 @@ import {
   Database,
   Users,
   SlidersHorizontal,
+  MessagesSquare,
   Moon,
+  SunMoon,
   Sun,
   MessageCircle,
   CheckCheck,
@@ -134,6 +136,9 @@ import CrossDock from "./CrossDock";
 import { pushApi, type PushPrefs, type PushPrefsResponse } from "../lib/billsApi";
 import { DESKTOP_NOTIFY_KEY, PAY_TRACKER_KEY, desktopNoticesOn } from "../lib/notices";
 import { noticePrefsChanged } from "../lib/useNotices";
+import { AUTO_THEME_EVENT, autoThemeOn, darkAt } from "../lib/autoTheme";
+import MembersPanel from "./MembersPanel";
+import { useTeamUnread } from "../lib/teamApi";
 
 // Opens the matching section of the website setup guide in the browser.
 function GuideLink({ section }: { section: string }) {
@@ -214,7 +219,9 @@ type SettingsTab =
   | "email" | "whatsapp" | "automation"
   | "sheets" | "calendar" | "shopify" | "facebook" | "billing" | "ai"
   | "sync" | "backup" | "import" | "splits" | "team"
-  | "feedback";
+  | "feedback"
+  // R-707: everyone in the organization, and messages to each of them. Open to every member.
+  | "members";
 
 type DocKind = "invoice" | "quote";
 
@@ -238,6 +245,7 @@ const SETTINGS_GROUPS: {
     items: [
       { id: "account",    label: "My account",  icon: Users,     desc: "Your name, photo and contact info" },
       { id: "appearance", label: "Appearance",  icon: Palette,   desc: "Theme, accent colour and sidebar" },
+      { id: "members",    label: "Members",     icon: MessagesSquare, desc: "Everyone in your organization, and messages to each of them" },
       { id: "company",    label: "Company",     icon: Building2, desc: "Business details, logo and share footer" },
     ],
   },
@@ -309,12 +317,15 @@ const SETTINGS_INDEX: IndexRow[] = [
   { tab: "account", card: "Desktop notifications", label: "Desktop notifications", kw: "system alerts popups quote needed carrier due overdue bill pay day logistics pay bol uploaded windows mac notify" },
   { tab: "account", card: "Notifications", label: "Notifications", kw: "push alerts iphone phone bills due overdue form submissions inventory renew listings bank deposit charge activity quotes logistics booking notify which" },
   // Appearance
-  { tab: "appearance", card: "Theme", label: "Theme", kw: "dark mode light mode colour scheme black accent" },
+  { tab: "appearance", card: "Theme", label: "Theme", kw: "dark mode light mode auto automatic time of day night evening colour scheme black accent" },
   { tab: "appearance", card: "Accent colour", label: "Accent colour", kw: "accent color orange indigo blue emerald teal violet amber rose swatch brand colour" },
   { tab: "appearance", card: "Sidebar", label: "Collapse the sidebar on narrow windows", kw: "sidebar rail narrow window responsive" },
   // R-623
   { tab: "appearance", card: "Sidebar and tabs", label: "Sidebar sections and their order", kw: "sidebar navbar nav menu order reorder hide show section customize move up down" },
   { tab: "appearance", card: "Sidebar and tabs", label: "Tab order on each page", kw: "tabs tab bar order reorder page screens first customize move up down" },
+  // R-707 Members
+  { tab: "members", label: "Members", kw: "team people organization organisation staff colleagues profile pictures photos" },
+  { tab: "members", label: "Message a member", kw: "messages chat inbox dm send message talk team" },
   // Company
   { tab: "company", card: "Business details", label: "Company name", kw: "business name letterhead" },
   { tab: "company", card: "Business details", label: "Organisation name", kw: "organization app header workspace name" },
@@ -466,7 +477,7 @@ const setCardOpen = (slug: string, open: boolean) => {
 // The mockup's left list. Every old section id still exists as a deeper page, one click in, and
 // SETTINGS_INDEX / LEGACY_TABS / the stored tab still name them, so nothing becomes unreachable.
 // `inline` is the page that IS the section's own pane (no extra click); the rest are rows that open.
-type SectionId = "account" | "appearance" | "company" | "team" | "connections" | "data";
+type SectionId = "account" | "appearance" | "members" | "company" | "team" | "connections" | "data";
 
 const SECTIONS: {
   id: SectionId; label: string; sub: string; icon: any;
@@ -474,6 +485,7 @@ const SECTIONS: {
 }[] = [
   { id: "account",     label: "Account",          sub: "You, and what Ecliptr tells you about.",                         icon: UserIcon,  inline: "account",    pages: ["account", "feedback"], adminOnly: false },
   { id: "appearance",  label: "Appearance",       sub: "Changes apply on this computer.",                                icon: Palette,   inline: "appearance", pages: ["appearance"], adminOnly: false },
+  { id: "members",     label: "Members",          sub: "Everyone in your organization. Click a person to message them.", icon: MessagesSquare, inline: "members", pages: ["members"], adminOnly: false },
   { id: "company",     label: "Company",          sub: "What your clients see on invoices, quotes and your storefront.", icon: Building2, inline: "company",    pages: ["company", "documents", "storefront", "clientfields"], adminOnly: true },
   { id: "team",        label: "Team and pay",     sub: "Who can see what, and how each person is paid.",                 icon: Users,     inline: null,         pages: ["team", "splits"], adminOnly: true },
   { id: "connections", label: "Connections",      sub: "One click each. Ecliptr handles the rest.",                      icon: Plug,      inline: null,         pages: ["email", "calendar", "sheets", "shopify", "facebook", "whatsapp", "leads", "automation", "ai"], adminOnly: true },
@@ -490,7 +502,8 @@ export default function SettingsView({ me }: { me: Me | null | undefined }) {
   const admin = isAdmin(me);
   // R-400: a Logistics-only account gets its own profile and how the app looks, and nothing
   // else. Feedback is left out because it reads the workspace this account never holds.
-  const NON_ADMIN_SECTIONS: SettingsTab[] = isLogisticsOnly(me) ? ["account", "appearance"] : ["account", "appearance", "feedback"];
+  const NON_ADMIN_SECTIONS: SettingsTab[] = isLogisticsOnly(me) ? ["account", "appearance", "members"] : ["account", "appearance", "members", "feedback"];
+  const teamUnread = useTeamUnread();
   const groups = admin
     ? SETTINGS_GROUPS
     : SETTINGS_GROUPS
@@ -680,6 +693,9 @@ export default function SettingsView({ me }: { me: Me | null | undefined }) {
                   isActive ? "bg-surface-3 text-ink" : "text-muted hover:bg-surface-2 hover:text-ink"}`}>
                 <Icon size={16} />
                 <span className="truncate">{s.label}</span>
+                {s.id === "members" && teamUnread > 0 && (
+                  <span className="ui-count calm ml-auto" aria-label={`${teamUnread} unread`}>{teamUnread > 99 ? "99+" : teamUnread}</span>
+                )}
               </button>
             );
           })}
@@ -747,6 +763,7 @@ export default function SettingsView({ me }: { me: Me | null | undefined }) {
                 </>
               )}
               {tab === "appearance" && <AppearanceTab showTimes={canViewLogistics(me)} />}
+              {tab === "members" && <MembersPanel />}
               {tab === "company" && (
                 <>
                   <CompanyTab />
@@ -1181,6 +1198,8 @@ function PhoneNotificationsCard() {
 /** `showTimes`: the 24-hour switch, for whoever works loads (the server keeps it behind the Logistics routes). */
 function AppearanceTab({ showTimes }: { showTimes: boolean }) {
   const [dark, setDark] = useState(() => localStorage.getItem("clienthub_dark") === "1");
+  // R-708: Auto follows the clock (dark from 7 pm, light from 7 am); App owns the switching.
+  const [auto, setAuto] = useState(() => autoThemeOn());
   const [accent, setAccentState] = useState(() => localStorage.getItem("clienthub_accent") || "black");
   const [navAuto, setNavAutoState] = useState(() => localStorage.getItem("clienthub_nav_auto") !== "0");
   // R-524: how load times are typed. R-538: the person's choice, kept on their account so it follows them to every device.
@@ -1204,8 +1223,15 @@ function AppearanceTab({ showTimes }: { showTimes: boolean }) {
     window.dispatchEvent(new CustomEvent("accent-change", { detail: a }));
   };
   const setBase = (isDark: boolean) => {
+    setAuto(false);
+    window.dispatchEvent(new CustomEvent(AUTO_THEME_EVENT, { detail: false }));
     setDark(isDark);
     window.dispatchEvent(new CustomEvent("dark-change", { detail: isDark }));
+  };
+  const chooseAuto = () => {
+    setAuto(true);
+    setDark(darkAt(new Date()));
+    window.dispatchEvent(new CustomEvent(AUTO_THEME_EVENT, { detail: true }));
   };
   // R-589: Black replaced the Mono switch. It is the ink, so it reads white on dark.
   const ACCENTS = [
@@ -1223,21 +1249,26 @@ function AppearanceTab({ showTimes }: { showTimes: boolean }) {
   return (
     <div>
       <Section>
-        <Row title={<SectionLabel>Theme</SectionLabel>} sub="Light or dark.">
+        <Row title={<SectionLabel>Theme</SectionLabel>} sub={auto ? "Auto goes dark at 7 pm and light at 7 am, by this computer's clock." : "Light, dark, or Auto by the time of day."}>
           <div role="radiogroup" aria-label="Theme" className="flex gap-2">
             {([
               { isDark: false, label: "Light", icon: Sun },
               { isDark: true,  label: "Dark",  icon: Moon },
             ] as { isDark: boolean; label: string; icon: typeof Sun }[]).map((opt) => {
               const Icon = opt.icon;
+              const on = !auto && dark === opt.isDark;
               return (
-                <button key={opt.label} type="button" role="radio" aria-checked={dark === opt.isDark}
+                <button key={opt.label} type="button" role="radio" aria-checked={on}
                   onClick={() => setBase(opt.isDark)}
-                  className={`ui-opt inline-flex items-center gap-1.5 ${dark === opt.isDark ? "on" : ""}`}>
+                  className={`ui-opt inline-flex items-center gap-1.5 ${on ? "on" : ""}`}>
                   <Icon size={14} /> {opt.label}
                 </button>
               );
             })}
+            <button type="button" role="radio" aria-checked={auto} onClick={chooseAuto}
+              className={`ui-opt inline-flex items-center gap-1.5 ${auto ? "on" : ""}`}>
+              <SunMoon size={14} /> Auto
+            </button>
           </div>
         </Row>
         <Row title={<SectionLabel>Accent colour</SectionLabel>}
@@ -2467,7 +2498,7 @@ function CompanyTab() {
         <p className="text-[12px] text-muted mt-1">Shown next to the logo in the app, web, and mobile. Leave blank to use your company name.</p>
       </Field>
       <Field label="Address">
-        <input className={inp} value={info.address} onChange={(e) => setInfo({ ...info, address: e.target.value })} />
+        <AddressInput suggest={false} className={inp} value={info.address} placeholder="Street, city, state ZIP" onChange={(v) => setInfo((i) => ({ ...i, address: v }))} />
       </Field>
       <Field label="Email">
         <input className={inp} value={info.email}   onChange={(e) => setInfo({ ...info, email: e.target.value })} />

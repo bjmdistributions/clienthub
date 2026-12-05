@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cleanLines, csvRowCount, dayWord, gotWord, linesTotals, purchaseName, receivedProblem } from "./purchases";
+import { cleanLines, csvRowCount, dayWord, fromSupplier, gotWord, linesTotals, loadResults, loadTotals, purchaseName, receivedProblem, shortsToAsk } from "./purchases";
 
 describe("the invoice lines", () => {
   it("add up to the total and the units, to the cent, leaving out a line with no name or count", () => {
@@ -39,5 +39,32 @@ describe("counting an order in", () => {
     expect(csvRowCount("sku,qty\nA,1\nB,2\n\n,,\n")).toBe(2);
     expect(csvRowCount("")).toBe(0);
     expect(csvRowCount("sku,qty\n")).toBe(0);
+  });
+});
+
+describe("R-715 a load marked sold out", () => {
+  it("asks the units of a refunded invoice with none recorded, until one is typed (0 counts)", () => {
+    const orders = [{ id: "a", refunded: true, short: 0 }, { id: "b", refunded: true, short: 4 }, { id: "c", refunded: false, short: 0 }, { id: "d", refunded: true }];
+    expect(shortsToAsk(orders, {})).toEqual(["a", "d"]);
+    expect(shortsToAsk(orders, { a: 0 })).toEqual(["d"]);
+  });
+
+  it("lists only sold-out loads, newest first, with what each cost, sold for and made, and the totals", () => {
+    const row = (id: string, at: string, cost: number, sales: number, made: number, sup = "s1") => ({
+      id, name: `Load ${id}`, supplier_id: sup, supplier_name: "Invented Supplier",
+      buy: { invoice_no: `INV-${id}`, sold_out_at: at }, rollup: { bought: 10, load_cost: cost, sales, made_on_sold: made },
+    });
+    const rs = loadResults([row("a", "2026-11-02T10:00:00Z", 100, 150, 50), row("b", "", 1, 1, 0), row("c", "2026-11-20T10:00:00Z", 200, 0, -200)]);
+    expect(rs.map((r) => [r.id, r.day, r.margin])).toEqual([["c", "2026-11-20", null], ["a", "2026-11-02", 50 / 150]]);
+    expect(loadTotals(rs)).toEqual({ loads: 2, units: 20, paid: 300, sales: 150, made: -150, margin: -1 });
+    expect(loadTotals([])).toEqual({ loads: 0, units: 0, paid: 0, sales: 0, made: 0, margin: null });
+  });
+
+  it("matches a load to its supplier by id, else by name", () => {
+    const s = { id: "s1", name: "Invented Supplier" };
+    expect(fromSupplier({ supplier_id: "s1", supplier_name: "Other" }, s)).toBe(true);
+    expect(fromSupplier({ supplier_id: "s2", supplier_name: "Invented Supplier" }, s)).toBe(false);
+    expect(fromSupplier({ supplier_id: "", supplier_name: " invented supplier " }, s)).toBe(true);
+    expect(fromSupplier({ supplier_id: "", supplier_name: "" }, s)).toBe(false);
   });
 });

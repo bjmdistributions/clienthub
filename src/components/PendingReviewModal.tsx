@@ -2,6 +2,8 @@ import { useState } from "react";
 import { api, Client } from "../lib/api";
 import { X, Check, Ban, Mail, Phone, Building2, User, FileText, MapPin, BadgeCheck, UserCog, Tag } from "lucide-react";
 import StatusPill from "./StatusPill";
+import AddressInput from "./ui/AddressInput";
+import { splitStreet } from "../lib/addressBook";
 
 // Metadata keys that are system bookkeeping, or that we surface as their own
 // labeled fields below — so they don't also appear in the raw "extra" list.
@@ -144,7 +146,8 @@ export default function PendingReviewModal({ client, onClose, onResolved }: {
           {/* Address */}
           <div className="space-y-3 pt-1">
             <div className={sectionCls}>Address</div>
-            <div><label className={labelCls}><MapPin size={12} /> Street</label><input value={address} onChange={(e) => setAddress(e.target.value)} className={inputCls} /></div>
+            <div><label className={labelCls}><MapPin size={12} /> Street</label><AddressInput suggest={false} value={address} onChange={setAddress} className={inputCls} tidy={(s) => s}
+              onLeave={(v) => { const p = splitStreet(v); setAddress(p.street_address); if (p.city) setCity(p.city); if (p.state) setState(p.state); if (p.zip_code) setZip(p.zip_code); }} /></div>
             <div className="grid grid-cols-2 gap-3">
               <div><label className={labelCls}>City</label><input value={city} onChange={(e) => setCity(e.target.value)} className={inputCls} /></div>
               <div><label className={labelCls}>State / region</label><input value={state} onChange={(e) => setState(e.target.value)} className={inputCls} /></div>

@@ -57,11 +57,27 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
     const lines: NeedLine[] = [{ tag: "Taken back", date: r.date, description: r.description, amount: r.amount, note: bookedAs(r.booked, r.category) }];
     for (const m of r.matches) lines.push({ tag: "Posted", date: m.date, description: m.description, amount: m.amount, note: bookedAs(m.booked, m.category) });
     const one = r.matches.length === 1 ? r.matches[0] : null;
-    if (r.matches.length === 0) {
+    // R-701 (Jack: "its trying to say my bank cancelled a charge b ut it didnt"): the bank only withdrew the row.
+    // A charge that posted for another amount (a tip, a hold) has no copy of the same amount, so the posted
+    // charges on the account around then are shown for him to pick, and nothing says the money did not move.
+    const cands = r.candidates ?? [];
+    if (r.matches.length === 0 && cands.length > 0) {
+      for (const m of cands) lines.push({ tag: "Posted", date: m.date, description: m.description, amount: m.amount, note: bookedAs(m.booked, m.category) });
       out.push({
-        key: `r:${r.id}`, kind: "retracted", question: "Your bank cancelled this charge",
-        detail: `${money(r.amount, r.direction)} on ${r.account}. No posted charge replaced it within ten days, so the money did not move.`,
-        lines, answers: [{ id: "remove", label: "Take it off the books", primary: true, confirm: true }],
+        key: `r:${r.id}`, kind: "retracted", question: "Which posted charge replaced this one?",
+        detail: `${money(r.amount, r.direction)} on ${r.account}. Your bank took it back, and no posted charge has the same amount. These posted on the account around then.`,
+        lines,
+        answers: [
+          ...cands.filter((m) => !m.blocked).map((m, i) => ({ id: `swap:${m.id}`, label: `${fmtAmount(m.amount)} on ${day(m.date)}`, primary: i === 0 })),
+          { id: "none", label: "None of these" },
+        ],
+        blocked: cands.find((m) => m.blocked)?.blocked ?? undefined,
+      });
+    } else if (r.matches.length === 0) {
+      out.push({
+        key: `r:${r.id}`, kind: "retracted", question: "Your bank took this charge back",
+        detail: `${money(r.amount, r.direction)} on ${r.account}. No posted charge on the account looks like it. If it went through, look at your bank again. If it never went through, take it off the books.`,
+        lines, answers: [{ id: "recheck", label: "Look at the bank again", primary: true }, { id: "remove", label: "Take it off the books", confirm: true }],
       });
     } else {
       out.push({
@@ -80,7 +96,7 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
       key: `p:${p.keep.id}:${p.extra.id}`, kind: "pair", question: "One payment or two?",
       detail: `${money(p.keep.amount, p.keep.direction)} on ${p.keep.account}, ${p.gap_days ? `${p.gap_days} ${p.gap_days === 1 ? "day" : "days"} apart` : "the same day"}. ${PAIR_WHY[p.reason] ?? ""}`,
       lines: [p.keep, p.extra].map((x, i) => ({
-        tag: i === 0 ? "First" : "Second", date: x.date, description: x.description,
+        tag: i === 0 ? "First" : "Second", date: x.date, description: x.description, amount: x.amount,
         note: `${bookedAs(x.booked, x.category, x.links)}${x.pending ? " · pending" : ""}`,
       })),
       answers: [{ id: "same", label: "One payment", primary: true }, { id: "two", label: "Two payments" }],
@@ -94,6 +110,17 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
       ? [{ tag: "Your books", date: d.bank.ledger.posted_at, description: d.bank.ledger.description, amount: d.bank.ledger.amount },
          { tag: "Your bank", date: d.bank.posted_at ?? d.posted_at, description: d.bank.description ?? d.description, amount: d.bank.amount ?? d.amount }]
       : [{ tag: d.reason === "not_at_bank" ? "Your books" : "Your bank", date: d.posted_at, description: d.description, amount: d.amount }];
+    // R-701 (Jack: "it doesnt show me what its referring to so its a pointless ystem"): the rows in the books
+    // the question is about, under the bank's row, each with its day, amount and what it is booked as.
+    const inBooks = d.reason === "differs" || d.reason === "not_at_bank" ? [] : d.in_books ?? [];
+    for (const m of inBooks) {
+      lines.push({
+        tag: "Your books", date: m.posted_at, description: m.description, amount: m.amount,
+        note: [bookedAs(m.booked, m.category), m.retracted ? "taken back by the bank" : m.pending ? "pending" : "", m.account_id !== d.account_id ? m.account_id : ""].filter(Boolean).join(" · "),
+      });
+    }
+    const asksAboutBooks = d.reason !== "differs" && d.reason !== "not_at_bank";
+    const nothingLike = asksAboutBooks && !removedBefore && inBooks.length === 0;
     const answers: NeedAnswer[] = d.reason === "differs"
       ? [{ id: "use_bank", label: "Use the bank's", primary: true }, { id: "keep", label: "Keep mine" }]
       : d.reason === "not_at_bank"
@@ -101,8 +128,8 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
         : [{ id: "import", label: removedBefore ? "Bring it back" : "Bring it in", primary: true }, { id: "copy", label: removedBefore ? "Leave it out" : "It is already here" }];
     out.push({
       key: `d:${d.id}`, kind: "declined",
-      question: removedBefore ? "You removed this and your bank still lists it" : text.question,
-      detail: `${money(d.amount, d.direction)} on ${d.account_id}. ${removedBefore ? "It was not brought back for you." : text.detail}`,
+      question: removedBefore ? "You removed this and your bank still lists it" : nothingLike ? "Your bank lists this and your books have nothing like it" : text.question,
+      detail: `${money(d.amount, d.direction)} on ${d.account_id}. ${removedBefore ? "It was not brought back for you." : nothingLike ? "No transaction of this amount is on the account within three days, so it is safe to bring in." : `${text.detail} The one in your books is shown under it.`}`,
       lines, answers,
     });
   }
@@ -167,6 +194,16 @@ export default function NeedsYou({ data, onChanged, inline }: {
         } else if (what === "not") {
           await api.markTakeoverNotSame(r.id, id);
           done("Kept apart. That pair will not be asked about again.");
+        } else if (what === "none") {
+          for (const m of r.candidates ?? []) await api.markTakeoverNotSame(r.id, m.id);
+          done("Kept apart. Those will not be offered for this charge again.");
+        } else if (what === "recheck") {
+          await api.checkAgainstBank();
+          // R-701: say what the bank's list showed for this row, not that everything is fine.
+          const still = (await api.listRetracted()).find((x) => x.id === r.id);
+          done(!still ? "Your bank lists it as posted. It is in your books as posted now, with its booking."
+            : still.matches.length || (still.candidates ?? []).length ? "Your bank's list was read again. The posted charge is in your books now. Say whether it is the same payment."
+            : "Your bank's list was read again and this computer found no posted charge of this amount on the account. If your bank shows it, open Ecliptr on the computer that holds this bank connection.");
         } else {
           await api.removeCancelledTxn(r.id);
           done("Taken off the books. A copy was saved first.");

@@ -18,7 +18,10 @@ export type AddressLack = "empty" | "zip" | "state" | "city" | "street";
  *  "Dock 4"). It may sit after the city, state and ZIP line, so the address never has to end in the
  *  ZIP. */
 export const isSuiteLine = (part: string): boolean => {
-  const w = part.trim().split(/\s+/)[0]?.replace(/[.,]+$/, "").toLowerCase() ?? "";
+  const words = part.trim().split(/\s+/);
+  // R-706: "FL 33771" is Florida and its ZIP, not a floor ("fl") numbered 33771.
+  if (words.length >= 2 && ZIP.test(words[words.length - 1].replace(/\.+$/, "")) && isState(words.slice(0, -1).map(word).join(" "))) return false;
+  const w = words[0]?.replace(/[.,]+$/, "").toLowerCase() ?? "";
   return w.startsWith("#") || ["no", "number", "suite", "ste", "unit", "apt", "apartment", "floor", "fl", "room", "rm", "bldg", "building", "dock", "slip", "space", "lot", "bay"].includes(w);
 };
 

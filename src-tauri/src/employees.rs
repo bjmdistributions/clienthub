@@ -141,7 +141,7 @@ fn load_me(staff_id: &str) -> Option<Me> {
 }
 
 /// Self-service: the signed-in employee updates their own profile.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_my_account(display_name: Option<String>, title: Option<String>, phone: Option<String>, avatar: Option<String>) -> Result<Me, String> {
     let id = current_staff_id().ok_or("Not signed in")?;
     let me = load_me(&id).ok_or("Not signed in")?;
@@ -295,7 +295,7 @@ fn admin_exists() -> bool {
     ).unwrap_or(0) > 0
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn employee_status() -> Result<AuthStatus, String> {
     // `has_accounts` drives login vs bootstrap: we only require login once an
     // admin exists. Invited non-admin staff must not block owner setup.
@@ -303,7 +303,7 @@ pub fn employee_status() -> Result<AuthStatus, String> {
     Ok(AuthStatus { has_accounts: admin_exists(), signed_in })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn employee_me() -> Result<Option<Me>, String> {
     Ok(current_staff_id().and_then(|id| load_me(&id)))
 }
@@ -321,7 +321,7 @@ fn superadmin_email() -> String {
 /// the account you're actually signed in as on this device, not the separate netsync
 /// server session (which can be a stale or different identity per device). This keeps the
 /// Platform tab appearing for the owner consistently across their machines.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_is_superadmin() -> Result<bool, String> {
     let email = current_staff_id()
         .and_then(|id| load_me(&id))
@@ -329,7 +329,7 @@ pub fn local_is_superadmin() -> Result<bool, String> {
     Ok(email.map(|e| e == superadmin_email()).unwrap_or(false))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn employee_logout() -> Result<(), String> {
     // R-400: a Logistics-only account signing out takes the server session with it, so the Logistics
     // screen cannot keep reaching the server as that person.
@@ -339,7 +339,7 @@ pub fn employee_logout() -> Result<(), String> {
     set_current_staff(None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn employee_bootstrap(display_name: String, email: String, password: String) -> Result<Me, String> {
     if display_name.trim().is_empty() || password.len() < 8 {
         return Err("Enter your name and an 8+ character password.".into());
@@ -378,7 +378,7 @@ pub fn employee_bootstrap(display_name: String, email: String, password: String)
     load_me(&id).ok_or_else(|| "Could not load account".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn employee_login(email: String, password: String) -> Result<Me, String> {
     let email = email.trim().to_lowercase();
     let row: Option<(String, String, String)> = {
@@ -582,7 +582,7 @@ static PENDING_SWITCH_ORG: std::sync::Mutex<Option<String>> = std::sync::Mutex::
 
 /// The user said yes to switching: point this device at that workspace's store and
 /// remember the sign-in for after the restart.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn confirm_workspace_switch(email: String, password: String) -> Result<(), String> {
     let org_id = PENDING_SWITCH_ORG.lock().unwrap_or_else(|e| e.into_inner()).take()
         .ok_or("Sign in again to switch workspace.")?;
@@ -611,11 +611,37 @@ pub async fn resume_switch_login() -> Result<Option<Me>, String> {
 /// Whether the active local store already belongs to a workspace, and which one.
 /// Lets the UI reason about workspace switches. `store_org` is empty on a brand-new
 /// store no account has claimed yet.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn active_workspace() -> Value {
     json!({
         "store_org": crate::db::active_store_org().unwrap_or_default(),
     })
+}
+
+// ──────────────────────── Members and messages (R-707, R-709) ────────────────────────
+
+/// R-707/R-709: Settings, Members, and the milestone confetti. The one door to the server's `/api/team/` routes, as
+/// the signed-in account. Every member uses it, so it asks for no permission here; the server scopes each route to
+/// the caller and the caller's org (`routes/team.rs` in clienthub-api). Messages live on the server only.
+#[tauri::command]
+pub async fn team_request(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    let m = method.trim().to_ascii_uppercase();
+    if !matches!(m.as_str(), "GET" | "POST") || !path.starts_with("/api/team/") || path.contains("..") {
+        return Err("That request is not allowed here.".into());
+    }
+    let (status, value) = crate::netsync::server_request(&m, &path, body).await.map_err(|e| {
+        let s = e.to_string();
+        if s.starts_with("Sign in") { s } else { "Could not reach the server. Check your connection and try again.".to_string() }
+    })?;
+    if !(200..300).contains(&status) {
+        let said = value.get("error").and_then(|e| e.as_str()).map(|s| s.to_string());
+        return Err(said.unwrap_or_else(|| match status {
+            401 => "Sign in again to see your team.".to_string(),
+            403 => "Your account does not have permission for that.".to_string(),
+            _ => "The server could not do that. Try again in a moment.".to_string(),
+        }));
+    }
+    Ok(value)
 }
 
 // ──────────────────────── Team management (admin) ────────────────────────
@@ -623,7 +649,7 @@ pub fn active_workspace() -> Value {
 /// `pickers` is for the screens that choose a person to pay or assign (rep pickers, payout
 /// recipients): R-400 leaves Logistics-only accounts out of those. The Team screen leaves it off
 /// and still lists them, or the owner could not suspend or re-role the person who books trucks.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_staff(pickers: Option<bool>) -> Result<Vec<Value>, String> {
     require_admin()?;
     let leave_out_logistics = pickers.unwrap_or(false);
@@ -647,7 +673,7 @@ pub fn list_staff(pickers: Option<bool>) -> Result<Vec<Value>, String> {
     Ok(rows.filter_map(|r| r.ok()).filter(|(logistics, _)| !(leave_out_logistics && *logistics)).map(|(_, v)| v).collect())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_staff(id: String, role_id: Option<String>, status: Option<String>, commission_pct: Option<f64>, hide_pay_cuts: Option<bool>, pay_type: Option<String>) -> Result<(), String> {
     require_admin()?;
     let now = now_rfc3339();
@@ -678,7 +704,7 @@ pub fn update_staff(id: String, role_id: Option<String>, status: Option<String>,
 
 /// Admin: permanently remove a team member. Can't delete yourself or the last
 /// admin. Unassigns them from deals and syncs the deletion to web + other devices.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_staff(id: String) -> Result<(), String> {
     require_admin()?;
     if current_staff_id().as_deref() == Some(id.as_str()) {
@@ -699,7 +725,7 @@ pub fn delete_staff(id: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_roles() -> Result<Value, String> {
     require_admin()?;
     let conn = pool().get().map_err(|e| e.to_string())?;
@@ -745,7 +771,7 @@ fn is_valid_perm(p: &str) -> bool {
     match p.split_once(':') { Some((m, a)) => MODULES.contains(&m) && ["view","edit","export"].contains(&a), None => false }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_role(name: String) -> Result<Value, String> {
     require_admin()?;
     let name = name.trim();
@@ -803,7 +829,7 @@ fn update_role_local(id: &str, permissions: Vec<String>) -> Result<Vec<String>, 
     Ok(clean)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_invites() -> Result<Vec<Value>, String> {
     require_admin()?;
     let conn = pool().get().map_err(|e| e.to_string())?;
@@ -864,7 +890,7 @@ fn create_invite_local(role_id: String, email: Option<String>, expires_days: Opt
     Ok(json!({"token": token, "signup_path": format!("/staff?invite={token}"), "expires_at": expires}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn revoke_invite(token: String) -> Result<(), String> {
     require_admin()?;
     {

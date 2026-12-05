@@ -24,6 +24,7 @@ import ProductScreen, { CountsGrid } from "./WarehouseProduct";
 import WarehouseFloor from "./WarehouseFloor";
 import WarehouseOrders from "./WarehouseOrders";
 import WarehouseDeliveries from "./WarehouseDeliveries";
+import WarehouseStock from "./WarehouseStock";
 import WarehouseLoads from "./WarehouseLoads";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0, newId, plural } from "./warehouseUi";
 
@@ -33,7 +34,7 @@ const SHEET_RE = /\.(csv|tsv|txt|xlsx|xlsm|xls|ods)$/i;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const cap = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
 // R-648: the views, and the three kept under Older stock.
-type WhView = "loads" | "products" | "map" | "pallets" | "deliveries";
+type WhView = "loads" | "stock" | "products" | "map" | "pallets" | "deliveries";
 const OLDER: WhView[] = ["products", "pallets", "deliveries"];
 const VIEW_KEY = "warehouse_view_r648";
 
@@ -58,7 +59,7 @@ export default function WarehouseView() {
     try {
       if (localStorage.getItem(OPEN_BUY_KEY)) return "loads";
       const v = localStorage.getItem(VIEW_KEY);
-      return v === "map" || v === "products" || v === "pallets" || v === "deliveries" ? v : "loads";
+      return v === "map" || v === "stock" || v === "products" || v === "pallets" || v === "deliveries" ? v : "loads";
     } catch { return "loads"; }
   });
   const pickView = (v: WhView) => { setView(v); setOpenId(null); try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ } };
@@ -296,7 +297,7 @@ export default function WarehouseView() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Tabs label="Warehouse" value={OLDER.includes(view) ? "older" : view}
             onChange={(v) => pickView(v === "older" ? (OLDER.includes(view) ? view : "products") : (v as WhView))}
-            tabs={[{ id: "loads", label: "Loads" }, { id: "map", label: "Map" }, { id: "older", label: "Older stock" }]} />
+            tabs={[{ id: "loads", label: "Loads" }, { id: "stock", label: "Stock" }, { id: "map", label: "Map" }, { id: "older", label: "Older stock" }]} />
           {OLDER.includes(view) && (
             <Tabs label="Older stock" value={view} onChange={(v) => pickView(v as WhView)}
               tabs={[{ id: "products", label: "Products" }, { id: "pallets", label: "Pallets" }, { id: "deliveries", label: "Deliveries" }]} />
@@ -318,7 +319,8 @@ export default function WarehouseView() {
           else if (d.buy.item_id) { pickView("products"); setOpenId(d.buy.item_id); }
         }}
         onShowPallets={(loadId) => showOnFloor({ kind: "show", palletId: `pal-${loadId}-1` })}
-        onAddManifest={(b) => { pickView("deliveries"); addManifestFor(b); }} />
+        onAddManifest={(b) => { pickView("deliveries"); addManifestFor(b); }} onFloor={showOnFloor} />
+      : view === "stock" ? <WarehouseStock />
       : view === "deliveries" ? <WarehouseDeliveries dropped={dropped} onDropUsed={() => setDropped(null)} onImport={pickSheet} onAsStock={asStock} onImportEnded={importEnded} open={deliveryReq} onOpenUsed={deliveryUsed} onFloor={showOnFloor}
         forBuy={forBuy} onAddManifest={addManifestFor} attachBuy={attachBuy} /> : view === "pallets" ? <WarehouseOrders items={items || []} /> : view === "map" ? <>
         <WarehouseFloor request={floorReq} onRequestUsed={floorUsed} onOpenDelivery={openDelivery} />

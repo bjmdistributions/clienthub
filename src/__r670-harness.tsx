@@ -43,6 +43,19 @@ const TXNS = [
   txn("t8", "2026-08-01", "REFUND HARBOUR GOODS", "Harbour Goods", "out", 900, "customer_refund", true),
 ];
 
+// R-701: ?rows=5000 adds that many invented transactions, to time the screen at the size of real books.
+{
+  const words = ["HARBOR", "CEDAR", "NORTHSIDE", "MERIDIAN", "ORCHARD", "LAKESHORE", "PINE", "RIVER"];
+  const cats = ["", "shipping", "software", "packaging", "rent", "meals", "supplies"];
+  const extra = Number(q.get("rows") || 0);
+  for (let i = 0; i < extra; i++) {
+    const d = new Date(Date.UTC(2026, 10, 14) - i * 3_600_000 * 3);
+    const cat = cats[i % cats.length];
+    TXNS.push(txn(`g${i}`, d.toISOString().slice(0, 10), `${i % 3 ? "CARD PURCHASE" : "ACH DEBIT"} ${words[i % 8]} ${words[(i * 7) % 8]} ${1000 + i}`, "",
+      i % 5 ? "out" : "in", Math.round((20 + (i * 37) % 4000) * 100 + (i % 100)) / 100, cat, cat !== ""));
+  }
+}
+
 const DEALS = [
   { id: "d1", name: "Harbour Goods sneaker load", invoice_id: "i1", stage: "complete",
     payment_received_amount: 18_400, deposit_amount: 0, payment_received_method: null,
@@ -67,12 +80,24 @@ let retracted = [
   { id: "r1", date: "2026-11-08", amount: 58.2, direction: "out", description: "PINE STREET GRILL", account: ACCT, category: "meals", booked: true, cancelled: false,
     matches: [{ id: "r1p", date: "2026-11-10", amount: 68.2, description: "PINE STREET GRILL", category: "", booked: false, automatic: false, blocked: null }] },
   { id: "r2", date: "2026-10-20", amount: 129.99, direction: "out", description: "LAKESIDE TICKETS", account: ACCT, category: "gifts", booked: true, cancelled: true, matches: [] },
+  // R-701: taken back, and the charge posted for another amount (a tip), so there is no copy of the same amount.
+  { id: "r3", date: "2026-10-18", amount: 80, direction: "out", description: "HARBOR DINER", account: ACCT, category: "meals", booked: true, cancelled: true, matches: [],
+    candidates: [
+      { id: "r3a", date: "2026-10-20", amount: 96, description: "HARBOR DINER TOWNSVILLE", category: "", booked: false, automatic: false, blocked: null },
+      { id: "r3b", date: "2026-10-19", amount: 412.5, description: "NORTHSIDE PACKAGING", category: "supplies", booked: true, automatic: false, blocked: null },
+    ] },
 ];
 let declined: any[] = [
   { id: "missing:b1", txn_id: "b1", source: "plaid", reason: "missing", account_id: ACCT, posted_at: "2026-10-30", amount: 310, direction: "out", description: "CITY UTILITIES",
     matched: [], bank: { removed_before: true }, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-17" },
   { id: "not_at_bank:b2", txn_id: "b2", source: "plaid", reason: "not_at_bank", account_id: ACCT, posted_at: "2026-10-12", amount: 2_400, direction: "in", description: "BUYER WIRE MESA OUTLET",
     matched: ["b2"], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-16" },
+  // R-701: a held-back row shows the row in the books it was taken for a copy of; one with nothing like it says so.
+  { id: "copy:b3", txn_id: "b3", source: "plaid", reason: "copy", account_id: ACCT, posted_at: "2026-11-10", amount: 265.92, direction: "out", description: "ACH DEBIT SAMPLE POWER CO TRACE 0042",
+    matched: ["b3p"], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-12",
+    in_books: [{ id: "b3p", account_id: ACCT, posted_at: "2026-11-09", amount: 265.92, direction: "out", description: "ACH DEBIT SAMPLE POWER CO TRACE 0042", category: "utilities", booked: true, pending: false, retracted: true }] },
+  { id: "copy:b4", txn_id: "b4", source: "plaid", reason: "held_reference", account_id: ACCT, posted_at: "2026-11-05", amount: 74.1, direction: "out", description: "OFFICE PAPER DEPOT",
+    matched: [], bank: {}, status: "open", resolved_by: "", resolved_at: "", created_at: "2026-11-06", in_books: [] },
 ];
 const check = () => ({
   checked_at: new Date().toISOString(), accounts: [{ account: ACCT, posted: 412, exact: good ? 412 : 410, not_exact: good ? 0 : 2, from_statement: 0, clean: good }],
@@ -100,8 +125,14 @@ const acct = (key: string, name: string, mask: string, type: string, balance: nu
     case "check_against_bank": good = true; return check();
     case "plaid_health": return { banks: [], warnings: [], last_sync: new Date().toISOString() };
     case "bank_balances": return { last_sync: new Date().toISOString(), reserve_key: "", accounts: [
-      acct("a1", "Rivermount Checking", "4417", "depository", 48_210.55, good ? 0 : -310),
-      acct("a2", "Rivermount Savings", "2290", "depository", 120_000, 0),
+      // R-701: the saved proof under each account: one with rows that do not match, one proven for days.
+      { ...acct("a1", "Rivermount Checking", "4417", "depository", 48_210.55, good ? 0 : -310), proof: good
+        ? { day: new Date().toLocaleDateString("en-CA"), proven: true, missing: 0, differs: 0, extra: 0, taken_back: 0, drift: 0, days_proven: 1, rows: [] }
+        : { day: new Date().toLocaleDateString("en-CA"), proven: false, missing: 1, differs: 1, extra: 0, taken_back: 0, drift: -310, days_proven: 0, rows: [
+            { kind: "missing", date: "2026-10-30", amount: 310, direction: "out", description: "CITY UTILITIES" },
+            { kind: "differs", date: "2026-11-02", amount: 96, direction: "out", description: "HARBOR DINER TOWNSVILLE", books: { date: "2026-11-02", amount: 80, direction: "out" } },
+          ] } },
+      { ...acct("a2", "Rivermount Savings", "2290", "depository", 120_000, 0), proof: { day: new Date().toLocaleDateString("en-CA"), proven: true, missing: 0, differs: 0, extra: 0, taken_back: 0, drift: 0, days_proven: 12, rows: [] } },
       acct("a3", "Business Rewards", "7731", "credit", -3_920.18, 0),
     ] };
     case "bank_branding": return { pi_a: { logo: null, color: "teal" } };

@@ -2,6 +2,7 @@
 
 mod ai;
 mod bank_declined;
+mod bank_proof;
 mod account_statement;
 mod account_looks;
 mod bank_dedup;
@@ -64,6 +65,8 @@ mod warehouse;
 mod warehouse_core;
 mod pallet_fit;
 mod case_core;
+mod count_core;
+mod count_import;
 // R-550: the floor plan. floor_core.rs is byte-identical on the server (`snap` is the drag rule the
 // screens copy, so it is not called from Rust).
 #[allow(dead_code)]
@@ -972,6 +975,7 @@ fn main() {
             employees::resume_switch_login,
             employees::active_workspace,
             employees::list_staff,
+            employees::team_request,
             employees::update_staff,
             employees::delete_staff,
             commands::create_refund,
@@ -1496,6 +1500,12 @@ fn main() {
             warehouse_loads::get_warehouse_load,
             warehouse_loads::create_warehouse_load,
             warehouse_loads::create_load_pallets,
+            warehouse_loads::sync_order_lines,
+            count_import::count_read,
+            count_import::count_boxes,
+            count_import::count_products,
+            count_import::count_inventory,
+            count_import::warehouse_stock,
             warehouse_loads::update_warehouse_load,
             warehouse_loads::add_warehouse_load_line,
             warehouse_loads::save_warehouse_case,
@@ -1518,6 +1528,8 @@ fn main() {
             warehouse_buys::update_warehouse_buy_order,
             warehouse_buys::add_missing_warehouse_buy_orders,
             warehouse_buys::apply_warehouse_buy,
+            warehouse_buys::preview_warehouse_buy_sold_out,
+            warehouse_buys::mark_warehouse_buy_sold_out,
             warehouse_buys::put_back_buy_order,
             warehouse_buys::buy_from_deal,
             warehouse_buys::undo_buy_from_deal,

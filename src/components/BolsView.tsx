@@ -1,7 +1,7 @@
 import { ChevronRight, Download, Eye, Plus, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Button, PageActions } from "./ui";
+import { AddressInput, Button, PageActions } from "./ui";
 import { api, type BolData, type BolItem, type BolRow, type FreightBooking, type Me } from "../lib/api";
 import { localDay } from "../lib/format";
 import {
@@ -110,7 +110,7 @@ function PartyFields({ title, value, onChange, canNames, canAddresses, withConta
           <input className={inp} value={value.name} onChange={(e) => set("name", e.target.value)} placeholder={canNames ? "" : "Hidden by your permissions"} />
         </Field>
         <Field label="Address" wide>
-          <input className={inp} value={value.address} onChange={(e) => set("address", e.target.value)} placeholder={canAddresses ? "Street, city, state ZIP" : "Hidden by your permissions"} />
+          <AddressInput className={inp} value={value.address} onChange={(v) => set("address", v)} suggest={canNames && canAddresses} placeholder={canAddresses ? "Street, city, state ZIP" : "Hidden by your permissions"} />
         </Field>
         {withContact && (
           <>

@@ -226,6 +226,13 @@ const handlers: Record<string, (a: any) => any> = {
   list_freight_bookings: () => LOADS.filter((b) => b.status !== "cancelled" || true).map((b) => ({ ...shape(b), can_see_deal: true, deal_paid: undefined, paperwork: undefined, bols: undefined, paid_state: undefined, bank_linked: undefined })),
   logistics_request: ({ method, path, body }: any) => {
     const [p, qs = ""] = path.split("?");
+    // R-704: `?drafts=1` gives the Drafts list two saved loads.
+    if (method === "GET" && p === "/api/logistics/drafts") {
+      return { drafts: q.get("drafts") === "1" ? [
+        { key: "new", kind: "new", label: "", updated_at: "2026-12-01T15:20:00Z", updated_by_name: "Sam", pickup_name: "Test Brew Works", pickup_address: "10 Example St, Reno, NV 89501", delivery_name: "Test Taproom", delivery_address: "", pickup_date: "" },
+        { key: "wb_1", kind: "buy", label: "Mixed apparel", updated_at: "2026-11-29T10:00:00Z", updated_by_name: "", pickup_name: "Harbor Pallet Co", pickup_address: "", delivery_name: "", delivery_address: "", pickup_date: "" },
+      ] : [] };
+    }
     if (method === "GET" && p === "/api/logistics/bookings") {
       return { bookings: (qs.includes("include_done=1") ? LOADS : LOADS.filter((b) => b.status !== "cancelled")).map(shape) };
     }

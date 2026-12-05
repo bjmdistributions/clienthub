@@ -15,7 +15,7 @@ import { isRenewal } from "./renewals";
 
 // ─── the team's notices ───────────────────────────────────────────────────
 
-export const TEAM_NOTICE_KINDS = ["logistics_quote", "carrier_due", "carrier_overdue", "bill_due", "bill_overdue", "bill_paid", "bill_found", "logistics_pay_due", "logistics_bol", "bank_txn", "deal_complete", "call_urgent"] as const;
+export const TEAM_NOTICE_KINDS = ["logistics_quote", "carrier_due", "carrier_overdue", "bill_due", "bill_overdue", "bill_paid", "bill_found", "logistics_pay_due", "logistics_bol", "bank_txn", "deal_complete", "deal_milestone", "call_urgent"] as const;
 export type TeamNoticeKind = (typeof TEAM_NOTICE_KINDS)[number];
 export const isTeamNoticeKind = (k: string): k is TeamNoticeKind => (TEAM_NOTICE_KINDS as readonly string[]).includes(k);
 
@@ -67,7 +67,7 @@ export const isNeedsYouKind = (k: string): boolean => (NEEDS_YOU_NOTICE_KINDS as
 
 /** R-478: the notices that raise an operating-system alert but do not count on the bell. A BOL uploaded to a load is
  *  news the team wants to hear at once; nothing is owed for it, so the bell stays quiet. */
-export const ALERT_ONLY_NOTICE_KINDS = ["logistics_bol", "bank_txn", "deal_complete"] as const;
+export const ALERT_ONLY_NOTICE_KINDS = ["logistics_bol", "bank_txn", "deal_complete", "deal_milestone"] as const;
 /** Every notice that raises an alert: the ones that need you (they also count on the bell) and the alert-only ones. */
 export const ALERT_NOTICE_KINDS = [...NEEDS_YOU_NOTICE_KINDS, ...ALERT_ONLY_NOTICE_KINDS] as const;
 export const isAlertKind = (k: string): boolean => (ALERT_NOTICE_KINDS as readonly string[]).includes(k);
@@ -145,6 +145,8 @@ export const NOTICE_KIND_LABEL: Record<TeamNoticeKind, string> = {
   logistics_bol: "BOL uploaded",
   bank_txn: "Bank",
   deal_complete: "Deal completed",
+  // R-709: the team passed another hundred completed deals.
+  deal_milestone: "Milestone",
   call_urgent: "Urgent call",
 };
 
@@ -208,14 +210,14 @@ export function switchOf(kind: string): NoticeSwitch | null {
   if (/^bill_/.test(kind) || /^carrier_/.test(kind) || kind === "logistics_pay_due") return "bills";
   if (kind === "logistics_quote" || kind === "logistics_bol") return "quotes";
   if (kind === "bank_txn") return "bank";
-  if (kind === "deal_complete") return "deals";
+  if (kind === "deal_complete" || kind === "deal_milestone") return "deals";
   return null;
 }
 
 /** R-496: whether a notice plays the money chime: a completed deal, and money in by wire or Zelle. Everything else
  *  keeps the normal sound. */
 export function chimes(n: Pick<LeadNotification, "kind" | "payload_json">): boolean {
-  if (n.kind === "deal_complete") return true;
+  if (n.kind === "deal_complete" || n.kind === "deal_milestone") return true;
   if (n.kind !== "bank_txn") return false;
   const p = payloadOf(n);
   return p.money_in === true && (p.rail === "wire" || p.rail === "zelle");
@@ -364,6 +366,7 @@ const ROW_INFO: Record<RowKind, { group: NoticeGroup; label: string; urgency: Ur
   logistics_bol: { group: "logistics", label: NOTICE_KIND_LABEL.logistics_bol, urgency: "info" },
   bank_txn: { group: "bank", label: NOTICE_KIND_LABEL.bank_txn, urgency: "info" },
   deal_complete: { group: "bank", label: NOTICE_KIND_LABEL.deal_complete, urgency: "info" },
+  deal_milestone: { group: "bank", label: NOTICE_KIND_LABEL.deal_milestone, urgency: "info" },
   pending_customer: { group: "customers", label: "To review", urgency: "needs" },
   client_delete: { group: "requests", label: "Delete request", urgency: "needs" },
   unsubscribe: { group: "requests", label: "Unsubscribed", urgency: "info" },

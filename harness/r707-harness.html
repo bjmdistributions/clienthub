@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>R-707 members harness</title>
+    <!--
+      DEV ONLY. Not referenced by index.html, so Vite never bundles it into a release.
+      Settings, Members (R-707), the Theme row's Auto (R-708) and the milestone confetti (R-709),
+      answered from invented data in src/__r707-harness.tsx. Run `npm run dev` and open
+      /harness/r707-harness.html.
+    -->
+    <script>
+      window.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => Promise.resolve(window.__FIXTURE ? window.__FIXTURE(cmd, args) : null),
+        transformCallback: (cb) => { window.__cb = cb; return 1; },
+        convertFileSrc: (p) => p,
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { windowLabel: "main", label: "main" },
+        },
+        plugins: {},
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/__r707-harness.tsx"></script>
+  </body>
+</html>
