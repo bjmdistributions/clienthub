@@ -1642,7 +1642,9 @@ mod tests {
         assert_eq!((d.pallets[0].boxes, d.pallets[0].loose, d.pallets[0].pairs), (1, 2, 4));
         let d = save_load_pallet(id.clone(), 1, Some("  Dock door ".into()), None, Some(true), Some(true), None, None, None, None, None).await.unwrap();
         assert_eq!(d.pallets.iter().map(|p| (p.pallet, p.location.as_str(), p.closed)).collect::<Vec<_>>(), vec![(1, "Dock door", true), (2, "", false)]);
-        assert_eq!(d.recent_locations, vec!["Dock door".to_string()]);
+        // The store is shared with every other test, and recent_locations reads every pallet in it: another test's
+        // pallet with a location may be listed too, so this only says ours is there.
+        assert!(d.recent_locations.contains(&"Dock door".to_string()));
         // A second Pallet full on 1 (a retry) starts nothing more.
         let d = save_load_pallet(id.clone(), 1, None, None, Some(true), Some(true), None, None, None, None, None).await.unwrap();
         assert_eq!(d.pallets.len(), 2);
