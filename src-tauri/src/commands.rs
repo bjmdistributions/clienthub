@@ -22835,7 +22835,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
                         conn.query_row("SELECT COALESCE(raw_json,'') FROM bank_txn WHERE id=?1", [&id], |r| r.get::<_, String>(0)),
                     ) {
                         if let Ok(Value::Object(old)) = serde_json::from_str::<Value>(&old) {
-                            for k in ["rtr", "acct0", "ab", "abc", "abx", "nd", "nt"] {
+                            for k in ["rtr", "std", "acct0", "ab", "abc", "abx", "nd", "nt"] {
                                 if let Some(v) = old.get(k) { fresh.insert(k.into(), v.clone()); }
                             }
                             rawj = Value::Object(fresh).to_string();
