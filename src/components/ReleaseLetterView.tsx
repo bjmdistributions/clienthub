@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { Eraser, Loader2, FileDown } from "lucide-react";
 import { Button, PageActions } from "./ui";
 import { toast } from "./Toast";
+import { localDay } from "../lib/format";
 
 const DEFAULT_BODY = `This letter confirms that {SELLER} agrees to sell and release a bulk closeout lot of branded merchandise to {BUYER}.
 
@@ -22,7 +23,7 @@ export default function ReleaseLetterView() {
   const [buyerName, setBuyerName] = useState("");
   const [buyerCompany, setBuyerCompany] = useState("");
   const [description, setDescription] = useState("");
-  const [letterDate, setLetterDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [letterDate, setLetterDate] = useState(() => localDay());
   const [sellerName, setSellerName] = useState("");
   const [body, setBody] = useState(DEFAULT_BODY);
   const [working, setWorking] = useState(false);

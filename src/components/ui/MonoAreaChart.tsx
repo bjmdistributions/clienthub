@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { compact, mono, niceMax } from "./chartMath";
+import { compact, mono, niceAxis } from "./chartMath";
 import { easeOutQuart, prefersReducedMotion } from "./motion";
 
 // The Home mockup's chart, reusable. One grey line with a soft area under it (.4 to 0), and optionally a
@@ -11,7 +11,8 @@ import { easeOutQuart, prefersReducedMotion } from "./motion";
 //
 // Data: `values` has one entry per slot that has happened (a running total per day, say), `total` is how
 // many slots the whole range has, so a month that is half over draws half the width. `prev` is the same
-// range one period earlier, `total` long. Values are non-negative; the axis starts at 0.
+// range one period earlier, `total` long. The axis starts at 0, or below it when a value is negative; the
+// area is filled between the line and zero.
 
 const W = 1000;   // the SVG's x space; it is stretched to the box's width
 const N = 120;    // curve samples used for morphing
@@ -41,21 +42,23 @@ export interface MonoAreaChartProps {
   className?: string;
 }
 
-interface Disp { ys: number[]; pys: number[]; xEnd: number; top: number; hasPrev: boolean; hasLine: boolean }
+interface Disp { ys: number[]; pys: number[]; xEnd: number; zero: number; lo: number; top: number; hasPrev: boolean; hasLine: boolean }
 
 function build(values: number[], total: number, prev: number[] | undefined, H: number): Disp {
   const n = Math.max(1, total), m = Math.min(values.length, n);
-  const top = niceMax(Math.max(0, ...values, ...(prev || [])) * 1.05);
+  const all = [...values, ...(prev || [])];
+  const { lo, top } = niceAxis(Math.min(0, ...all) * 1.05, Math.max(0, ...all) * 1.05);
   const xOf = (i: number, len: number) => (len <= 1 ? 0 : (i / (len - 1)) * W);
-  const yOf = (v: number) => H - (v / top) * H;
+  const yOf = (v: number) => H - ((v - lo) / (top - lo)) * H;
+  const zero = yOf(0);
   const xEnd = m ? xOf(m - 1, n) : 0;
   const g = m ? mono(values.slice(0, m).map((_, i) => xOf(i, n)), values.slice(0, m).map(yOf)) : null;
   const hasPrev = !!prev && prev.length > 0;
   const gp = hasPrev ? mono(prev!.map((_, i) => xOf(i, prev!.length)), prev!.map(yOf)) : null;
   return {
-    ys: Array.from({ length: N }, (_, i) => (g ? g.at((i / (N - 1)) * xEnd) : H)),
-    pys: Array.from({ length: N }, (_, i) => (gp ? gp.at((i / (N - 1)) * W) : H)),
-    xEnd, top, hasPrev, hasLine: m > 0,
+    ys: Array.from({ length: N }, (_, i) => (g ? g.at((i / (N - 1)) * xEnd) : zero)),
+    pys: Array.from({ length: N }, (_, i) => (gp ? gp.at((i / (N - 1)) * W) : zero)),
+    xEnd, zero, lo, top, hasPrev, hasLine: m > 0,
   };
 }
 
@@ -93,7 +96,8 @@ export default function MonoAreaChart({
         ys: from.ys.map((v, i) => mix(v, target.ys[i], e)),
         pys: from.pys.map((v, i) => mix(v, target.pys[i], e)),
         xEnd: mix(from.xEnd, target.xEnd, e),
-        top: target.top, hasPrev: target.hasPrev, hasLine: target.hasLine,
+        zero: mix(from.zero, target.zero, e),
+        lo: target.lo, top: target.top, hasPrev: target.hasPrev, hasLine: target.hasLine,
       };
       dispRef.current = next;
       setDisp(next);
@@ -149,17 +153,20 @@ export default function MonoAreaChart({
   const tipRight = on && fx! > 0.68;
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const lineD = disp.hasLine ? g.path : "";
-  const areaD = disp.hasLine && disp.xEnd > 0 ? `${g.path} L${disp.xEnd.toFixed(2)} ${H} L0 ${H} Z` : "";
+  const areaD = disp.hasLine && disp.xEnd > 0 ? `${g.path} L${disp.xEnd.toFixed(2)} ${disp.zero.toFixed(2)} L0 ${disp.zero.toFixed(2)} Z` : "";
   const endOp = on || !disp.hasLine || disp.xEnd >= W - 1 ? 0 : 1;
-  const yl = [4, 3, 2, 1, 0].map((q) => (q === 0 ? "0" : formatAxis((target.top * q) / 4)));
+  const yl = [4, 3, 2, 1, 0].map((q) => {
+    const v = target.lo + ((target.top - target.lo) * q) / 4;
+    return Math.abs(v) < (target.top - target.lo) * 1e-9 ? "0" : `${v < 0 ? "-" : ""}${formatAxis(Math.abs(v))}`;
+  });
 
   return (
     <div className={className}>
       <div className="flex gap-2.5">
         <div
           aria-hidden
-          className="flex flex-col justify-between text-right text-[12px] leading-[14px] text-muted"
-          style={{ height: H + 14, width: 38, marginTop: -7 }}
+          className="flex flex-col justify-between text-right whitespace-nowrap text-[12px] leading-[14px] text-muted"
+          style={{ height: H + 14, width: target.lo < 0 ? 46 : 38, marginTop: -7 }}
         >
           {yl.map((t, i) => <span key={i}>{t}</span>)}
         </div>

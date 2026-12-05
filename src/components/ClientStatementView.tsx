@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { api, type Client, type StatementData, type StatementOptions, type StatementOverrides } from "../lib/api";
-import { fmtAmount } from "../lib/format";
+import { fmtAmount, localDay } from "../lib/format";
 import { FileDown, Send, Loader2, AlertTriangle } from "lucide-react";
 import { Button } from "./ui";
 import { toast } from "./Toast";
@@ -148,7 +148,7 @@ export default function ClientStatementView({ initialClientId }: { initialClient
 
   const download = async () => {
     if (working || !data || chosen.length === 0) return;
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = localDay();
     const path = await saveDialog({
       filters: [{ name: "PDF", extensions: ["pdf"] }],
       defaultPath: `statement-${data.client.name.replace(/[^a-z0-9]+/gi, "-")}-${stamp}.pdf`,

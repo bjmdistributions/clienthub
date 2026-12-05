@@ -8,6 +8,19 @@ export function niceMax(v: number): number {
   return step * 4;
 }
 
+/** The y axis for values that may go below zero: four equal nice steps with zero on one of the lines.
+ *  Nothing below zero gives 0 to niceMax, the same as before. */
+export function niceAxis(min: number, max: number): { lo: number; top: number } {
+  if (!(min < 0)) return { lo: 0, top: niceMax(max) };
+  const up = Math.max(0, max);
+  for (let p = Math.pow(10, Math.floor(Math.log10((up - min) / 4))); ; p *= 10) {
+    for (const f of [1, 2, 2.5, 5]) {
+      const s = f * p, below = Math.ceil(-min / s - 1e-9), above = Math.ceil(up / s - 1e-9);
+      if (below + above <= 4) return { lo: -below * s, top: (4 - below) * s };
+    }
+  }
+}
+
 export interface Curve {
   /** SVG path data ("M x y C ..."). */
   path: string;

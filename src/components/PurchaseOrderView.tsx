@@ -3,6 +3,7 @@ import { FileDown, Loader2, Plus, Trash2 } from "lucide-react";
 import { Button, PageActions } from "./ui";
 import { api, type PurchaseOrderLine } from "../lib/api";
 import { toast } from "./Toast";
+import { localDay } from "../lib/format";
 
 const DEFAULT_TERMS = `This purchase order is binding only once the buyer verifies every condition below in full. Funds are released only after all of them are met.
 
@@ -29,8 +30,8 @@ const blankLine = (): PurchaseOrderLine => ({
 });
 
 export default function PurchaseOrderView() {
-  const [poNumber, setPoNumber] = useState(() => "PO-" + new Date().toISOString().slice(0, 10).replace(/-/g, ""));
-  const [poDate, setPoDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [poNumber, setPoNumber] = useState(() => "PO-" + localDay().replace(/-/g, ""));
+  const [poDate, setPoDate] = useState(() => localDay());
   const [buyerName, setBuyerName] = useState("");
   const [buyerCompany, setBuyerCompany] = useState("");
   const [buyerContact, setBuyerContact] = useState("");

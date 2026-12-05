@@ -21,7 +21,7 @@ import {
 } from "../lib/api";
 import { isAdmin } from "../lib/permissions";
 import { Button, PageActions, Tabs } from "./ui";
-import { fmtAmount, parseAmount } from "../lib/format";
+import { fmtAmount, localDay, parseAmount } from "../lib/format";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 // The NATIVE clipboard, not navigator.clipboard. The web API throws NotAllowedError inside
 // this webview — it needs a secure context and a focused document, and a click that has
@@ -491,7 +491,7 @@ function Builder({
 
   const save = async () => {
     if (!picked.length) return;
-    const name = lotName.trim() || `Lot ${new Date().toISOString().slice(0, 10)}`;
+    const name = lotName.trim() || `Lot ${localDay()}`;
     setSaving(true);
     try {
       const b = await api.saveLotBuild({
@@ -2085,7 +2085,7 @@ function SavedLotsTab({ sheetId, onChanged }: { sheetId: string; onChanged: () =
       const b = await api.combineLotBuilds({
         sheetId,
         branchId,
-        name: name.trim() || `Combined ${new Date().toISOString().slice(0, 10)}`,
+        name: name.trim() || `Combined ${localDay()}`,
         childIds: ids,
         pricePct: pct,
       });
@@ -2977,7 +2977,7 @@ function AutoLotsTab({
   const saveAll = async () => {
     if (!result?.lots.length) return;
     setSaving(true);
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = localDay();
     let made = 0;
     try {
       // One at a time, through the ordinary save. Sequential on purpose: each save stages

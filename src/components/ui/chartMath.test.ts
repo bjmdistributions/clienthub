@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { compact, mono, niceMax } from "./chartMath";
+import { compact, mono, niceAxis, niceMax } from "./chartMath";
 
 describe("niceMax", () => {
   it("rounds up to four even steps", () => {
@@ -48,5 +48,23 @@ describe("compact", () => {
     expect(compact(1200)).toBe("1.2k");
     expect(compact(12000)).toBe("12k");
     expect(compact(3400000)).toBe("3.4M");
+  });
+});
+
+describe("niceAxis", () => {
+  it("is 0 to niceMax when nothing is below zero", () => {
+    expect(niceAxis(0, 23000)).toEqual({ lo: 0, top: 40000 });
+    expect(niceAxis(0, 0)).toEqual({ lo: 0, top: 4 });
+  });
+  it("holds every value and puts zero on one of the five lines", () => {
+    for (const [min, max] of [[-7238, 0], [-178500, 15200], [-1, 900000], [-0.4, 0.2], [-50000, 50000], [-3, 0]]) {
+      const { lo, top } = niceAxis(min, max);
+      expect(lo).toBeLessThanOrEqual(min);
+      expect(top).toBeGreaterThanOrEqual(max);
+      const step = (top - lo) / 4;
+      expect(Math.abs(lo / step - Math.round(lo / step))).toBeLessThan(1e-9);
+    }
+    expect(niceAxis(-7238, 0)).toEqual({ lo: -8000, top: 0 });
+    expect(niceAxis(-178500, 15200)).toEqual({ lo: -200000, top: 200000 });
   });
 });

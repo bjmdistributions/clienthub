@@ -3,7 +3,7 @@ import { Archive, ArrowLeft, Download, Package, Upload, Pencil, Plus, Save, Sear
 import { api, Client, DealFlow, Invoice, PartyLink, Supplier, SupplierInput, SupplierPriceEntry, CounterpartyPaymentRow, type PurchaseRow } from "../lib/api";
 import { openBuyInDealFlow } from "../lib/buyLoads";
 import { fromSupplier, loadResults, loadTotals, STATE_TONE, STATE_WORD } from "../lib/purchases";
-import { fmtAmount, fmtPhone } from "../lib/format";
+import { fmtAmount, fmtPhone, localDay } from "../lib/format";
 import SupplierDealsList from "./SupplierDealsList";
 import StatusPill from "./StatusPill";
 import { AddressInput, Button, PageActions, Tabs } from "./ui";
@@ -142,7 +142,7 @@ export default function SuppliersView() {
   // R-634: suppliers out to a CSV in the template's columns, and back in with a duplicate check before saving.
   const [importing, setImporting] = useState<{ file: string; rows: ImportRow[] } | null>(null);
   const exportSuppliers = async () => {
-    const path = await saveDialog({ filters: [{ name: "CSV", extensions: ["csv"] }], defaultPath: `suppliers-${new Date().toISOString().slice(0, 10)}.csv` });
+    const path = await saveDialog({ filters: [{ name: "CSV", extensions: ["csv"] }], defaultPath: `suppliers-${localDay()}.csv` });
     if (!path) return;
     try {
       const n = await api.exportSuppliers(path as string);

@@ -25,7 +25,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Download, FolderPlus, Layers, Plus } from "lucide-react";
 import { writeText as clipboardWrite } from "@tauri-apps/plugin-clipboard-manager";
 import { api, type LotBuild, type LotBuildDetail } from "../lib/api";
-import { fmtAmount, parseAmount } from "../lib/format";
+import { fmtAmount, localDay, parseAmount } from "../lib/format";
 import { toast } from "./Toast";
 import NumberInput from "./NumberInput";
 
@@ -172,7 +172,7 @@ export default function LotsView({
     try {
       const b = await api.combineLotBuilds({
         sheetId,
-        name: combineName.trim() || `Combined ${new Date().toISOString().slice(0, 10)}`,
+        name: combineName.trim() || `Combined ${localDay()}`,
         childIds: picked.map((p) => p.id),
         pricePct: pct,
       });

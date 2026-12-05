@@ -32,7 +32,7 @@ const inpNarrow = "border border-line-3 bg-transparent text-ink placeholder-mute
 
 // A sent quote whose valid-until date has passed reads as "expired".
 const displayStatus = (q: Quote): string =>
-  q.status === "sent" && q.valid_until && new Date(q.valid_until.slice(0, 10)) < new Date(new Date().toDateString())
+  q.status === "sent" && q.valid_until && q.valid_until.slice(0, 10) < localDay()
     ? "expired" : q.status;
 
 export default function QuotesView({ onNavigate }: Props) {
