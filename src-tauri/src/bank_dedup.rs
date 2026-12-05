@@ -882,6 +882,16 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
             per.values().cloned().max().unwrap_or(1)
         };
 
+        // R-701 (Jack, 2026-12-05: "the pointless questoins that no matter what always pop up and ask me again").
+        // Two rows that name each other in `nd` are two payments: he said so, or the bank's own list holds a posted
+        // transaction for each (Check against bank). Counted as copies by connection, the second one was removed,
+        // the check asked to bring it back, and bringing it back got it removed again.
+        let real: Vec<usize> = idxs.iter().copied().filter(|&i| {
+            let nd = crate::bank_near_dup::not_dup_of(&rows[i].raw_json);
+            idxs.iter().any(|&j| j != i && nd.contains(&rows[j].id))
+        }).collect();
+        let keep_n = keep_n.max(real.len());
+
         let linked = idxs.iter().filter(|&&i| rows[i].linked).count();
         if linked > keep_n {
             review.push(review_item(idxs, s, "more copies are linked to deals, loans or refunds than the bank shows: resolve by hand".into(), folded));
@@ -907,6 +917,7 @@ pub fn plan(rows: &[TxnRow], stored: &HashMap<String, String>, aggressive: bool)
 
         if keep_n >= idxs.len() { continue; }
         let (keep, losers) = ordered.split_at(keep_n);
+        if losers.iter().any(|i| real.contains(i)) { continue; }
         if losers.iter().any(|&i| rows[i].linked) {
             review.push(review_item(idxs, s, "a copy linked to a deal would be removed: resolve by hand".into(), folded));
             continue;
@@ -1025,6 +1036,21 @@ mod tests {
 
     const OLD: &str = "BUSINESS CHECKING \u{00b7}\u{00b7}1234";
     const NEW: &str = "PREMIER BUSINESS CHECKING \u{00b7}\u{00b7}1234";
+
+    #[test]
+    fn two_rows_marked_as_two_payments_are_never_copies_of_each_other() {
+        // R-701: one came through an old connection, the other was brought back through the new one. By connection
+        // they count as one payment seen twice, and the second was removed every time it came back.
+        let acct = "Sample Card \u{00b7}\u{00b7}2222";
+        let a = row("old1", acct, "2025-11-06", 12.5, "out", "SAMPLE SUPPLY CO", "pa_old", "2025-11-07T00:00:00Z");
+        let b = row("new1", acct, "2025-11-06", 12.5, "out", "SAMPLE SUPPLY CO", "pa_new", "2026-12-01T00:00:00Z");
+        let removed = |v: &[TxnRow]| plan(v, &HashMap::new(), false).groups.iter().map(|g| g.remove.len()).sum::<usize>();
+        assert_eq!(removed(&[a.clone(), b.clone()]), 1, "unmarked, the rule sees one payment");
+        let (mut a2, mut b2) = (a, b);
+        a2.raw_json = crate::bank_near_dup::with_not_dup(&a2.raw_json, "new1");
+        b2.raw_json = crate::bank_near_dup::with_not_dup(&b2.raw_json, "old1");
+        assert_eq!(removed(&[a2, b2]), 0);
+    }
 
     fn row(id: &str, account: &str, date: &str, amount: f64, dir: &str, desc: &str, pa: &str, imported: &str) -> TxnRow {
         TxnRow {

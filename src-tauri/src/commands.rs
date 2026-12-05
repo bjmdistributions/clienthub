@@ -18693,6 +18693,17 @@ pub async fn list_retracted() -> Result<Vec<Value>, String> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let by_id: std::collections::HashMap<&str, &crate::bank_dedup::TxnRow> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
     let day = |d: &str| d.chars().take(10).collect::<String>();
+    // R-701: when this computer last read the bank's own list for the row's account (the label, or its last four),
+    // so the question can say what that list showed instead of guessing. None: this computer does not read it.
+    let last_check: Option<Value> = read_setting("bank_check").and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let checked_at = |account: &str| -> Option<String> {
+        let c = last_check.as_ref()?;
+        let mask = crate::bank_dedup::label_mask(account);
+        let folded = aliases.get(account).map(String::as_str).unwrap_or(account);
+        c.get("accounts")?.as_array()?.iter().filter_map(|a| a.get("account").and_then(|x| x.as_str()))
+            .any(|a| a == account || a == folded || (!mask.is_empty() && crate::bank_dedup::label_mask(a) == mask))
+            .then(|| c.get("checked_at").and_then(|x| x.as_str()).unwrap_or("").to_string())
+    };
     Ok(crate::bank_dedup::retracted_rows(&rows, &aliases, &today).into_iter().filter_map(|r| {
         let f = by_id.get(r.id.as_str())?;
         let matches: Vec<Value> = r.matches.iter().filter_map(|t| {
@@ -18716,6 +18727,7 @@ pub async fn list_retracted() -> Result<Vec<Value>, String> {
             "id": r.id, "date": day(&f.date), "amount": f.amount, "direction": f.dir, "description": f.desc,
             "account": f.account, "category": f.category, "booked": f.reviewed || f.linked,
             "cancelled": r.cancelled, "matches": matches, "candidates": candidates,
+            "checked": checked_at(&f.account),
         }))
     }).collect())
 }
@@ -22942,6 +22954,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
                         let mut obj = serde_json::from_str::<Value>(&raw).ok()
                             .and_then(|v| v.as_object().cloned()).unwrap_or_default();
                         if !obj.contains_key("rtr") {
+                            obj.remove("std");
                             obj.insert("rtr".into(), Value::String(now.clone()));
                             let rj = Value::Object(obj).to_string();
                             let mut c = Map::new();
@@ -23401,6 +23414,24 @@ async fn resolve_bank_declined_inner(id: String, action: String, by: String) -> 
                 if conn.query_row("SELECT 1 FROM bank_txn WHERE id=?1", [&txn_id], |_| Ok(())).is_err() {
                     return Err("The row could not be written to the ledger. Nothing was marked as imported.".into());
                 }
+                // R-701: brought in as a payment of its own beside one that looks the same. Each remembers the other,
+                // so the exact-copy clean-up never removes it and the question never comes back.
+                if action == "import_anyway" {
+                    let mask = crate::bank_dedup::label_mask(&g("account_id")).to_string();
+                    let sql = format!(
+                        "SELECT b.id, COALESCE(b.account_id,'') FROM bank_txn b WHERE b.id<>?1 AND b.direction=?2 AND ABS(b.amount-?3)<0.005 \
+                           AND substr(b.posted_at,1,10)=substr(?4,1,10) AND NOT ({})", crate::bank_flags::retracted("b"));
+                    let like: Vec<(String, String)> = conn.prepare(&sql)
+                        .and_then(|mut st| st.query_map(rusqlite::params![txn_id, g("direction"), amount, g("posted_at")],
+                            |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()))
+                        .unwrap_or_default();
+                    for (other, acct) in like {
+                        let same = if mask.is_empty() { acct == g("account_id") } else { crate::bank_dedup::label_mask(&acct) == mask };
+                        if same { if let Err(e) = mark_two_payments(&conn, &txn_id, &other, &now) {
+                            tracing::warn!("bank declined: {} brought in but not marked beside {}: {}", txn_id, other, e);
+                        } }
+                    }
+                }
             }
             "imported"
         }
@@ -23858,12 +23889,24 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
                 if !import_all && !crate::bank_declined::import_trusted(lacking.get(a).copied().unwrap_or(0), posted_on(a)) { continue; }
                 (crate::bank_declined::row_id(crate::bank_declined::MISSING, &bank[*bi].id), "import", false)
             }
+            // R-701 (Jack, 2026-12-05, of two cards reading "You removed this and your bank still lists it"): the
+            // bank lists it as a posted transaction of its own, every row in the books already stands for another
+            // one, and its id was removed by the app's clean-up, not by him. It comes back as a payment of its own
+            // (marked so, see Import) while its question is open. One this computer knows he removed by hand, or
+            // whose question he answered, is left as he left it.
+            Finding::Missing { bank: bi, removed_before: true } => {
+                let b = &bank[*bi];
+                let by_hand = pool().get().ok().is_some_and(|c| c.query_row(
+                    "SELECT 1 FROM bank_txn_deleted_backup WHERE id=?1 AND reason IN ('manual','bank_cancelled')", [&b.id], |_| Ok(())).is_ok());
+                if by_hand { continue; }
+                (crate::bank_declined::row_id(crate::bank_declined::MISSING, &b.id), "import_anyway", false)
+            }
             Finding::Differs { ledger: li, .. } => (crate::bank_declined::row_id(crate::bank_declined::DIFFERS, &ledger[*li].id), "use_bank", false),
             _ => continue,
         };
         if !forced && !is_open(&id) { continue; } // a person's own answer (keep, a copy) stands
         match resolve_bank_declined_inner(id.clone(), action.into(), by.into()).await {
-            Ok(v) if v.get("ok").and_then(|x| x.as_bool()) == Some(true) => if action == "import" { auto_imported += 1 } else { amended += 1 },
+            Ok(v) if v.get("ok").and_then(|x| x.as_bool()) == Some(true) => if action == "use_bank" { amended += 1 } else { auto_imported += 1 },
             Ok(_) => {}
             Err(e) => tracing::info!("check against bank: {} left for a person ({}): {}", id, action, e),
         }
@@ -23918,6 +23961,52 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
         Ok((crate::bank_declined::compare_paired(&bank, &l2, &gone, &fed_pas), l2))
     };
     let (mut after, mut ledger2) = judge()?;
+    // R-701 (Jack, 2026-12-05: "it cannot detect my actual bank properly"): a posted row marked taken back is settled
+    // from the bank's list instead of being asked about for good.
+    // - The bank lists the row's own id as posted: the row stands again (`std`, see bank_flags).
+    // - The bank lists nothing more for it, and one row in the books of the same account, way and amount within
+    //   five days already stands for the bank's transaction: the taken-back row is that payment's copy. Its booking
+    //   moves onto the standing row and it goes, backed up (the guards of a look-alike pair apply).
+    // Anything else stays a question, and the question now says what the bank's list showed.
+    let mut stood = 0usize;
+    let mut surplus: Vec<String> = Vec::new();
+    {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut used: std::collections::HashSet<String> = Default::default();
+        for s in crate::bank_declined::settle_taken_back(&bank, &ledger2, &after, &today) {
+            match s {
+                crate::bank_declined::TakenBack::Stands(li) => {
+                    let id = &ledger2[li].id;
+                    match patch_raw_json(&conn, id, &[("std", json!(now)), ("pnd", json!(false))], &["rtr"], Map::new(), &now) {
+                        Ok(()) => stood += 1,
+                        Err(e) => tracing::warn!("check against bank: {} is posted at the bank and could not be marked so: {}", id, e),
+                    }
+                }
+                crate::bank_declined::TakenBack::CopyOf { taken, keep } => {
+                    let (t, k) = (&ledger2[taken].id, &ledger2[keep].id);
+                    if !used.insert(k.clone()) { continue; }
+                    let kept_booked = bank_txn_is_linked(&conn, k) || conn.query_row(
+                        "SELECT COALESCE(reviewed,0) FROM bank_txn WHERE id=?1", [k], |r| r.get::<_, i64>(0)).unwrap_or(1) != 0;
+                    if kept_booked {
+                        // The standing row carries its own booking: the taken-back copy only goes when nothing
+                        // but a category is on it (the delete refuses a row tied to a deal or a record).
+                        surplus.push(t.clone());
+                    } else if swap_blocker(&conn, t, k).is_none() {
+                        if let Settled::Retired = settle_retracted_twin(&conn, t, k, &now, &mut over2, &mut touched2) { copies += 1; }
+                    }
+                }
+            }
+        }
+    }
+    for id in surplus {
+        match delete_bank_txns_inner(vec![id.clone()], Some(false), "not_at_bank").await {
+            Ok(v) if v.get("deleted").and_then(|x| x.as_u64()) == Some(1) => copies += 1,
+            Ok(_) => {}
+            Err(e) => tracing::info!("check against bank: taken-back copy {} left for a person: {}", id, e),
+        }
+    }
+    if stood + copies > 0 { (after, ledger2) = judge()?; }
     // Accounts where a copy the bank's list names could not be retired: they do not agree yet.
     let mut stuck: std::collections::HashSet<String> = Default::default();
     {
@@ -23940,6 +24029,7 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
         }
     }
     if copies > 0 { (after, ledger2) = judge()?; }
+    let copies = copies; let stood = stood;
     for w in &over2 { tracing::warn!("check against bank: {}", w); }
     for d in handed_touched.iter().chain(touched2.iter()) { let _ = resync_completed_deal(d); }
     // An account agrees when every posted transaction the bank lists is in the books exactly, nothing the bank does
@@ -23990,7 +24080,7 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
             write_setting("recon_baselines_at", &Value::Object(at).to_string())?;
         }
     }
-    if handed_over + auto_removed + swapped + two_payments + copies + amended > 0 { crate::netsync::push_now(); }
+    if handed_over + auto_removed + swapped + two_payments + copies + amended + stood + auto_imported > 0 { crate::netsync::push_now(); }
     // What is left after the fixes (the counts above are what the check found before them).
     let (mut left_missing, mut left_differs, mut left_not_at_bank) = (0usize, 0usize, 0usize);
     for f in &after.findings {
@@ -24027,7 +24117,7 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
         "found": { "missing": missing, "differs": differs, "not_at_bank": not_at_bank },
         // R-670: what this run put right by itself.
         "fixed": { "imported": auto_imported, "amended": amended, "removed": auto_removed, "moved": swapped + handed_over,
-                   "two_payments": two_payments, "copies": copies, "agreed": accepted },
+                   "two_payments": two_payments, "copies": copies, "agreed": accepted, "stood": stood },
     });
     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('bank_check', ?1)", [summary.to_string()])
         .map_err(|e| e.to_string())?;

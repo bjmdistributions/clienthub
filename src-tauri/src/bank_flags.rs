@@ -64,12 +64,19 @@ pub fn withdrawn_copy_booked_to(conn: &rusqlite::Connection, txn_id: &str, deal_
 /// `acct0` are set once, `nd` and `nt` only grow), so a blob arriving by sync keeps them from the stored one. `None`
 /// when nothing needs keeping or either side is not a JSON object. `nt` (R-579) is the take-over pairs a person
 /// marked "not the same".
+///
+/// R-701: `std` is the one way `rtr` comes off. The bank's own posted list named the row's id, so the row stands
+/// again (the desktop's Check against bank writes `std` and drops `rtr`). An incoming blob carrying `std` never gets
+/// `rtr` put back, and loses any `rtr` an older app merged into it. A later withdrawal stamps `rtr` and drops `std`.
 pub fn merge_sticky_flags(stored: &str, incoming: &str) -> Option<String> {
     let old = serde_json::from_str::<serde_json::Value>(stored).ok()?;
     let mut new = serde_json::from_str::<serde_json::Value>(incoming).ok()?;
     let (Some(old), Some(obj)) = (old.as_object(), new.as_object_mut()) else { return None };
     let mut changed = false;
+    let stands = obj.get("std").is_some_and(|v| !v.is_null());
+    if stands && obj.remove("rtr").is_some() { changed = true; }
     for k in ["rtr", "acct0"] {
+        if k == "rtr" && stands { continue; }
         if let Some(v) = old.get(k).filter(|v| !v.is_null()) {
             if obj.get(k).map_or(true, |x| x.is_null()) {
                 obj.insert(k.to_string(), v.clone());
@@ -139,6 +146,16 @@ mod tests {
         assert!(merge_sticky_flags(r#"{"pa":"x"}"#, r#"{"pa":"y","rtr":"t"}"#).is_none());
         assert!(merge_sticky_flags("", r#"{"pa":"y"}"#).is_none());
         assert!(merge_sticky_flags(r#"{"rtr":"t"}"#, "not json").is_none());
+    }
+
+    #[test]
+    fn a_row_the_bank_lists_as_posted_again_loses_the_withdrawn_mark_for_good() {
+        // R-701: the stored copy still says withdrawn; the incoming one says it stands. It stays standing.
+        assert!(merge_sticky_flags(r#"{"pa":"x","rtr":"t"}"#, r#"{"pa":"x","std":"u"}"#).is_none());
+        // An older app merged the mark back in before sending: it comes off here.
+        let m = merge_sticky_flags(r#"{"pa":"x"}"#, r#"{"pa":"x","rtr":"t","std":"u"}"#).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&m).unwrap();
+        assert!(v.get("rtr").is_none() && v["std"] == "u");
     }
 
     #[test]

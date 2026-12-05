@@ -3668,6 +3668,8 @@ export interface RetractedMatch {
   blocked?: string | null;
 }
 export interface RetractedRow {
+  /** R-701: when this computer last read the bank's own list for the row's account; null when it does not read it. */
+  checked?: string | null;
   id: string;
   date: string;
   amount: number;

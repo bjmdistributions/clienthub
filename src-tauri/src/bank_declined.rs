@@ -341,6 +341,43 @@ pub fn vouched_by_taken_back(bank: &[BankTxn], ledger: &[LedgerTxn], findings: &
     out
 }
 
+/// R-701: what the bank's list says about one posted row the books hold as taken back. Places are in `ledger`.
+#[derive(Debug, PartialEq)]
+pub enum TakenBack {
+    /// The bank lists the row's own id as a posted transaction: it was never gone.
+    Stands(usize),
+    /// The bank lists nothing more that could be it, and `keep` already stands for the bank's transaction of the
+    /// same account, direction and amount within five days: `taken` is a copy of that payment.
+    CopyOf { taken: usize, keep: usize },
+}
+
+/// R-701 (Jack, 2026-12-05, a card reading "Your bank took this charge back" beside his bank showing it posted,
+/// after two fixes: "the whole point is for shit like this to not happen"). Every taken-back row on an account the
+/// bank was read for, judged from `p` (the comparison of the same `bank` and `ledger`):
+/// - its own id is in the bank's posted list: `Stands`, whatever its age;
+/// - otherwise, when it is dated inside the bank's history for the account and more than ten days old (a posted
+///   copy can no longer be on its way), no posted transaction the books lack could be it (that one is brought in
+///   instead, `vouched_by_taken_back`), and exactly one standing row matches it: `CopyOf`.
+/// A row with no standing match, or with several, is left for a person.
+pub fn settle_taken_back(bank: &[BankTxn], ledger: &[LedgerTxn], p: &Paired, today: &str) -> Vec<TakenBack> {
+    let listed: std::collections::HashSet<&str> = bank.iter().map(|b| b.id.as_str()).collect();
+    let lacking: Vec<&BankTxn> = p.findings.iter().filter_map(|f| match f { Finding::Missing { bank: bi, .. } => Some(&bank[*bi]), _ => None }).collect();
+    let same = |a: &LedgerTxn, account: &str, direction: &str, amount: f64, date: &str|
+        a.account == account && a.direction == direction && cents(a.amount) == cents(amount) && days_apart(&a.date, date) <= 5;
+    let mut out = Vec::new();
+    for (li, l) in ledger.iter().enumerate() {
+        if !l.retracted { continue; }
+        if listed.contains(l.id.as_str()) { out.push(TakenBack::Stands(li)); continue; }
+        let Some(first) = p.since.get(&l.account) else { continue };
+        if l.pending || l.date.get(..10).unwrap_or("") < first.get(..10).unwrap_or("") || days_apart(today, &l.date) <= 10 { continue; }
+        if lacking.iter().any(|b| same(l, &b.account, &b.direction, b.amount, &b.date)) { continue; }
+        let keeps: Vec<usize> = (0..ledger.len()).filter(|&k| k != li && !ledger[k].retracted && !ledger[k].pending
+            && p.stands.contains(&ledger[k].id) && same(l, &ledger[k].account, &ledger[k].direction, ledger[k].amount, &ledger[k].date)).collect();
+        if let [keep] = keeps.as_slice() { out.push(TakenBack::CopyOf { taken: li, keep: *keep }); }
+    }
+    out
+}
+
 pub fn compare_paired(bank: &[BankTxn], ledger: &[LedgerTxn], removed: &std::collections::HashSet<String>,
                       fed_pas: &std::collections::HashSet<String>) -> Paired
 {
@@ -452,6 +489,33 @@ mod tests {
         let open = vec![l("btpl_old", "2026-11-10", 150.25, "SAMPLE POWER CO", "plaid")];
         let (f, _) = compare(&bank[..1], &open, &none(), &fed());
         assert!(vouched_by_taken_back(&bank[..1], &open, &f).is_empty());
+    }
+
+    #[test]
+    fn a_taken_back_row_is_settled_from_the_banks_own_list() {
+        let run = |bank: &[BankTxn], ledger: &[LedgerTxn]| settle_taken_back(bank, ledger, &compare_paired(bank, ledger, &none(), &fed()), "2026-12-05");
+        let mut taken = l("btpl_a", "2026-11-10", 150.25, "SAMPLE POWER CO", "plaid");
+        taken.retracted = true;
+        // The bank lists that very id as posted: it stands.
+        assert_eq!(run(&[b("btpl_a", "2026-11-10", 150.25, "SAMPLE POWER CO")], &[taken.clone()]), vec![TakenBack::Stands(0)]);
+        // The bank lists the payment under another id and the books hold that row too: the taken-back one is its copy.
+        let bank = [b("btpl_b", "2026-11-10", 150.25, "SAMPLE POWER CO")];
+        let posted = l("btpl_b", "2026-11-10", 150.25, "SAMPLE POWER CO", "plaid");
+        assert_eq!(run(&bank, &[taken.clone(), posted.clone()]), vec![TakenBack::CopyOf { taken: 0, keep: 1 }]);
+        // The books lack the bank's transaction: it is brought in instead, nothing is settled here.
+        assert!(run(&bank, &[taken.clone()]).is_empty());
+        // The bank lists nothing like it: a person decides.
+        assert!(run(&[b("btpl_z", "2026-11-10", 9.0, "OTHER")], &[taken.clone(), l("btpl_z", "2026-11-10", 9.0, "OTHER", "plaid")]).is_empty());
+        // Two standing rows could be it: a person decides.
+        let two = [b("btpl_b", "2026-11-10", 150.25, "SAMPLE POWER CO"), b("btpl_c", "2026-11-11", 150.25, "SAMPLE POWER CO")];
+        assert!(run(&two, &[taken.clone(), posted.clone(), l("btpl_c", "2026-11-11", 150.25, "SAMPLE POWER CO", "plaid")]).is_empty());
+        // Ten days or less: its posted copy may still be on its way.
+        let mut fresh = taken.clone();
+        fresh.date = "2026-11-28".into();
+        let near = [b("btpl_b", "2026-11-28", 150.25, "SAMPLE POWER CO")];
+        let mut p2 = posted.clone();
+        p2.date = "2026-11-28".into();
+        assert!(run(&near, &[fresh, p2]).is_empty());
     }
 
     fn l(id: &str, date: &str, amount: f64, memo: &str, source: &str) -> LedgerTxn {

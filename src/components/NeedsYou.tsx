@@ -76,7 +76,10 @@ export function needsYou(pairs: NearDupPair[], retracted: RetractedRow[], declin
     } else if (r.matches.length === 0) {
       out.push({
         key: `r:${r.id}`, kind: "retracted", question: "Your bank took this charge back",
-        detail: `${money(r.amount, r.direction)} on ${r.account}. No posted charge on the account looks like it. If it went through, look at your bank again. If it never went through, take it off the books.`,
+        // R-701: what the bank's own list showed, or that this computer cannot read it. Never a guess.
+        detail: r.checked
+          ? `${money(r.amount, r.direction)} on ${r.account}. Your bank's list was read on ${day(r.checked)}. It has no posted charge of this amount near that day that is not already in your books. If it never went through, take it off the books.`
+          : `${money(r.amount, r.direction)} on ${r.account}. This computer does not hold the bank connection for this account, so it cannot read your bank's list for it. Open Ecliptr on the computer that does, and it settles this by itself.`,
         lines, answers: [{ id: "recheck", label: "Look at the bank again", primary: true }, { id: "remove", label: "Take it off the books", confirm: true }],
       });
     } else {
@@ -203,7 +206,8 @@ export default function NeedsYou({ data, onChanged, inline }: {
           const still = (await api.listRetracted()).find((x) => x.id === r.id);
           done(!still ? "Your bank lists it as posted. It is in your books as posted now, with its booking."
             : still.matches.length || (still.candidates ?? []).length ? "Your bank's list was read again. The posted charge is in your books now. Say whether it is the same payment."
-            : "Your bank's list was read again and this computer found no posted charge of this amount on the account. If your bank shows it, open Ecliptr on the computer that holds this bank connection.");
+            : still.checked ? "Your bank's list was read again. It has no posted charge of this amount near that day that is not already in your books."
+            : "This computer does not hold the bank connection for this account, so nothing was read for it. Open Ecliptr on the computer that does.");
         } else {
           await api.removeCancelledTxn(r.id);
           done("Taken off the books. A copy was saved first.");
