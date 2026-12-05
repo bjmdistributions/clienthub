@@ -1,0 +1,45 @@
+name: Mac pool test
+
+# TEST ONLY, on branch r698-fallback-test, never on main. Builds the Mac app on the release's
+# second pool (macos-15-intel) without touching any release, and puts the end of the build's
+# output in a public annotation, because a job log needs a GitHub sign-in to read and the
+# release's own run on this pool (v0.16.277-rc1, run 46722616319) failed with no annotation.
+on:
+  push:
+    branches: [r698-fallback-test]
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      - run: npm ci
+      - name: Build Tauri app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          if npm run tauri build -- --target universal-apple-darwin 2>&1 | tee build.log; then
+            echo "::notice title=Mac pool test::Built on macos-15-intel in $(( ($(date +%s) - start) / 60 )) minutes."
+          else
+            mins=$(( ($(date +%s) - start) / 60 ))
+            enc() { sed 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print substr($0,1,300)}'; }
+            echo "::error title=Mac pool test failed after $mins minutes (last lines)::$(tail -n 45 build.log | enc)"
+            echo "::error title=Mac pool test error lines::$(grep -n -i -E 'error|failed|denied|timed out|no such|cannot' build.log | tail -n 30 | enc)"
+            df -h / | tail -1 | sed 's/^/::notice title=Disk::/'
+            exit 1
+          fi
