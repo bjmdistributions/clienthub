@@ -331,6 +331,14 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
     void commitPlace(p, hundredth(r.x), hundredth(r.y), !p.turned);
   };
   const takeOff = (p: FloorPallet) => patchPallet(p, { floorId: "" }, { floor_id: "", x: 0, y: 0, turned: false });
+  // R-725: everything on a pallet that is off the map goes onto an empty pallet drawn on it.
+  const onto = async (p: FloorPallet, to: FloorPallet) => {
+    try {
+      setData(await api.moveOntoPallet(p.load_id, p.number, to.number));
+      setPlacing(null); setSelId(to.id); setFloorId(to.floor_id);
+      toast(`Everything on pallet ${p.number} is on ${palletLabel(to)} now.`);
+    } catch (e) { toast(String(e), "error"); }
+  };
   const startHere = async (loadId: string) => {
     if (!shown || !spot) return;
     try {
@@ -632,7 +640,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       onTurn={() => turn(sel)} onTakeOff={() => takeOff(sel)} onFull={() => patchPallet(sel, { closed: !sel.closed, startNext: !sel.closed }, { closed: !sel.closed })}
       onPlace={() => setPlacing(placing === sel.id ? null : sel.id)} onOpen={onOpenDelivery}
       onSetBoxes={(r, n, c) => setBoxes(sel, r, n, c)} onSameAs={(to, from) => sameAs(sel, to, from)} onExact={(x, y) => placeExact(sel, x, y)}
-      onMoveRow={moveRow} onRemoveRow={(n) => { void removeRow(n); }} />;
+      onMoveRow={moveRow} onRemoveRow={(n) => { void removeRow(n); }}
+      drawn={pallets.filter((q) => q.load_id === sel.load_id && q.id !== sel.id && standsOn(q, live) && !q.filled && !q.loose && !q.pairs)} onOnto={(to) => onto(sel, to)} />;
   } else {
     side = (
       <div className={`${WH_CARD} p-4`}>
@@ -964,14 +973,18 @@ function NewPalletPanel({ loads, onStart, onCancel }: { loads: LoadSummary[]; on
   );
 }
 
-function PalletPanel({ p, detail, standing, floorName, placing, row, onTurn, onTakeOff, onFull, onPlace, onOpen, onSetBoxes, onSameAs, onExact, onMoveRow, onRemoveRow }: {
+function PalletPanel({ p, detail, standing, floorName, placing, row, onTurn, onTakeOff, onFull, onPlace, onOpen, onSetBoxes, onSameAs, onExact, onMoveRow, onRemoveRow, drawn, onOnto }: {
   p: FloorPallet; detail: LoadDetail | null; standing: boolean; floorName: string; placing: boolean;
   /** The row it stands in on its building, with how many pallets the row has. */
   row: { name: string; count: number } | null;
   onTurn: () => void; onTakeOff: () => void; onFull: () => void; onPlace: () => void; onOpen: (o: DeliveryOpen) => void;
   onSetBoxes: (rows: number, perRow: number, count: number) => Promise<boolean>; onSameAs: (to: WhCase, from: WhCase) => Promise<void>;
   onExact: (x: number, y: number) => void; onMoveRow: (name: string) => void; onRemoveRow: (name: string) => void;
+  /** R-725: this delivery's empty pallets that stand on a floor plan, and moving everything on this one onto one of them. */
+  drawn: FloorPallet[]; onOnto: (to: FloorPallet) => Promise<void>;
 }) {
+  const [ontoId, setOntoId] = useState("");
+  const ontoTo = drawn.find((q) => q.id === ontoId) ?? drawn[0];
   const [restack, setRestack] = useState(false);
   const [sureRow, setSureRow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1108,6 +1121,23 @@ function PalletPanel({ p, detail, standing, floorName, placing, row, onTurn, onT
         </div>
       )}
 
+      {live && !standing && (boxes.length > 0 || loose.length > 0) && (
+        <div className="pt-3 border-t border-line space-y-2">
+          <div className="text-[13px] font-semibold text-ink">Put on a drawn pallet</div>
+          {ontoTo ? (
+            <>
+              <p className="text-[12.5px] text-muted">Everything on pallet {p.number} moves onto the empty pallet you choose on the map. Nothing is counted twice, and what was sold from it stays sold.</p>
+              <div className="flex flex-wrap gap-2">
+                <select value={ontoTo.id} onChange={(e) => setOntoId(e.target.value)} aria-label="The drawn pallet it goes on" style={WH_INPUT_BG} className={`${WH_INPUT} flex-1 min-w-[150px]`}>
+                  {drawn.map((q) => <option key={q.id} value={q.id}>{palletLabel(q)}, pallet {q.number}</option>)}
+                </select>
+                <button disabled={busy} onClick={async () => { setBusy(true); await onOnto(ontoTo); setBusy(false); }} className={WH_BTN_PRIMARY}>{busy ? "Moving…" : `Move it onto ${palletLabel(ontoTo)}`}</button>
+              </div>
+            </>
+          ) : <p className="text-[12.5px] text-muted">{p.load_name} has no empty pallet drawn on the map. Add a row of pallets for it, then come back to this pallet.</p>}
+        </div>
+      )}
+
       {live && detail && (boxes.length > 0 || loose.length > 0) && !restack && (
         <div className="flex flex-wrap gap-2">
           <button onClick={() => onOpen({ ...here, kind: "box" })} className={WH_BTN_SECONDARY}><Plus size={14} /> Add a box</button>
@@ -1218,7 +1248,7 @@ function Tray({ pallets, selId, placing, onDown, onPick }: { pallets: FloorPalle
       <div className="text-[13px] font-semibold text-ink">Not on the floor plan yet ({pallets.length})</div>
       {pallets.length === 0 ? <p className="text-[12px] text-muted mt-1">Every pallet from your deliveries is on a floor plan.</p> : (
         <>
-          <p className="text-[12px] text-muted mt-0.5">Drag a pallet onto the floor, or click it and then click where it stands.</p>
+          <p className="text-[12px] text-muted mt-0.5">Drag a pallet onto the floor, or click it and then click where it stands. To put what is on it onto a pallet you already drew, click it and use Put on a drawn pallet.</p>
           <div className="space-y-3 mt-3 max-h-[300px] overflow-auto pr-0.5">
             {groups.map((g) => (
               <div key={g.id}>

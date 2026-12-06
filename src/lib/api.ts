@@ -4821,6 +4821,8 @@ export const api = {
   /** R-554: a row laid out again from a new corner, or removed (only when nothing is on it). */
   changePalletRow: (floorId: string, name: string, patch: { x?: number; y?: number; across?: boolean; turned?: boolean; gap?: number; remove?: boolean }) =>
     invoke<FloorList>("change_pallet_row", { floorId, name, x: patch.x ?? null, y: patch.y ?? null, across: patch.across ?? null, turned: patch.turned ?? null, gap: patch.gap ?? null, remove: patch.remove ?? null }),
+  /** R-725: everything on a delivery's pallet goes onto one of its empty pallets on a floor plan; answers the whole floor plan. */
+  moveOntoPallet: (loadId: string, from: number, to: number) => invoke<FloorList>("move_onto_pallet", { loadId, from, to }),
   /** R-535: start the next pallet, empty. R-550: with a `place` it starts standing on that floor plan; the answer names it as `started`. */
   startLoadPallet: (loadId: string, place?: PalletSpot) => invoke<LoadDetail>("start_load_pallet", { loadId, place: place ?? null }),
   /** R-535: where a pallet stands, its note, full or not; startNext also starts the next pallet. R-550: floorId, x, y and turned place it on a floor plan (all four together), floorId "" takes it off. */

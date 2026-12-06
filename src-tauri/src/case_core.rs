@@ -1522,6 +1522,35 @@ pub fn next_number(cases: &[Case], pallet: i64, skip_id: &str) -> i64 {
     cases.iter().filter(|c| c.pallet == pallet && c.id != skip_id && !c.is_loose()).map(|c| c.number).max().unwrap_or(0) + 1
 }
 
+/// R-725: everything on pallet `from` goes onto pallet `to`, which holds nothing yet: each box and loose row of `from`
+/// with the number it has on `to`. A box keeps its number unless an empty box on `to` has it; then it takes the next
+/// one free. Loose items keep number 0. Refused, saying why, when `from` has nothing on it or `to` holds something.
+pub fn onto_pallet(cases: &[Case], from: i64, to: i64) -> Result<Vec<(String, i64)>, String> {
+    if from == to {
+        return Err("Choose another pallet.".into());
+    }
+    if cases.iter().any(|c| c.pallet == to && (!c.contents.is_empty() || !c.unmatched.is_empty())) {
+        return Err(format!("Pallet {to} already has something on it. Choose an empty pallet."));
+    }
+    let mut moving: Vec<&Case> = cases.iter().filter(|c| c.pallet == from).collect();
+    if moving.is_empty() {
+        return Err(format!("Pallet {from} has nothing on it."));
+    }
+    moving.sort_by_key(|c| c.number);
+    let mut taken: Vec<i64> = cases.iter().filter(|c| c.pallet == to && !c.is_loose()).map(|c| c.number).collect();
+    Ok(moving
+        .into_iter()
+        .map(|c| {
+            if c.is_loose() {
+                return (c.id.clone(), 0);
+            }
+            let n = if taken.contains(&c.number) { taken.iter().copied().max().unwrap_or(0) + 1 } else { c.number };
+            taken.push(n);
+            (c.id.clone(), n)
+        })
+        .collect())
+}
+
 // ---------------------------------------------------------------------------------------
 // Barcodes (R-568): a tag scanned is one unit; its barcode is matched to a style once
 // ---------------------------------------------------------------------------------------
@@ -2768,6 +2797,25 @@ mod tests {
         assert_eq!(next_number(&cases, 1, ""), 2);
         assert_eq!(next_number(&cases, 1, "c1"), 1);
         assert_eq!(next_number(&cases, 5, ""), 1);
+    }
+
+    /// R-725: a pallet's boxes and loose items go onto an empty pallet; a number an empty box there has is not reused.
+    #[test]
+    fn everything_on_a_pallet_goes_onto_an_empty_one() {
+        let c = |id: &str, pallet: i64, number: i64, kind: &str, pairs: i64| Case {
+            id: id.into(),
+            pallet,
+            number,
+            kind: kind.into(),
+            contents: if pairs > 0 { vec![CaseLine { line_id: "o1".into(), size: "Each".into(), pairs }] } else { vec![] },
+            ..Default::default()
+        };
+        let have = vec![c("b2", 3, 2, "box", 5), c("b1", 3, 1, "box", 4), c("l", 3, 0, "loose", 1), c("e1", 7, 1, "box", 0), c("x", 9, 1, "box", 2)];
+        assert_eq!(onto_pallet(&have, 3, 7).unwrap(), vec![("l".to_string(), 0), ("b1".to_string(), 2), ("b2".to_string(), 3)]);
+        assert_eq!(onto_pallet(&have, 3, 8).unwrap(), vec![("l".to_string(), 0), ("b1".to_string(), 1), ("b2".to_string(), 2)]);
+        assert!(onto_pallet(&have, 3, 9).unwrap_err().contains("already has something"));
+        assert!(onto_pallet(&have, 5, 7).unwrap_err().contains("nothing on it"));
+        assert!(onto_pallet(&have, 3, 3).is_err());
     }
 
     /// An order that took these pairs naming no box, as every order before R-554 did.

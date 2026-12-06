@@ -1544,6 +1544,7 @@ fn main() {
             warehouse_floors::create_warehouse_floor,
             warehouse_floors::update_warehouse_floor,
             warehouse_floors::draw_pallet_row,
+            warehouse_floors::move_onto_pallet,
             warehouse_floors::change_pallet_row,
             warehouse_floors::clear_warehouse_floor,
             warehouse_floors::unclear_warehouse_floor,

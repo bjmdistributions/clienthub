@@ -10,7 +10,7 @@
 use crate::case_core;
 use crate::db::pool;
 use crate::floor_core::{self as core, FloorPallet, FloorShape};
-use crate::warehouse_loads::{cases, floor_pallets, load, now, pallet_cols, pallet_records, pallet_row_exists, put_spot, write, Spot};
+use crate::warehouse_loads::{cases, floor_pallets, load, now, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, put_spot, write, Spot};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -206,6 +206,7 @@ pub async fn update_warehouse_floor(id: String, name: Option<String>, width: Opt
 // `floor_core::row_spots`.
 
 const PALLETS: &str = "warehouse_load_pallets";
+const CASES: &str = "warehouse_cases";
 
 /// A live building, or why not.
 fn live_floor(conn: &rusqlite::Connection, id: &str) -> Result<Floor, String> {
@@ -365,6 +366,40 @@ pub async fn change_pallet_row(floor_id: String, name: String, x: Option<f64>, y
             cols.insert("updated_at".into(), json!(t));
             write(&conn, PALLETS, &stood[*k].0, cols, false)?;
         }
+    }
+    listed(&conn, all_floors(&conn)?)
+}
+
+/// R-725: everything on a delivery's pallet goes onto one of its empty pallets that stands on a floor plan, so a
+/// pallet brought in before the map was drawn lands on the drawn one with no sheet read again. The boxes keep their
+/// ids (so what was sold from them stays sold from them) and their codes; the pallet they left is archived, never
+/// deleted. The server's twin is `POST /api/warehouse/loads/:id/pallets/:number/onto`.
+#[tauri::command]
+pub async fn move_onto_pallet(load_id: String, from: i64, to: i64) -> Result<FloorList, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let l = load(&conn, load_id.trim())?;
+    if l.head.archived {
+        return Err("This delivery was removed. Bring it back first.".into());
+    }
+    let load_id = l.head.id.clone();
+    if !pallet_spots(&conn, &load_id)?.get(&to).is_some_and(|s| !s.0.is_empty()) {
+        return Err(format!("Pallet {to} is not on the floor plan. Draw it there first."));
+    }
+    let moves = case_core::onto_pallet(&cases(&conn, &load_id)?, from, to)?;
+    let t = now();
+    for (id, number) in &moves {
+        let mut cols = Map::new();
+        cols.insert("pallet".into(), json!(to));
+        cols.insert("number".into(), json!(number));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, CASES, id, cols, false)?;
+    }
+    let pid = case_core::pallet_id(&load_id, from);
+    if pallet_row_exists(&conn, &pid) {
+        let mut cols = Map::new();
+        cols.insert("archived".into(), json!(1));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, PALLETS, &pid, cols, false)?;
     }
     listed(&conn, all_floors(&conn)?)
 }

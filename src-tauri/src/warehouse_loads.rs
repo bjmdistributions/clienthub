@@ -1925,6 +1925,43 @@ mod tests {
         assert!(mine(&l).iter().all(|r| !r.1.starts_with('B')));
     }
 
+    /// R-725, on invented data: a pallet brought in before the map was drawn (boxes on a pallet with no spot, one of
+    /// them sold from) goes onto an empty drawn pallet. The boxes keep their ids and what was sold stays sold; the
+    /// pallet they left is gone from the list; a pallet off the map or one holding something is refused.
+    #[tokio::test]
+    async fn a_pallet_off_the_map_goes_onto_a_drawn_one() {
+        use crate::warehouse_floors::move_onto_pallet;
+        let _db = crate::db::init_test_store();
+        let fl = create_warehouse_floor("Onto".into(), 100.0, 60.0, None).await.unwrap().floor;
+        let load = create_warehouse_load("Onto truck".into(), "o.xlsx".into(), vec![line("a", "K1", &[("7", 40)])], None, None).await.unwrap().load.id;
+        let put = |pallet: i64, pairs: i64| save_warehouse_case(load.clone(), None, pallet, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs }], None, None, None, None, None, None, None);
+        put(5, 6).await.unwrap();
+        let d = put(5, 4).await.unwrap();
+        let ids: Vec<String> = d.cases.iter().filter(|c| c.pallet == 5).map(|c| c.id.clone()).collect();
+        save_load_pallet(load.clone(), 5, None, None, None, None, None, None, None, None, None).await.unwrap();
+        let d = take_load_pairs(load.clone(), None, Some("Invented order".into()), None, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs: 3 }], None, None).await.unwrap();
+        let left = d.stock.left;
+        assert_eq!(left, 7);
+        draw_pallet_row(fl.id.clone(), load.clone(), None, 6.0, 10.0, true, 2, false, None).await.unwrap();
+        let drawn: Vec<i64> = list_warehouse_floors().await.unwrap().pallets.iter().filter(|p| p.load_id == load && !p.floor_id.is_empty()).map(|p| p.number).collect();
+        assert_eq!(drawn.len(), 2);
+        assert!(!drawn.contains(&5));
+
+        assert!(move_onto_pallet(load.clone(), 5, 99).await.unwrap_err().contains("not on the floor plan"));
+        let l = move_onto_pallet(load.clone(), 5, drawn[0]).await.unwrap();
+        let mine: Vec<_> = l.pallets.iter().filter(|p| p.load_id == load).collect();
+        assert!(mine.iter().all(|p| p.number != 5));
+        let on = mine.iter().find(|p| p.number == drawn[0]).unwrap();
+        assert_eq!((on.filled, on.floor_id.as_str()), (2, fl.id.as_str()));
+        let d = get_warehouse_load(load.clone()).await.unwrap();
+        assert_eq!(d.cases.iter().filter(|c| c.pallet == drawn[0]).map(|c| c.id.clone()).collect::<Vec<_>>(), ids);
+        assert_eq!(d.stock.left, left);
+        // The pallet they went on holds something now, so nothing else goes onto it.
+        put(8, 1).await.unwrap();
+        assert!(move_onto_pallet(load.clone(), 8, drawn[0]).await.unwrap_err().contains("already has something"));
+        move_onto_pallet(load.clone(), 8, drawn[1]).await.unwrap();
+    }
+
     /// R-537 on the real sheet, read locally only: `R519_SHEET=path cargo test real_sheet_pictures
     /// -- --ignored`. A delivery saved from it takes every picture onto its own style, in the synced
     /// media folder and the upload queue; reading the file again changes nothing.
