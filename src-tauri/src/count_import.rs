@@ -465,6 +465,8 @@ pub async fn warehouse_stock() -> Result<Value, String> {
             continue;
         }
         let recs = pallet_records(&conn, &lid)?;
+        // R-734: what is left in each box, once invoices took from them.
+        let cs = cc::cases_left(&l.lines, &cs, &outs(&conn, &lid)?);
         for c in &cs {
             let place = recs.iter().find(|r| r.number == c.pallet).map(|r| r.location.clone()).unwrap_or_default();
             for x in &c.contents {

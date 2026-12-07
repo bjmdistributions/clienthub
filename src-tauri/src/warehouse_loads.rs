@@ -216,7 +216,10 @@ pub(crate) fn floor_pallets(conn: &rusqlite::Connection) -> Result<Vec<FloorPall
     let mut out = Vec::new();
     for l in loads {
         let id = l.head.id;
-        let tally = core::tally(&l.lines, &cases(conn, &id)?);
+        // R-734: a load's boxes show what is left once an invoice took from them. A shoe delivery's map is as before.
+        let cs = cases(conn, &id)?;
+        let cs = if l.head.buy_id.is_empty() { cs } else { core::cases_left(&l.lines, &cs, &outs(conn, &id)?) };
+        let tally = core::tally(&l.lines, &cs);
         let spots = pallet_spots(conn, &id)?;
         for v in core::pallet_views(&pallet_records(conn, &id)?, &tally.pallets) {
             let (floor_id, x, y, turned) = spots.get(&v.pallet).cloned().unwrap_or_default();
@@ -1062,7 +1065,9 @@ pub async fn take_load_pairs(load_id: String, invoice_id: Option<String>, refere
     let out_id = if invoice_id.is_empty() { uuid::Uuid::new_v4().to_string() } else { format!("out-{invoice_id}-{load_id}") };
     let l = load(&conn, &load_id)?;
     let os = outs(&conn, &load_id)?;
-    if os.iter().any(|o| o.id == out_id) {
+    // R-734: an out that was put back is written again when the same invoice takes again (as its order on the buy is).
+    let again = os.iter().any(|o| o.id == out_id && o.undone);
+    if os.iter().any(|o| o.id == out_id) && !again {
         let mut d = detail(&conn, &load_id, false)?;
         d.short = Some(vec![]);
         return Ok(d);
@@ -1094,13 +1099,44 @@ pub async fn take_load_pairs(load_id: String, invoice_id: Option<String>, refere
         cols.insert("takes_json".into(), json_str(&taken));
         cols.insert("undone".into(), json!(0));
         cols.insert("undone_at".into(), json!(""));
-        cols.insert("created_at".into(), json!(t));
+        if !again {
+            cols.insert("created_at".into(), json!(t));
+        }
         cols.insert("updated_at".into(), json!(t));
-        write(&conn, OUTS, &out_id, cols, true)?;
+        write(&conn, OUTS, &out_id, cols, !again)?;
     }
     let mut d = detail(&conn, &load_id, false)?;
     d.short = Some(short);
     Ok(d)
+}
+
+/// R-734: an invoice taken off a load puts its boxes back. Run by the buy each time its orders are written
+/// (`warehouse_buys::apply`): on the delivery holding the load's pallets, an out still live whose order on the buy
+/// was taken off is marked put back. An out whose order row is not there yet is left alone (it may still be on its way
+/// from another device). Returns how many were put back.
+pub(crate) fn settle_buy_outs(conn: &rusqlite::Connection, buy_id: &str) -> Result<usize, String> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM warehouse_loads WHERE COALESCE(buy_id,'') = ?1 AND COALESCE(archived,0) = 0").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([buy_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    let mut n = 0;
+    for lid in ids {
+        for o in outs(conn, &lid)?.into_iter().filter(|o| !o.undone && !o.invoice_id.is_empty()) {
+            let oid = crate::buy_core::order_id(&o.invoice_id, buy_id);
+            let off = conn.query_row("SELECT COALESCE(undone,0) FROM warehouse_buy_orders WHERE id = ?1", [&oid], |r| r.get::<_, i64>(0)).map(|u| u != 0).unwrap_or(false);
+            if off {
+                let t = now();
+                let mut cols = Map::new();
+                cols.insert("undone".into(), json!(1));
+                cols.insert("undone_at".into(), json!(t));
+                cols.insert("updated_at".into(), json!(t));
+                write(conn, OUTS, &o.id, cols, false)?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// R-554: the pick list for the pairs picked so far: which boxes to take, pallet by pallet in the

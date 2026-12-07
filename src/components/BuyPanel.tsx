@@ -405,8 +405,10 @@ export function Notice({ tone, children, action }: { tone: "warning"; children: 
   );
 }
 
-export function OrderRow({ o, d, unit, numbers, busy, run }: {
+export function OrderRow({ o, d, unit, numbers, busy, run, onGrab }: {
   o: BuyOrder; d: BuyDetail; unit: Unit; numbers: boolean; busy: string | null; run: (k: string, f: () => Promise<BuyDetail | void>) => Promise<void>;
+  /** R-734: this sale took boxes off the load's pallets: open the list of them. */
+  onGrab?: () => void;
 }) {
   // R-576: the deal carries a different figure from the buy's (a line removed or changed by hand, or not written yet).
   const off = !o.own_cost && Math.abs(o.on_deal - o.wanted) > 0.005;
@@ -448,6 +450,7 @@ export function OrderRow({ o, d, unit, numbers, busy, run }: {
         </span>
       </td>
       <td className="px-3 py-2.5 text-right whitespace-nowrap">
+        {onGrab && <button onClick={onGrab} className="text-[12px] text-muted hover:text-ink-2 mr-3">Where to grab</button>}
         {d.buy.load_id && (
           <button onClick={putBack} disabled={busy === o.id} className="text-[12px] text-muted hover:text-ink-2 mr-3">Put back</button>
         )}

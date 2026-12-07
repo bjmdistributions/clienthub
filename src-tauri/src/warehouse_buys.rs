@@ -808,6 +808,10 @@ fn in_step(w: &Worked) -> bool {
 /// Write the plan: deals for orders that have none, the bank bookings (when this person may book
 /// bank money), then each deal's lines, then re-derive every completed deal that changed.
 fn apply(buy_id: &str, link: Option<(&str, Kind)>, unlink: Option<&str>) -> Result<(), String> {
+    // R-734: an invoice taken off this load puts the boxes it took back on its pallets.
+    if let Err(e) = crate::warehouse_loads::settle_buy_outs(&*conn()?, buy_id) {
+        tracing::warn!("R-734 buy {buy_id}: boxes not put back: {e}");
+    }
     let invoices: Vec<String> = orders(&*conn()?, buy_id).into_iter().filter(|o| !o.undone).map(|o| o.invoice_id).collect();
     for inv in invoices {
         if let Err(e) = crate::commands::get_or_create_deal_flow_for_invoice(&inv) {
@@ -2549,5 +2553,64 @@ mod tests {
         assert_ne!(v["rollup"]["state"], "sold_out");
         assert_eq!(goods_line("so-a").unwrap().amount, 585.0);
         assert_eq!(short_of(&conn().unwrap(), &d), 10.0, "the buyer's short stays recorded");
+    }
+
+    /// R-734, on invented data: an invoice put on a counted load takes its boxes off the pallets (the map and Stock
+    /// read what is left), taking the invoice off the load puts them back, and linking it again takes them again.
+    #[tokio::test]
+    async fn r734_an_invoice_on_a_counted_load_takes_its_boxes_and_gives_them_back() {
+        let _db = crate::db::init_test_store();
+        let buy = create_warehouse_buy(BuyInput { name: Some("Invented load".into()), supplier_name: Some("Invented supplier".into()), units_bought: Some(8.0), goods_total: Some(80.0), ..Default::default() })
+            .await
+            .unwrap();
+        let id = buy["buy"]["id"].as_str().unwrap().to_string();
+        {
+            let c = conn().unwrap();
+            c.execute(
+                "INSERT INTO warehouse_loads (id, name, lines_json, buy_id, archived, unit, created_at, updated_at) VALUES ('ld_g', 'Invented load', ?1, ?2, 0, 'units', 't', 't')",
+                rusqlite::params![r#"[{"id":"o1","style":"Invented mug","sizes":[{"size":"Each","qty":8}]}]"#, id],
+            )
+            .unwrap();
+            c.execute("INSERT INTO warehouse_load_pallets (id, load_id, number, location, archived, created_at, updated_at) VALUES ('pal-ld_g-1', 'ld_g', 1, 'A1', 0, 't', 't')", []).unwrap();
+            for (cid, n) in [("g1", 1), ("g2", 2)] {
+                c.execute(
+                    "INSERT INTO warehouse_cases (id, load_id, pallet, number, contents_json, kind, code, created_at, updated_at) VALUES (?1, 'ld_g', 1, ?2, ?3, 'box', ?4, 't', 't')",
+                    rusqlite::params![cid, n, r#"[{"line_id":"o1","size":"Each","pairs":4}]"#, format!("A1-{n}")],
+                )
+                .unwrap();
+            }
+        }
+        let on_map = || {
+            let p = crate::warehouse_loads::floor_pallets(&conn().unwrap()).unwrap().into_iter().find(|p| p.load_id == "ld_g").unwrap();
+            (p.boxes, p.filled, p.pairs)
+        };
+        let takes = || vec![CaseLine { line_id: "o1".into(), size: "Each".into(), pairs: 5 }];
+        assert_eq!(on_map(), (2, 2, 8));
+
+        invoice("g-inv", "G-INV", 100.0);
+        add_warehouse_buy_order(id.clone(), "g-inv".into(), 5.0, None, None).await.unwrap();
+        let plan = crate::warehouse_loads::plan_load_pick("ld_g".into(), takes()).await.unwrap();
+        assert_eq!(plan.boxes.iter().map(|b| (b.code.as_str(), b.location.as_str(), b.whole, b.pairs)).collect::<Vec<_>>(), vec![("A1-1", "A1", true, 4), ("A1-2", "A1", false, 1)]);
+        let d = take_load_pairs("ld_g".into(), Some("g-inv".into()), Some("G-INV".into()), None, takes(), None, None).await.unwrap();
+        assert_eq!(d.short, Some(vec![]));
+        assert_eq!(on_map(), (2, 1, 3), "one box empty, three left in the other");
+        let s = crate::count_import::warehouse_stock().await.unwrap();
+        // The test store is shared: read this load's own line of Stock.
+        let mine = s["products"].as_array().unwrap().iter().find(|p| p["variants"][0]["places"][0]["load_id"] == "ld_g").cloned().unwrap();
+        assert_eq!((mine["qty"].as_i64(), mine["variants"][0]["places"][0]["place"].as_str()), (Some(3), Some("A1")), "{s}");
+
+        // Off the load: the boxes are back.
+        let oid = core::order_id("g-inv", &id);
+        update_warehouse_buy_order(id.clone(), oid, None, None, Some(true)).await.unwrap();
+        assert_eq!(on_map(), (2, 2, 8));
+
+        // On it again: the same out is written again, not skipped as a retry.
+        add_warehouse_buy_order(id.clone(), "g-inv".into(), 5.0, None, None).await.unwrap();
+        assert_eq!(on_map(), (2, 2, 8), "the order alone names no box");
+        take_load_pairs("ld_g".into(), Some("g-inv".into()), Some("G-INV".into()), None, takes(), None, None).await.unwrap();
+        assert_eq!(on_map(), (2, 1, 3));
+        // A retry of a live take changes nothing.
+        take_load_pairs("ld_g".into(), Some("g-inv".into()), Some("G-INV".into()), None, takes(), None, None).await.unwrap();
+        assert_eq!(on_map(), (2, 1, 3));
     }
 }

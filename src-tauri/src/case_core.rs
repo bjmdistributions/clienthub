@@ -2434,6 +2434,28 @@ pub fn box_stock(lines: &[LoadLine], cases: &[Case], outs: &[Out]) -> Vec<BoxLef
     rows
 }
 
+/// R-734: every box as it stands now, what it held less what orders took from it (`box_stock`). The
+/// boxes themselves are never rewritten (they stay what was counted in); this is the view the map
+/// and Stock read for a load, so a box sold from shows what is left and a box sold whole shows empty.
+pub fn cases_left(lines: &[LoadLine], cases: &[Case], outs: &[Out]) -> Vec<Case> {
+    let left = box_stock(lines, cases, outs);
+    let known: BTreeSet<&str> = lines.iter().map(|l| l.id.as_str()).collect();
+    cases
+        .iter()
+        .map(|c| {
+            let mut c = c.clone();
+            let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+            for x in c.contents.iter_mut().filter(|x| x.pairs > 0 && known.contains(x.line_id.as_str())) {
+                // `box_stock` keeps one row a style and size in a box: the first entry carries it.
+                let first = seen.insert((x.line_id.clone(), x.size.clone()));
+                x.pairs = if first { left.iter().find(|r| r.case_id == c.id && r.line_id == x.line_id && r.size == x.size).map(|r| r.left).unwrap_or(0) } else { 0 };
+            }
+            c.contents.retain(|x| x.pairs > 0);
+            c
+        })
+        .collect()
+}
+
 /// One box (or a pallet's loose items) on a pick list, and what to take from it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PickBox {
@@ -2999,6 +3021,32 @@ mod tests {
         let mut locs = vec!["A10", "", "A2", "B1", "a3"];
         locs.sort_by_key(|l| natural_key(l));
         assert_eq!(locs, vec!["A2", "a3", "A10", "B1", ""]);
+    }
+
+    /// R-734: a box sold from shows what is left, a box sold whole shows empty and stays a box, and
+    /// a put back shows it full again. The boxes add up to what `stock` says is left.
+    #[test]
+    fn boxes_show_what_is_left_after_an_order_took_from_them() {
+        let (lines, cases, records) = yard();
+        let (a, b) = (lines[0].id.clone(), lines[1].id.clone());
+        assert_eq!(cases_left(&lines, &cases, &[]), cases);
+        // 7 of S: box p1b1 whole (6), then one loose. 2 of K200 out of p2b1's 5.
+        let (taken, _) = take(&lines, &cases, &records, &[], &[tk(&a, "S", 7, ""), tk(&b, "7", 2, "")], false).unwrap();
+        let mut outs = vec![sold_t("o", taken)];
+        let now = cases_left(&lines, &cases, &outs);
+        let held = |id: &str| now.iter().find(|c| c.id == id).map(|c| c.contents.clone()).unwrap();
+        assert_eq!(now.len(), cases.len());
+        assert_eq!(held("p1b1"), vec![]);
+        assert_eq!(held("p2l"), vec![cl(&a, "S", 2)]);
+        assert_eq!(held("p2b1"), vec![cl(&b, "7", 3)]);
+        assert_eq!(held("p1b2"), vec![cl(&a, "S", 2), cl(&a, "M", 4)]);
+        let sum: i64 = now.iter().flat_map(|c| c.contents.iter()).map(|x| x.pairs).sum();
+        assert_eq!(sum, stock(&lines, &cases, &outs).left);
+        // The pallet's sums follow: pallet 1 keeps two boxes, one of them filled.
+        let p1 = tally(&lines, &now).pallets.into_iter().find(|p| p.pallet == 1).unwrap();
+        assert_eq!((p1.cases, p1.filled, p1.pairs), (2, 1, 6));
+        outs[0].undone = true;
+        assert_eq!(cases_left(&lines, &cases, &outs), cases);
     }
 
     #[test]

@@ -5,16 +5,19 @@
 // invoice lines he ticks. Shipping lines are never offered: the buyer's shipping is never touched.
 // R-719/R-721 (Jack, 2026-12-05: "i need to be able to link orders to loads because if i have preorders before i have the
 // load its important. not everything is shoes"): the same card puts an invoice on a load (a purchase order, warehouse_buys),
-// received or not, from the invoice, the deal or the load's page. A load has no boxes to take from: the invoice becomes
-// one of its orders, which is what its units left and its cost a unit are worked out from.
+// received or not, from the invoice, the deal or the load's page. The invoice becomes one of the load's orders, which is
+// what its units left and its cost a unit are worked out from.
+// R-734 (Jack, 2026-12-07: "where it tells me where to grab and how many boxes to make the sale", "Take them off"): a
+// load counted box by box also says which boxes the invoice takes, pallet by pallet, and takes them off (WhereToGrab).
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, type BuyBrief, type Invoice, type PurchaseRow } from "../lib/api";
 import { parseLineItems } from "../lib/itemSearch";
 import { isShippingLine } from "../lib/format";
 import { perUnit } from "../lib/buyLoads";
-import type { CaseLine, LoadDetail, LoadSummary } from "../lib/deliveries";
+import type { CaseLine, LoadDetail, LoadSummary, PickPlan } from "../lib/deliveries";
 import { toast } from "./Toast";
+import { GrabList, boxesOfLoad, grabKey, grabProducts, grabTakes, guessGrab, outIdOf } from "./WhereToGrab";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
 const money = (n: number) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -74,6 +77,12 @@ export default function LinkDelivery({ loadId, buyId, invoice, exclude, pick, on
   const [landedText, setLandedText] = useState("");
   const [by, setBy] = useState<"count" | "pick">(pick && pick.pairs > 0 ? "pick" : "count");
   const [busy, setBusy] = useState(false);
+  // R-734: the load's boxes (the delivery holding its pallets), how many of each product this invoice takes, the
+  // boxes that makes, and, once linked, the list to go and grab.
+  const [held, setHeld] = useState<LoadDetail | null>(null);
+  const [want, setWant] = useState<Record<string, string>>({});
+  const [plan, setPlan] = useState<PickPlan | null>(null);
+  const [done, setDone] = useState<{ plan: PickPlan; number: string } | null>(null);
 
   useEffect(() => {
     api.listClients().then((cs) => setBuyers(Object.fromEntries(cs.map((c) => [c.id, c.name])))).catch(() => {});
@@ -86,9 +95,10 @@ export default function LinkDelivery({ loadId, buyId, invoice, exclude, pick, on
 
   // The buy behind what was chosen, its landed cost each, and whether this invoice is already on it.
   useEffect(() => {
-    setBuy(null); setOnLoad(null); setLeft(null); setBasis(null);
+    setBuy(null); setOnLoad(null); setLeft(null); setBasis(null); setHeld(null);
     if (!lid) return;
     if (onBuy) {
+      boxesOfLoad(lid).then(setHeld).catch(() => setHeld(null));
       api.getWarehouseBuy(lid).then((d) => {
         const b = { id: d.buy.id, name: d.buy.name, units_bought: d.rollup.bought, sold: d.rollup.sold, unit_goods: d.unit_goods, unit_ship: d.unit_ship, unit_markup: d.unit_markup };
         setBuy(b); setLandedText(landedOf(b) > 0 ? landedOf(b).toFixed(2) : "");
@@ -133,12 +143,32 @@ export default function LinkDelivery({ loadId, buyId, invoice, exclude, pick, on
 
   const count = Math.max(0, Math.floor(num(pairsText)));
   const pairs = !onBuy && by === "pick" && pick ? pick.pairs : count;
+
+  // R-734: a first guess at what comes out of the boxes, made again when the invoice, the load or the ticked lines change.
+  const products = useMemo(() => (onBuy ? grabProducts(held) : []), [onBuy, held]);
+  const chosenKey = [...chosen].sort((a, b) => a - b).join(",");
+  useEffect(() => {
+    const g = guessGrab(products, [...chosen].map((i) => ({ description: items[i]?.description ?? "", qty: Number(items[i]?.qty) || 0 })), chosenPairs);
+    setWant(Object.fromEntries(Object.entries(g).map(([k, n]) => [k, String(n)])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, invId, chosenKey]);
+  const takes = useMemo(() => grabTakes(products, Object.fromEntries(Object.entries(want).map(([k, v]) => [k, num(v)]))), [products, want]);
+  const takesKey = takes.map((t) => `${t.line_id}/${t.size}/${t.pairs}`).join("|");
+  const named = takes.reduce((a, t) => a + t.pairs, 0);
+  useEffect(() => {
+    if (!held || !takes.length) { setPlan(null); return; }
+    let live = true;
+    const id = setTimeout(() => { api.planLoadPick(held.load.id, takes).then((p) => { if (live) setPlan(p); }).catch(() => { if (live) setPlan(null); }); }, 200);
+    return () => { live = false; clearTimeout(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held, takesKey]);
+  const overNamed = onBuy && named > pairs;
   const landed = r2(num(landedText));
   const costOn = !!buy && chosen.size > 0;
   // A load with no units typed has nothing to take from; one with fewer left than asked is refused by the buy.
   const noUnits = onBuy && basis !== null && basis <= 0;
   const tooMany = onBuy && left !== null && !noUnits && pairs > left + 1e-9;
-  const ready = !!inv && !!lid && pairs > 0 && onLoad === null && !noUnits && !tooMany && (!onBuy || !!buy) && (!costOn || landed > 0 || onBuy);
+  const ready = !!inv && !!lid && pairs > 0 && onLoad === null && !noUnits && !tooMany && !overNamed && (!onBuy || !!buy) && (!costOn || landed > 0 || onBuy);
   const linkable = invoices.filter((i) => !i.voided && !exclude?.has(i.id)).sort((a, b) => (b.issue_date || "").localeCompare(a.issue_date || ""));
   const lineName = (i: number) => items[i]?.description?.trim() || "Line " + (i + 1);
 
@@ -162,11 +192,31 @@ export default function LinkDelivery({ loadId, buyId, invoice, exclude, pick, on
           : landed > 0 ? `${inv.number} linked: ${n0(pairs)} ${many} at ${money(landed)} landed, ${money(r2(pairs * landed))} on its deal.`
           : `${said} The load has no cost yet, so the deal gets its cost once the load does.`));
       // A delivery's pairs are already out, so a cost that fails is said and not undone. A load is only its orders, so it fails whole.
-      if (onBuy) { await put; onLinked(null, false); }
+      if (onBuy) {
+        await put;
+        // R-734: the boxes come off the pallets once the invoice is on the load, and the list stays up to go and grab.
+        if (held && takes.length) {
+          try {
+            await api.takeLoadPairs(held.load.id, { invoiceId: inv.id, reference: inv.number, note: "Linked", takes });
+            setDone({ plan: await api.loadOutPick(held.load.id, outIdOf(inv.id, held.load.id)), number: inv.number });
+            return;
+          } catch (e) { toast(`${inv.number} is on the load, but its boxes were not taken off the pallets (${e}).`, "error"); }
+        }
+        onLinked(null, false);
+      }
       else await put.catch((e: any) => toast(`${inv.number} linked, but its cost did not reach the deal (${e}). The delivery's Cost and sales can add it.`, "error"));
     } catch (e) { toast(String(e), "error"); }
     finally { setBusy(false); }
   };
+
+  if (done) return (
+    <div className={`${WH_CARD} bg-surface p-4 mb-3`}>
+      <div className="text-[14px] font-semibold text-ink">{done.number} is on the load. Where to grab</div>
+      <p className="text-[12.5px] text-muted mt-0.5">These boxes are off the pallets now. The same list stays on the load, beside this invoice under Sales from this load.</p>
+      <div className="mt-3"><GrabList plan={done.plan} lines={held?.load.lines ?? []} /></div>
+      <div className="flex gap-2 mt-3"><button onClick={() => onLinked(null, false)} className={WH_BTN_PRIMARY}>Done</button></div>
+    </div>
+  );
 
   return (
     <div className={`${WH_CARD} bg-surface p-4 mb-3`}>
@@ -232,6 +282,27 @@ export default function LinkDelivery({ loadId, buyId, invoice, exclude, pick, on
         )}
       </div>
       {onBuy && left !== null && !noUnits && <p className={`text-[12px] mt-1 ${tooMany ? "text-warning-ink" : "text-muted"}`}>{tooMany ? `Only ${n0(left)} ${left === 1 ? "is" : "are"} left on this load.` : `${n0(left)} left on this load before this invoice.`}</p>}
+      {inv && products.length > 0 && (
+        <div className="mt-4">
+          <div className="text-[13px] font-semibold text-ink">Where to grab</div>
+          <p className="text-[12.5px] text-muted mt-0.5">This load is counted in boxes. Say how many of each product this invoice takes: the boxes are listed below and come off the pallets when you link it.</p>
+          <div className="mt-2 max-w-[520px]">
+            {products.map((p) => (
+              <label key={grabKey(p)} className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
+                <span className="min-w-0 basis-40 flex-1 text-[13px] text-ink-2">{p.name} <span className="text-[12px] text-muted tabular-nums whitespace-nowrap">{n0(p.left)} in boxes</span></span>
+                <span className="w-[96px] flex-none">
+                  <input value={want[grabKey(p)] ?? ""} onChange={(e) => setWant({ ...want, [grabKey(p)]: e.target.value })} inputMode="numeric" placeholder="0" aria-label={`How many ${p.name}`}
+                    style={WH_INPUT_BG} className={`${WH_INPUT} tabular-nums`} />
+                </span>
+              </label>
+            ))}
+          </div>
+          {overNamed && <p className="text-[12.5px] text-warning-ink mt-2">You named {n0(named)} to grab, but the invoice takes {n0(pairs)} {pairs === 1 ? "unit" : "units"}. Lower one or raise the units.</p>}
+          {!overNamed && named > 0 && named < pairs && <p className="text-[12px] text-muted mt-2">{n0(pairs - named)} of the {n0(pairs)} units name no product, so no box goes down for them.</p>}
+          {named === 0 && <p className="text-[12px] text-muted mt-2">No product named: the load's units go down, but no box does.</p>}
+          {plan && named > 0 && <div className="mt-3"><GrabList plan={plan} lines={held?.load.lines ?? []} /></div>}
+        </div>
+      )}
       {!onBuy && lid && by === "count" && <p className="text-[12px] text-muted mt-1">No style is named, so the delivery's total goes down but no one style does.</p>}
       {!onBuy && lid && !buy && <p className="text-[12px] text-muted mt-1">No buy is recorded on this delivery, so there is no cost to put on. Record what you paid on the delivery's Cost and sales.</p>}
       {onBuy && costOn && buy && !(landedOf(buy) > 0) && <p className="text-[12px] text-muted mt-1">This load has no cost yet. The deal gets its cost a unit once the load's goods and shipping in are entered.</p>}

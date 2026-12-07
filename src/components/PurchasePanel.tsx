@@ -23,6 +23,7 @@ import PurchaseForm from "./PurchaseForm";
 import { LoadStatus } from "./StatusPill";
 import { toast } from "./Toast";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
+import { SaleGrab, boxesOfLoad } from "./WhereToGrab";
 
 type Run = (key: string, f: () => Promise<BuyDetail | void>) => Promise<void>;
 
@@ -44,10 +45,15 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
   const [boxed, setBoxed] = useState(0);
   // R-721: an invoice that already exists goes on this load here, before the load is here too.
   const [linking, setLinking] = useState(false);
+  // R-734: the boxes each sale took (the delivery holding this load's pallets), and the sale whose list is open.
+  const [held, setHeld] = useState<LoadDetail | null>(null);
+  const [grab, setGrab] = useState<string | null>(null);
+  const [palletsKey, setPalletsKey] = useState(0);
 
   const load = useCallback(async () => {
     try { setD(await api.getWarehouseBuy(buyId)); }
     catch (e) { toast(`Couldn't load this order: ${e}`, "error"); setD(null); }
+    boxesOfLoad(buyId).then(setHeld).catch(() => setHeld(null));
   }, [buyId]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -74,6 +80,8 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
   const live = d.orders.filter((o) => !o.undone);
   const canRemove = live.length === 0 && d.payments.length === 0 && d.truck_cost.live === 0 && !b.from_deal_id;
   const canEdit = isAdmin(me) || can(me, "deal_flow:edit");
+  const tookBoxes = new Set((held?.outs ?? []).filter((o) => !o.undone && o.takes.length > 0).map((o) => o.invoice_id));
+  const grabbing = grab ? live.find((o) => o.invoice_id === grab) : undefined;
 
   return (
     <div className="space-y-4">
@@ -128,7 +136,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
       {numbers && <Payments d={d} busy={busy} run={run} />}
       <BuyShipping d={d} numbers={numbers} onChanged={load} />
 
-      <Pallets buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} onChanged={() => { void load().then(() => onChanged?.()); }} />
+      <Pallets key={palletsKey} buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} onChanged={() => { void load().then(() => onChanged?.()); }} />
 
       {b.on_the_way ? (
         // R-648: boxes are never needed. Importing a manifest box by box stays one quiet line away.
@@ -157,7 +165,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
         </div>
         {linking && (
           <div className="px-4 pt-3">
-            <LinkDelivery buyId={b.id} exclude={new Set(live.map((o) => o.invoice_id))} onLinked={() => { setLinking(false); void load().then(() => onChanged?.()); }} onCancel={() => setLinking(false)} />
+            <LinkDelivery buyId={b.id} exclude={new Set(live.map((o) => o.invoice_id))} onLinked={() => { setLinking(false); setPalletsKey((k) => k + 1); void load().then(() => onChanged?.()); }} onCancel={() => setLinking(false)} />
           </div>
         )}
         {live.length === 0 ? (
@@ -177,8 +185,14 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
                   <th className="px-3 py-2" />
                 </tr>
               </thead>
-              <tbody>{live.map((o) => <OrderRow key={o.id} o={o} d={d} unit="units" numbers={numbers} busy={busy} run={run} />)}</tbody>
+              <tbody>{live.map((o) => <OrderRow key={o.id} o={o} d={d} unit="units" numbers={numbers} busy={busy} run={run}
+                onGrab={tookBoxes.has(o.invoice_id) ? () => setGrab(grab === o.invoice_id ? null : o.invoice_id) : undefined} />)}</tbody>
             </table>
+          </div>
+        )}
+        {held && grabbing && (
+          <div className="px-4 pb-4 pt-1">
+            <SaleGrab loadId={held.load.id} invoiceId={grabbing.invoice_id} lines={held.load.lines ?? []} title={`Where to grab for ${grabbing.number || "this invoice"}`} onClose={() => setGrab(null)} />
           </div>
         )}
       </div>
@@ -233,6 +247,7 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed, onChanged }: 
           <p className="text-[12.5px] text-muted mt-0.5">
             {held ? `On ${pallets.length} ${pallets.length === 1 ? "pallet" : "pallets"}${places.length ? `, at ${places.join(", ")}` : ""}.` : "Not on pallets. It sits loose, so it is not on the map."}
             {held && boxedUnits > 0 && ` ${n0(boxedUnits)} ${boxedUnits === 1 ? "unit" : "units"} counted in ${n0(boxes)} ${boxes === 1 ? "box" : "boxes"}.`}
+            {held && boxedUnits > 0 && held.stock.out > 0 && ` ${n0(held.stock.left)} left in them after sales.`}
           </p>
         </div>
         {held && (onShow || onCount || canEdit) && (
