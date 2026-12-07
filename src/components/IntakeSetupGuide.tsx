@@ -230,7 +230,7 @@ export function SetupGuide({ source, baseUrl, onBack }: {
                 <>In Shopify admin, open <span className="text-ink-2">Online Store → Themes → Customize</span>.</>,
                 <>Add a <span className="text-ink-2">Custom Liquid</span> block to your contact page.</>,
                 <>Paste the HTML form snippet; keep the field <code className="text-ink-2 bg-surface-2 px-1 rounded">name</code> values as-is.</>,
-                <>Save. Test a submission: it lands in your <span className="text-ink-2">Notifications</span>.</>,
+                <>Save. Test a submission: it lands in <span className="text-ink-2">Needs you</span>.</>,
               ].map((t, i) => (
                 <li key={i} className="flex gap-2.5 items-start text-[12px] text-muted">
                   <StepNum n={i + 1} /> <span className="mt-0.5 leading-relaxed">{t}</span>

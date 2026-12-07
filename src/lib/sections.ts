@@ -47,7 +47,7 @@ export const SECTIONS: SectionDef[] = [
     { id: "tiers", label: "Tiers" },
     { id: "portals", label: "Customer portals" },
     { id: "newsletter", label: "Newsletter" },
-    { id: "approvals", label: "Notifications" },
+    { id: "approvals", label: "Needs you" },
   ] },
   { id: "inventory", label: "Inventory", tabs: [
     { id: "inventory", label: "Inventory" },

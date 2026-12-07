@@ -4,7 +4,7 @@ import { localDay } from "./format";
 import {
   ADMIN_NOTICE_KINDS, ALERT_ONLY_NOTICE_KINDS, ALERT_NOTICE_KINDS, NEEDS_YOU_NOTICE_KINDS, DESKTOP_NOTIFY_KEY, FIRST_RUN_WINDOW_MS, BILL_OPEN_KEY, PAY_TRACKER_KEY, PAY_TRACKER_SUB, NOTICE_KIND_LABEL, TEAM_NOTICE_KINDS, RAISE_CAP, SEEN_CAP, canOpenTarget, canReadTeamNotices, canSeeTeamNotices, derivedKindsOf, desktopNoticesOn,
   logisticsBellCount, mergeSeen, noticeTarget, planDerived, planDone, planTeamRaise, readSeen, seenKey, teamNoticesOf, writeSeen,
-  GROUP_LABEL, GROUP_ORDER, bellCountOf, bellTitle, bellUrgentOf, moneyTone, tierOf, canSeeGroup, chimedHere, chimes, compareRows, customerRow, dueDayOf, groupRows, leadNoticesOf, noticeRow, requestRow, switchOf, switchOn, whenWearsUrgency, whenWords,
+  SECTION_ORDER, callRow, sectionOf, GROUP_LABEL, GROUP_ORDER, bellCountOf, bellTitle, bellUrgentOf, moneyTone, tierOf, canSeeGroup, chimedHere, chimes, compareRows, customerRow, dueDayOf, groupRows, leadNoticesOf, noticeRow, requestRow, switchOf, switchOn, whenWearsUrgency, whenWords,
   type NoticeLoad, type NoticeRow,
 } from "./notices";
 
@@ -98,6 +98,37 @@ describe("R-594: call requests", () => {
     expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: [{ kind: "call_urgent" }, { kind: "call_request" }] })).toBe(2);
     expect(bellUrgentOf([{ kind: "call_urgent", status: "unread" }], day)).toBe(true);
     expect(bellUrgentOf([{ kind: "call_request", status: "unread" }], day)).toBe(false);
+  });
+});
+
+describe("Needs you (R-727)", () => {
+  const day = "2026-10-07";
+  it("counts a waiting call from the calls, so a cleared notice cannot hide it", () => {
+    const cleared = [{ kind: "call_request", status: "acknowledged" }];
+    expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: cleared })).toBe(0);
+    expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: cleared, pendingCalls: 1 })).toBe(1);
+  });
+  it("never counts one call twice", () => {
+    const unread = [{ kind: "call_request", status: "unread" }, { kind: "call_urgent", status: "unread" }, { kind: "supply_lead", status: "unread" }];
+    expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: unread, pendingCalls: 1 })).toBe(2);
+    expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: unread, pendingCalls: null })).toBe(3);
+  });
+  it("puts every row in one of three parts", () => {
+    expect([...SECTION_ORDER]).toEqual(["now", "today", "record"]);
+    const part = (kind: string, over: Partial<LeadNotification> = {}) => sectionOf(noticeRow(note("x", kind, over))!, day);
+    expect(part("bill_overdue")).toBe("now");
+    expect(part("call_urgent")).toBe("now");
+    expect(part("bill_due")).toBe("today");
+    expect(part("supply_lead")).toBe("today");
+    expect(part("bill_paid")).toBe("record");
+    expect(part("bank_txn", { payload_json: '{"money_in":true}', created_at: `${day}T15:00:00Z` })).toBe("now");
+    expect(part("bank_txn", { payload_json: '{"money_in":false}', created_at: `${day}T15:00:00Z` })).toBe("record");
+    expect(sectionOf(customerRow({ id: "1", name: "A" }), day)).toBe("today");
+  });
+  it("a waiting call is a row of its own", () => {
+    expect(callRow({ id: "c1", name: "Dana Reyes", urgent: true })).toMatchObject({ key: "call:c1", kind: "call_urgent", group: "calls", subject: "Dana Reyes", urgency: "overdue" });
+    expect(sectionOf(callRow({ id: "c1", name: "Dana Reyes", urgent: true }), day)).toBe("now");
+    expect(sectionOf(callRow({ id: "c2", name: "Lee Park" }), day)).toBe("today");
   });
 });
 
@@ -643,7 +674,7 @@ describe("the bell counts only what needs you", () => {
     expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: [unread("logistics_bol")] })).toBe(0);
   });
   it("the tooltip says how many need you, or just Notifications", () => {
-    expect(bellTitle(0)).toBe("Notifications");
+    expect(bellTitle(0)).toBe("Needs you");
     expect(bellTitle(1)).toBe("1 needs you");
     expect(bellTitle(7)).toBe("7 need you");
   });

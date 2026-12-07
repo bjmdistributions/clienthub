@@ -117,9 +117,11 @@ function UrgentButton({ call, onUrgent }: { call: CallRequest; onUrgent: (c: Cal
   return <Button size="sm" onClick={() => onUrgent(call)}>{call.urgent ? "Not urgent" : "Mark urgent"}</Button>;
 }
 
-function PendingCallRow({ call, highlight, onAccept, onDecline, onUrgent }: {
+export function PendingCallRow({ call, highlight, bare, onAccept, onDecline, onUrgent }: {
   call: CallRequest;
   highlight: boolean;
+  /** R-727: no padding of its own, for the Needs you list, which lays the row out itself. */
+  bare?: boolean;
   onUrgent: (c: CallRequest) => void;
   onAccept: (id: string, scheduledAt: string, sendEmail: boolean) => Promise<void>;
   onDecline: (id: string) => Promise<void>;
@@ -136,7 +138,7 @@ function PendingCallRow({ call, highlight, onAccept, onDecline, onUrgent }: {
   };
 
   return (
-    <div id={`call-${call.id}`} className={`px-5 py-3.5 ${highlight ? HIGHLIGHT : ""}`}>
+    <div id={`call-${call.id}`} className={`${bare ? "" : "px-5 py-3.5"} ${highlight ? HIGHLIGHT : ""}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 min-w-0">

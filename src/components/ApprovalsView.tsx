@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, isUnavailable, type ApprovalRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
+import { api, isUnavailable, type ApprovalRequest, type CallRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
 import { lotPriceBlock } from "../lib/price";
 import { fmtAmount } from "../lib/format";
 import PendingReviewModal from "./PendingReviewModal";
@@ -9,7 +9,7 @@ import StatusPill from "./StatusPill";
 import { openLoadInLogistics } from "./LogisticsPayCarriers";
 import { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import {
-  BILL_OPEN_KEY, CALL_OPEN_KEY, canOpenTarget, canSeeGroup, compareRows, customerRow, groupRows, moneyTone, noticeRow, noticeTarget, requestRow, tierOf, whenWearsUrgency, whenWords,
+  BILL_OPEN_KEY, CALL_OPEN_KEY, GROUP_LABEL, SECTION_LABEL, SECTION_ORDER, callRow, canOpenTarget, canSeeGroup, compareRows, customerRow, moneyTone, noticeRow, noticeTarget, requestRow, sectionOf, whenWearsUrgency, whenWords,
   type NoticeGroup, type NoticeRow, type NoticeTarget, type Urgency,
 } from "../lib/notices";
 import type { NoticeState } from "../lib/useNotices";
@@ -17,6 +17,8 @@ import { isAdmin } from "../lib/permissions";
 import { localDay } from "../lib/format";
 import { renewalLine } from "../lib/renewals";
 import { Button, PageActions } from "./ui";
+import { PendingCallRow } from "./BookedCallsModal";
+import { toast } from "./Toast";
 
 const kindLabel = (k: string) => (k === "client_delete" ? "Delete client" : k);
 
@@ -106,15 +108,14 @@ const labelText = (r: NoticeRow): string => {
   const m = moneyTone(r);
   return m === "in" ? "text-success-ink" : m === "out" ? "text-ink" : URGENCY_TEXT[r.urgency];
 };
-const urgentGround = (_r: NoticeRow): string => "";
 const BTN_SOLID = "ui-btn ui-btn-ink";
 const BTN_LINE = "ui-btn";
 // The buttons keep one width inside a group, so the "when" column lines up whichever buttons a row has.
 // One width for every group (the widest, Approve and Reject), so the when column is one straight line down the screen.
-const BUTTONS_W: Record<NoticeGroup, string> = { bills: "w-[172px]", logistics: "w-[172px]", bank: "w-[172px]", leads: "w-[172px]", customers: "w-[172px]", requests: "w-[172px]", calls: "w-[172px]" };
+const BUTTONS_W: Record<NoticeGroup, string> = { bills: "w-[190px]", logistics: "w-[190px]", bank: "w-[190px]", leads: "w-[190px]", customers: "w-[190px]", requests: "w-[190px]", calls: "w-[190px]" };
 
 /** A row plus whatever it was made from, so its buttons know what to act on. */
-type Item = NoticeRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest };
+type Item = NoticeRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest; call?: CallRequest };
 
 const fieldLabel = (k: string) => { const s = k.replace(/[_-]/g, " "); return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -592,6 +593,9 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   // R-676: lots answered or skipped while looking through them, so the next one is a new one.
   const feedDone = useRef<Set<string>>(new Set());
   const [opened, setOpened] = useState<string | null>(null);
+  // R-727: the call requests still waiting for an answer, read from the calls themselves. null: not read, or the read
+  // failed, and then their notices stand in for them.
+  const [calls, setCalls] = useState<CallRequest[] | null>(null);
 
   // Archive toggle — swaps the whole page to resolved (approved/rejected)
   // requests, read-only. Server-backed (Pass 2); loaded once, on first switch.
@@ -607,6 +611,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     Promise.all([
       api.listApprovalRequests().then((r) => { setItems(r); setRequestsFailed(false); }).catch(() => setRequestsFailed(true)),
       api.getPendingApprovals().then((r) => { setPending(r); setCustomersFailed(false); }).catch(() => setCustomersFailed(true)),
+      api.listCallRequests(false).then((r) => setCalls(isUnavailable(r) ? null : r.filter((c) => c.status === "pending"))).catch(() => setCalls(null)),
     ]).finally(() => setLoading(false)), [admin]);
   // R-477: read again when something is settled anywhere (this screen, another, another device), and once
   // a minute like the notices do.
@@ -636,26 +641,72 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   const lotsLeft = (after: string) => lotsWaiting.filter((x) => x.id !== after && !feedDone.current.has(x.id));
   const nextLot = (after: string) => { feedDone.current.add(after); setFeedReview(lotsLeft(after)[0] ?? null); };
   const resolved = () => { setSelected(null); changed(); };
+  // R-727: an answer that did not reach the server says so; the row is still there to try again.
+  const notSaved = () => toast("That did not save. Try again in a moment.", "error");
   const quick = async (id: string, approve: boolean) => {
-    await api.resolveApprovalRequest(id, approve).catch(() => {});
+    await api.resolveApprovalRequest(id, approve).catch(notSaved);
     changed();
   };
-  // An unsubscribe is already applied; clearing it only closes the request.
-  const clearRequest = async (a: ApprovalRequest) => {
-    setItems((l) => l.filter((x) => x.id !== a.id));
-    await api.resolveApprovalRequest(a.id, true).catch(() => {});
-    changed();
+  // R-727: Not needed (and Clear, on a row that is only news) waits six seconds before it is sent, with Undo on the
+  // row. Leaving the screen sends what is waiting at once. An unsubscribe is already applied; clearing it only closes
+  // the request.
+  const [leaving, setLeaving] = useState<Record<string, true>>({});
+  const waitingClear = useRef<Map<string, { timer: number; send: () => void }>>(new Map());
+  const stopLeaving = (key: string) => setLeaving((l) => { const rest = { ...l }; delete rest[key]; return rest; });
+  const sendClear = (key: string) => {
+    const w = waitingClear.current.get(key);
+    if (!w) return;
+    window.clearTimeout(w.timer);
+    waitingClear.current.delete(key);
+    w.send();
   };
-  // Clear reads the notice; Open reads it too, then goes to it. The bell reads the server again after either.
-  const clearNotice = async (n: LeadNotification) => {
-    notices?.drop(n.id);
-    await api.ackLeadNotification(n.id).catch(() => {});
-    changed();
+  const startClear = (r: Item) => {
+    const send = async () => {
+      try {
+        if (r.n) {
+          if (isUnavailable(await api.ackLeadNotification(r.n.id))) throw new Error("unavailable");
+          notices?.drop(r.n.id);
+        } else if (r.a) {
+          await api.resolveApprovalRequest(r.a.id, true);
+          setItems((l) => l.filter((x) => x.id !== r.a!.id));
+        }
+      } catch { notSaved(); }
+      stopLeaving(r.key);
+      changed();
+    };
+    waitingClear.current.set(r.key, { timer: window.setTimeout(() => sendClear(r.key), 6000), send });
+    setLeaving((l) => ({ ...l, [r.key]: true }));
   };
-  const openNotice = async (n: LeadNotification) => {
+  const undoClear = (key: string) => {
+    const w = waitingClear.current.get(key);
+    if (w) window.clearTimeout(w.timer);
+    waitingClear.current.delete(key);
+    stopLeaving(key);
+  };
+  useEffect(() => {
+    const waiting = waitingClear.current;
+    return () => { for (const key of [...waiting.keys()]) sendClear(key); };
+  }, []);
+  // R-727: Open goes to what the row is about and leaves the row where it is. It used to clear the row first, so a
+  // bill or a call request he only looked at was gone from the list and the bell.
+  const openNotice = (n: LeadNotification) => {
     const t = noticeTarget(n);
-    await clearNotice(n);
     if (t) openTarget(t);
+  };
+  // R-727: a call request is answered on its row.
+  const acceptCall = async (id: string, scheduledAt: string, sendEmail: boolean) => {
+    if (isUnavailable(await api.confirmCallRequest(id, scheduledAt, sendEmail))) toast("The call was not booked. Try again in a moment.", "error");
+    else toast("Call booked");
+    changed();
+  };
+  const declineCall = async (id: string) => {
+    if (isUnavailable(await api.cancelCallRequest(id))) toast("The call was not declined. Try again in a moment.", "error");
+    else toast("Call declined");
+    changed();
+  };
+  const urgentCall = async (c: CallRequest) => {
+    if (isUnavailable(await api.markCallUrgent(c.id, !c.urgent))) notSaved();
+    changed();
   };
 
   // Stale storefront listings (renew or mark sold) are one line that opens the Renewals screen (R-466).
@@ -664,30 +715,41 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   // R-477: every source becomes the same kind of row, then the rows are grouped and put most urgent first.
   const noticesFailed = !!notices?.failed;
   const today = localDay();
-  // R-571: what is urgent (money in today, an overdue bill or carrier, the pay day) is lifted into one block above the
-  // groups, most pressing first; the groups hold the rest.
-  const { urgent, groups } = useMemo(() => {
+  // R-727: one list in three parts, always in this order. Now: waiting costs you (money in today, an overdue bill or
+  // carrier, the pay day, an urgent call). Today: waiting on your answer. For the record: news that asks nothing.
+  const { parts, failedGroups } = useMemo(() => {
     const rows: Item[] = [];
+    // A waiting call is listed from the call, so its notice is left out whenever the calls could be read.
+    const callsKnown = admin && calls !== null;
     if (notices && !notices.failed) {
-      for (const n of [...notices.team, ...notices.leads]) { const r = noticeRow(n); if (r) rows.push({ ...r, n }); }
+      for (const n of [...notices.team, ...notices.leads]) {
+        if (callsKnown && (n.kind === "call_request" || n.kind === "call_urgent")) continue;
+        const r = noticeRow(n);
+        if (r) rows.push({ ...r, n });
+      }
     }
+    if (callsKnown) for (const c of calls!) rows.push({ ...callRow(c), call: c });
     if (!customersFailed) for (const c of pending) rows.push({ ...customerRow(c), c });
     if (!requestsFailed) for (const a of items) { const r = requestRow(a); if (r) rows.push({ ...r, a }); }
-    const failed: NoticeGroup[] = [
-      ...(noticesFailed ? (["bills", "logistics", "leads", "calls"] as const).filter((g) => canSeeGroup(g, me)) : []),
+    const failedGroups: NoticeGroup[] = [
+      ...(noticesFailed ? (["bills", "logistics", "leads", ...(callsKnown ? [] : (["calls"] as const))] as const).filter((g) => canSeeGroup(g, me)) : []),
       ...(customersFailed ? (["customers"] as const) : []),
       ...(requestsFailed ? (["requests"] as const) : []),
     ];
-    const isUrgent = (r: Item) => tierOf(r, today) === "urgent";
-    return { urgent: rows.filter(isUrgent).sort(compareRows), groups: groupRows(rows.filter((r) => !isUrgent(r)), failed) };
-  }, [notices, noticesFailed, pending, items, customersFailed, requestsFailed, me, today]);
+    const parts = SECTION_ORDER
+      .map((section) => ({ section, rows: rows.filter((r) => sectionOf(r, today) === section).sort(compareRows) }))
+      .filter((p) => p.rows.length > 0);
+    return { parts, failedGroups };
+  }, [notices, noticesFailed, pending, items, calls, admin, customersFailed, requestsFailed, me, today]);
   const retry = (g: NoticeGroup) => { if (g === "customers" || g === "requests") load(); else notices?.refresh(); };
   const ready = !loading && (!notices || notices.loaded);
 
   const buttons = (r: Item) => {
-    const clear = (what: () => void) => (
-      <button onClick={what} aria-label="Clear" title="Clear" className="ui-btn">Clear</button>
-    );
+    // A row that asks something of you is put aside with Not needed; one that is only news is cleared.
+    const clear = () => {
+      const words = sectionOf(r, today) === "record" ? "Clear" : "Not needed";
+      return <button onClick={() => startClear(r)} title={`${words}. You can undo it for a few seconds.`} className="ui-btn">{words}</button>;
+    };
     if (r.c) return <button onClick={() => setReviewClient(r.c!)} className={BTN_SOLID}>Review</button>;
     if (r.a?.kind === "client_delete") {
       return (<>
@@ -710,24 +772,38 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
         <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>{repeat ? "Remove duplicate" : "Discard"}</button>
       </>);
     }
-    if (r.a) return clear(() => clearRequest(r.a!));
+    if (r.a) return clear();
     const n = r.n!;
     if (r.group === "leads") {
       return (<>
         <button onClick={() => setOpened((k) => (k === r.key ? null : r.key))} aria-expanded={opened === r.key} className={`${BTN_SOLID} min-w-[72px]`}>
           {opened === r.key ? "Close" : "Open"}
         </button>
-        {clear(() => clearNotice(n))}
+        {clear()}
       </>);
     }
     return (<>
       {r.kind !== "bill_paid" && canOpenTarget(noticeTarget(n), me) && <button onClick={() => openNotice(n)} className={BTN_SOLID}>Open</button>}
-      {clear(() => clearNotice(n))}
+      {clear()}
     </>);
   };
 
-  const rowView = (r: Item, ground = "") => (
-    <div key={r.key} className={ground}>
+  const rowView = (r: Item) => leaving[r.key] ? (
+    <div key={r.key} className="px-2 py-3.5 flex items-center gap-3.5">
+      <span className="min-w-0 flex-1 text-[14px] text-muted truncate">{r.label}: {r.subject}</span>
+      <span className="flex-shrink-0 text-[13px] text-muted">{sectionOf(r, today) === "record" ? "Cleared" : "Marked not needed"}</span>
+      <button onClick={() => undoClear(r.key)} className={`${BTN_LINE} flex-shrink-0`}>Undo</button>
+    </div>
+  ) : r.call ? (
+    // R-727: who is asking, how to reach them and what they asked, with Accept and Decline on the row.
+    <div key={r.key} className="px-2 py-3.5 flex flex-wrap items-start gap-x-3.5 gap-y-2">
+      <span className={`w-[116px] flex-shrink-0 text-[14px] font-medium ${labelText(r)}`}>{r.label}</span>
+      <div className="min-w-[260px] flex-1">
+        <PendingCallRow bare call={r.call} highlight={false} onAccept={acceptCall} onDecline={declineCall} onUrgent={urgentCall} />
+      </div>
+    </div>
+  ) : (
+    <div key={r.key}>
       <div className="px-2 py-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-2">
         <span className={`w-[116px] flex-shrink-0 text-[14px] font-medium ${labelText(r)}`}>{r.label}</span>
         {/* The subject wraps to a second line before it is cut, so a load number at its end stays in view. */}
@@ -755,7 +831,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
           <button onClick={() => setArchived(true)} className={`ui-opt ${archived ? "on" : ""}`}>Archive</button>
         </PageActions>
       )}
-      <p className="text-[14px] text-muted mb-5">What needs you, grouped by type, the most urgent first.</p>
+      <p className="text-[14px] text-muted mb-5">Everything that needs you, in one list. A row stays until its job is done; opening it never clears it.</p>
 
       {archived && admin ? (
         resolvedUnavailable ? (
@@ -793,7 +869,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
             })}
           </div>
         )
-      ) : !ready ? null : urgent.length === 0 && groups.length === 0 && staleListings.length === 0 ? (
+      ) : !ready ? null : parts.length === 0 && failedGroups.length === 0 && staleListings.length === 0 ? (
         <div className="py-14 flex flex-col items-center">
           <Inbox size={18} className="text-faint mb-3" />
           <div className="text-[14px] text-muted">Nothing waiting on you</div>
@@ -812,32 +888,22 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
               </div>
             </div>
           )}
-          {urgent.length > 0 && (
-            <section>
+          {/* A read that failed says so above the list, so a short list is never taken for a clear one. */}
+          {failedGroups.map((g) => (
+            <div key={g} className="px-2 py-3.5 flex items-center justify-between gap-4">
+              <span className="text-[14px] text-danger-ink">Could not load {GROUP_LABEL[g].toLowerCase()}, so this list may be missing some.</span>
+              <button onClick={() => retry(g)} className={BTN_LINE}>Try again</button>
+            </div>
+          ))}
+          {parts.map((p) => (
+            <section key={p.section}>
               <div className="hsep" />
               <div className="flex items-center gap-2 pt-5 pb-2">
-                <h3 className="text-[16px] font-medium text-ink">Urgent</h3>
-                <StatusPill tone="danger">{urgent.length}</StatusPill>
+                <h3 className="text-[16px] font-medium text-ink">{SECTION_LABEL[p.section]}</h3>
+                <StatusPill tone={p.section === "now" ? "danger" : "neutral"}>{p.rows.length}</StatusPill>
               </div>
               <div className="pb-5">
-                {urgent.map((r) => rowView(r, urgentGround(r)))}
-              </div>
-            </section>
-          )}
-          {groups.map((g) => (
-            <section key={g.group}>
-              <div className="hsep" />
-              <div className="flex items-center gap-2 pt-5 pb-2">
-                <h3 className="text-[16px] font-medium text-ink">{g.label}</h3>
-                {!g.failed && <StatusPill tone="neutral">{g.rows.length}</StatusPill>}
-              </div>
-              <div className="pb-5">
-                {g.failed ? (
-                  <div className="px-2 py-3.5 flex items-center justify-between gap-4">
-                    <span className="text-[14px] text-muted">Could not load {g.label.toLowerCase()}.</span>
-                    <button onClick={() => retry(g.group)} className={BTN_LINE}>Try again</button>
-                  </div>
-                ) : g.rows.map((r) => rowView(r))}
+                {p.rows.map((r) => rowView(r))}
               </div>
             </section>
           ))}

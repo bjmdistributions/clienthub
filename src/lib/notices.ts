@@ -545,6 +545,23 @@ const noticeTier = (n: NoticeLike, today: string): Tier =>
 export const moneyTone = (r: Pick<NoticeRow, "kind" | "moneyIn" | "label">): "in" | "out" | null =>
   r.kind !== "bank_txn" ? null : r.moneyIn ? "in" : r.label === "Charge" ? "out" : null;
 
+/** R-727: a call request still waiting for an answer, as a row. It is listed from the call itself and not from its
+ *  notice, so a notice someone cleared can never take an unanswered call off the screen. */
+export function callRow(c: { id: string; name: string; created_at?: string; urgent?: boolean }): NoticeRow {
+  const kind = c.urgent ? "call_urgent" : "call_request";
+  return { key: `call:${c.id}`, ...ROW_INFO[kind], kind, subject: text(c.name) || "Call request", dueDay: "", createdAt: c.created_at || "" };
+}
+
+/** R-727: the three parts of Needs you, always in this order. Now: waiting costs you (the urgent tier). For the
+ *  record: news that asks nothing of you. Today: everything else, which waits on your answer. */
+export type Section = "now" | "today" | "record";
+export const SECTION_ORDER: readonly Section[] = ["now", "today", "record"];
+export const SECTION_LABEL: Record<Section, string> = { now: "Now", today: "Today", record: "For the record" };
+export function sectionOf(r: Pick<NoticeRow, "kind" | "createdAt" | "moneyIn" | "urgency">, today: string): Section {
+  if (tierOf(r, today) === "urgent") return "now";
+  return r.urgency === "info" ? "record" : "today";
+}
+
 /** The number on the bell: only what needs you. Pending customers, deletions to decide, one item for all the
  *  listings to renew, the unread supplier leads, and the unread notices that ask something of you. A paid
  *  bill, a supplier's details and an unsubscribe are for your information and do not count. R-571: money that came
@@ -553,11 +570,16 @@ export function bellCountOf(a: {
   pendingCustomers: number;
   requests: readonly { kind: string }[];
   notices: readonly NoticeLike[];
+  /** R-727: how many call requests still wait for an answer, read from the calls themselves. When it is known the
+   *  calls are counted from it and their notices are not, so a cleared notice cannot hide a waiting call. */
+  pendingCalls?: number | null;
 }, today: string = localDay()): number {
-  const waiting = a.notices.filter((n) => n.status !== "acknowledged"
+  const callsKnown = typeof a.pendingCalls === "number";
+  const isCall = (k: string) => k === "call_request" || k === "call_urgent";
+  const waiting = a.notices.filter((n) => n.status !== "acknowledged" && !(callsKnown && isCall(n.kind))
     && (n.kind === "supply_lead" || n.kind === "call_request" || isNeedsYouKind(n.kind) || (n.kind === "bank_txn" && noticeTier(n, today) === "urgent"))).length;
   const deletions = a.requests.filter((r) => r.kind === "client_delete" || isFeedKind(r.kind)).length;
-  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting;
+  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting + (callsKnown ? (a.pendingCalls as number) : 0);
 }
 
 /** R-571: the bell is red while anything urgent is waiting, and a calm grey when what waits can wait. */
@@ -566,4 +588,4 @@ export function bellUrgentOf(notices: readonly NoticeLike[], today: string = loc
 }
 
 /** The bell's tooltip. */
-export const bellTitle = (n: number): string => (n <= 0 ? "Notifications" : n === 1 ? "1 needs you" : `${n} need you`);
+export const bellTitle = (n: number): string => (n <= 0 ? "Needs you" : n === 1 ? "1 needs you" : `${n} need you`);

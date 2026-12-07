@@ -52,7 +52,7 @@ import AuthView from "./components/AuthView";
 import ReconnectSheet, { RECONNECT_EVENT } from "./components/ReconnectSheet";
 import LogisticsView from "./components/LogisticsView";
 import BolsView from "./components/BolsView";
-import { api, Me } from "./lib/api";
+import { api, Me, isUnavailable } from "./lib/api";
 import { billsApi } from "./lib/billsApi";
 import { can, canViewTab, canViewLogistics, isAdmin, isLogisticsOnly, isLogisticsOnlyTab } from "./lib/permissions";
 import { forgetTime24, loadTime24 } from "./lib/time24";
@@ -544,7 +544,7 @@ export default function App() {
   const visibleRef = useRef<(id: Tab) => boolean>(() => false);
   const [orgName, setOrgName] = useState<string>("");
   // R-477: the approval queue's part of the bell, kept as what it holds so the bell can count only what needs you.
-  const [apQueue, setApQueue] = useState<{ pending: number; requests: { kind: string }[] }>({ pending: 0, requests: [] });
+  const [apQueue, setApQueue] = useState<{ pending: number; requests: { kind: string }[]; calls: number | null }>({ pending: 0, requests: [], calls: null });
   // R-449: overdue bills, for the Bills row's count. Same people who can open the screen.
   const [billsOverdue, setBillsOverdue] = useState(0);
   const billsAllowed = !!me && !logisticsOnly && (isAdmin(me) || can(me, "financials:view"));
@@ -576,12 +576,14 @@ export default function App() {
   // notices, supplier leads among them, come from useNotices below, so they are read once, not again here.
   // What counts is bellCountOf's rule (R-477): only what needs you.
   useEffect(() => {
-    if (!me?.is_admin) { setApQueue({ pending: 0, requests: [] }); return; }
+    if (!me?.is_admin) { setApQueue({ pending: 0, requests: [], calls: null }); return; }
     const refresh = () => Promise.all([
       api.listApprovalRequests().catch(() => []),
       api.getPendingApprovals().catch(() => []),
-    ]).then(([reqs, pend]) => {
-      setApQueue({ pending: pend.length, requests: reqs.map((r) => ({ kind: r.kind })) });
+      // R-727: the call requests still waiting, counted from the calls themselves; null when they cannot be read.
+      api.listCallRequests(false).then((r) => (isUnavailable(r) ? null : r.filter((c) => c.status === "pending").length)).catch(() => null),
+    ]).then(([reqs, pend, calls]) => {
+      setApQueue({ pending: pend.length, requests: reqs.map((r) => ({ kind: r.kind })), calls });
       // R-676: lots sent to the upload address and waiting for approval raise one alert on this computer.
       const lots = reqs.filter((r) => r.kind === "lot_feed_new").map((r) => r.id);
       const key = `ecliptr_feed_seen_${me?.id ?? ""}`;
@@ -593,7 +595,7 @@ export default function App() {
       try { store = localStorage; } catch { store = null; }
       if (fresh > 0 && desktopNoticesOn(store)) {
         api.showDesktopNotification(fresh === 1 ? "1 new lot waiting for you" : `${fresh} new lots waiting for you`,
-          "Sent to your upload address. Open Notifications to look through them.").catch(() => {});
+          "Sent to your upload address. Open Needs you to look through them.").catch(() => {});
       }
     }).catch(() => {});
     refresh();
@@ -627,9 +629,9 @@ export default function App() {
     }).catch(() => {});
     return () => { dead = true; };
   }, [me?.id]);
-  // Everything waiting in the Notifications screen, and what the bell shows: for a Logistics-only account
+  // Everything waiting in the Needs you screen, and what the bell shows: for a Logistics-only account
   // that is the loads to quote or book, and the bell opens Logistics.
-  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads] });
+  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls });
   const bellShown = canSeeTeamNotices(me) || logisticsOnly;
   const bellCount = logisticsOnly ? notices.logisticsCount : apTotal;
   const bellTab: Tab = logisticsOnly ? "logistics" : "approvals";
@@ -1189,7 +1191,7 @@ export default function App() {
         <button
           onClick={() => setTab(bellTab)}
           title={logisticsOnly && bellCount > 0 ? `${bellCount} to quote or book` : bellTitle(bellCount)}
-          aria-label="Notifications"
+          aria-label="Needs you"
           className={`ui-ib relative ${tab === bellTab ? "!text-ink !bg-surface-3" : ""}`}
         >
           <Bell size={15} />
@@ -1454,7 +1456,7 @@ export default function App() {
                   {bellShown && (
                     <button onClick={() => setTab(bellTab)} className={RAIL_MENU_ROW}>
                       <Bell size={14} />
-                      <span>Notifications</span>
+                      <span>Needs you</span>
                       <span className="ml-auto">{countChip(bellCount > 0 ? { n: bellCount, tone: bellUrgent ? "urgent" : "calm" } : null, true)}</span>
                     </button>
                   )}
