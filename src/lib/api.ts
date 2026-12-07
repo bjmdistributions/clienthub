@@ -5833,6 +5833,15 @@ export const api = {
   applyLoanRepaymentsToSetAside: (loanId: string) =>
     invoke<number>("apply_loan_repayments_to_set_aside", { loanId }),
   listTxnRules: () => invoke<TxnRule[]>("list_txn_rules"),
+  // R-736: his own bookkeeping categories (src-tauri/src/chart.rs). The group is fixed once a category exists.
+  chartCustom: () => invoke<{ value: string; label: string; group: string; hint: string }[]>("chart_custom"),
+  chartCustomSave: (value: string | null, group: string, label: string, hint: string) =>
+    invoke<string>("chart_custom_save", { value, group, label, hint }),
+  chartCustomRemove: (value: string) => invoke<void>("chart_custom_remove", { value }),
+  // R-735: the Whatnot year-end count (cost of unsold stock) and the fees Whatnot kept, by year. null clears a figure.
+  whatnotYears: () => invoke<Record<string, { end?: number; fees?: number }>>("whatnot_years"),
+  whatnotSetYear: (year: number, end: number | null, fees: number | null) =>
+    invoke<void>("whatnot_set_year", { year, end, fees }),
   // Rules are synced org-wide since v0.15.139. autoBook: matched transactions are
   // booked outright (category + reviewed) instead of only pre-filled — per-rule opt-in.
   createTxnRule: (matchCounterparty: string, category: string, targetType: "deal" | "loan" | "expense", targetId: string, role: string, direction: string, autoBook?: boolean) =>

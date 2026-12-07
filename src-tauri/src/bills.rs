@@ -1231,7 +1231,9 @@ async fn spending_at(from: &str, to: &str) -> Result<Value, String> {
 
     let conn = pool().get().map_err(|e| e.to_string())?;
     let cats = spending_categories().iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(",");
-    let rows = out_rows(&conn, &lo, &to, &format!("p.id IS NOT NULL OR t.category IN ({cats})"))?;
+    // R-736: his own operating expenses and deductible taxes are spending too.
+    let own = format!("{} OR {}", crate::chart::custom_sql("t.category", Some("Operating expenses")), crate::chart::custom_sql("t.category", Some("Taxes & licences")));
+    let rows = out_rows(&conn, &lo, &to, &format!("p.id IS NOT NULL OR t.category IN ({cats}) OR {own}"))?;
     let report = core::spending(&rows, &from, &to, &prev_from_s, &prev_to_s);
 
     let unbooked_rows: Vec<core::SpendRow> = out_rows(&conn, &from, &to, "COALESCE(t.category,'')='' AND p.id IS NULL")?;

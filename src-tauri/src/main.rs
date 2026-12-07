@@ -5,6 +5,7 @@ mod bank_declined;
 mod bank_proof;
 mod account_statement;
 mod account_looks;
+mod chart;
 mod bank_dedup;
 mod bank_feed;
 mod personal;
@@ -1322,6 +1323,11 @@ fn main() {
             account_looks::account_looks,
             account_looks::set_account_look,
             account_looks::site_logo,
+            chart::chart_custom,
+            chart::chart_custom_save,
+            chart::chart_custom_remove,
+            chart::whatnot_years,
+            chart::whatnot_set_year,
             personal::personal_me,
             ein_lock::ein_lock_status,
             ein_lock::ein_lock_open,

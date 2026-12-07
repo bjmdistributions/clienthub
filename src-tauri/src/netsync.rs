@@ -2751,6 +2751,9 @@ const SHARED_SETTINGS_KEYS: &[&str] = &[
     "ein_locked",
     // R-678: how each bank account looks on Accounts (colour, logo, website), so every computer draws the same cards.
     "account_looks",
+    // R-735/R-736: his own bookkeeping categories and the Whatnot year-end counts, so every computer and the
+    // phone file the same money the same way.
+    "custom_categories", "whatnot_years",
     // R-718: the welcome email. The server sends it, so these must reach it.
     "welcome_email_enabled", "welcome_email_since", "welcome_email_subject", "welcome_email_body",
 ];

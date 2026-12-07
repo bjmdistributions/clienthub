@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Globe, Upload, X } from "lucide-react";
 import NumberInput from "../NumberInput";
-import { CATEGORIES, catLabel } from "../FinancialsView";
+import { CATEGORIES, catLabel, useCustomCategories } from "../FinancialsView";
 import { fmtAmount } from "../../lib/format";
 import { billsApi, type BillFields, type BillOut, type Cadence, type PreviewTxn } from "../../lib/billsApi";
 import { CADENCE_OPTIONS, METHOD_OPTIONS, shortDay } from "../../lib/billsFormat";
@@ -84,11 +84,12 @@ export default function BillForm({ bill, seed, onClose, onSaved }: {
     return () => clearTimeout(t);
   }, [text, d.amount, d.varies, d.tolerance_pct]);
 
+  const chartRev = useCustomCategories();
   const options = useMemo(() => {
     const inGroups = CATEGORIES.filter((c) => !c.hidden && GROUPS.includes(c.group));
     const known = d.category === "" || inGroups.some((c) => c.value === d.category);
     return { inGroups, extra: known ? null : d.category };
-  }, [d.category]);
+  }, [d.category, chartRev]);
 
   const pickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];

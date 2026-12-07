@@ -1574,6 +1574,7 @@ pub(crate) const PNL_CATEGORY_GROUPS: &[(&str, &str, &str)] = &[
     ("shipping_income",     "Shipping billed to a customer",   "Income"),
     ("interest_income",     "Interest earned",                 "Income"),
     ("other_income",        "Other income",                    "Income"),
+    ("whatnot_payout",      "Whatnot payout",                  "Income"),
 
     ("customer_refund",     "Refund to a customer",            "Sales reductions"),
     ("sales_discount",      "Discount or allowance given",     "Sales reductions"),
@@ -1586,9 +1587,13 @@ pub(crate) const PNL_CATEGORY_GROUPS: &[(&str, &str, &str)] = &[
     ("customs",             "Customs, duties & tariffs",       "Cost of goods"),
     ("packaging",           "Packaging & shipping supplies",   "Cost of goods"),
     ("storage",             "Storage, 3PL & pallet fees",      "Cost of goods"),
+    ("whatnot_stock",       "Whatnot stock bought",            "Cost of goods"),
+    // R-735: never on a bank row. The year-end count of unsold Whatnot stock (`chart::whatnot_rows`).
+    ("whatnot_unsold",      "Whatnot stock not yet sold (year-end count)", "Cost of goods"),
 
     ("supplier_refund",     "Refund from a supplier",          "Cost reductions"),
     ("purchase_discount",   "Supplier discount or rebate",     "Cost reductions"),
+    ("card_rewards",        "Card cash back & rewards",        "Cost reductions"),
 
     ("meals",               "Meals & food",                    "Operating expenses"),
     ("auto",                "Fuel & auto",                     "Operating expenses"),
@@ -1611,6 +1616,7 @@ pub(crate) const PNL_CATEGORY_GROUPS: &[(&str, &str, &str)] = &[
     ("charity",             "Charitable contributions",        "Operating expenses"),
     ("fee",                 "Bank & wire fees",                "Operating expenses"),
     ("merchant_fees",       "Card & processing fees",          "Operating expenses"),
+    ("whatnot_fees",        "Whatnot fees",                    "Operating expenses"),
     ("interest_expense",    "Loan & credit card interest",     "Operating expenses"),
     ("other_expense",       "Other expense",                   "Operating expenses"),
 
@@ -1641,8 +1647,10 @@ const PNL_GROUP_ORDER: &[&str] = &["Income", "Sales reductions", "Cost of goods"
 // IS a real deduction and stays in the P&L net.
 pub(crate) const PNL_TAX_PASSTHROUGH: &[&str] = &["estimated_tax", "sales_tax_collected", "sales_tax_remitted"];
 
-fn pnl_group_of(category: &str) -> Option<(&'static str, &'static str)> {
-    PNL_CATEGORY_GROUPS.iter().find(|(v, _, _)| *v == category).map(|(_, label, group)| (*label, *group))
+/// R-736: one of his own categories files under the group its value names (`chart::custom_group`).
+fn pnl_group_of(category: &str) -> Option<(String, &'static str)> {
+    PNL_CATEGORY_GROUPS.iter().find(|(v, _, _)| *v == category).map(|(_, label, group)| (label.to_string(), *group))
+        .or_else(|| crate::chart::custom_group(category).map(|g| (crate::chart::custom_label(category), g)))
 }
 
 /// One category's line in the rollup, in display order (grouped, then Uncategorized last).
@@ -1680,7 +1688,7 @@ fn pnl_rollup(cat_dir_amt: &[(String, String, f64)]) -> PnlRollup {
     let mut by_cat: std::collections::BTreeMap<String, (String, String, f64, f64)> = std::collections::BTreeMap::new();
     for (cat, dir, amt) in cat_dir_amt {
         let (label, group) = pnl_group_of(cat)
-            .map(|(l, g)| (l.to_string(), g.to_string()))
+            .map(|(l, g)| (l, g.to_string()))
             .unwrap_or_else(|| (if cat.is_empty() { "Uncategorized".to_string() } else { cat.clone() }, "Uncategorized".to_string()));
         let entry = by_cat.entry(cat.clone()).or_insert((label, group, 0.0, 0.0));
         if dir == "in" { entry.2 += amt; } else { entry.3 += amt; }
@@ -1752,7 +1760,7 @@ fn pnl_rows(conn: &rusqlite::Connection, lo: &str, hi: &str) -> rusqlite::Result
     let role_cat = PNL_ROLE_CATEGORY.iter().map(|(r, c)| format!("WHEN '{r}' THEN '{c}'")).collect::<Vec<_>>().join(" ");
     let sql = format!(
         "WITH r AS (SELECT bt.id, COALESCE(bt.category,'') AS cat, bt.direction AS dir, bt.amount AS amt, \
-                           COALESCE(bt.category,'') IN ({reclass}) AS rc \
+                           (COALESCE(bt.category,'') IN ({reclass}) OR {own_transfers}) AS rc \
                       FROM bank_txn bt WHERE bt.posted_at >= ?1 AND bt.posted_at < ?2 AND {counted}), \
               b AS (SELECT r.id, r.dir, CASE a.role {role_cat} END AS cat, a.amount AS amt \
                       FROM r JOIN bank_allocation a ON a.bank_txn_id = r.id WHERE r.rc AND a.role IN ({roles})), \
@@ -1761,7 +1769,8 @@ fn pnl_rows(conn: &rusqlite::Connection, lo: &str, hi: &str) -> rusqlite::Result
              SELECT r.cat, r.dir, r.amt - COALESCE(bs.amt, 0) AS amt FROM r LEFT JOIN bs ON bs.id = r.id \
              UNION ALL SELECT b.cat, b.dir, b.amt FROM b) \
          GROUP BY cat, dir HAVING ABS(SUM(amt)) > 0.004",
-        counted = crate::bank_flags::counted("bt"));
+        counted = crate::bank_flags::counted("bt"),
+        own_transfers = crate::chart::custom_sql("COALESCE(bt.category,'')", Some("Transfers, owner & assets")));
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map([lo, hi], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>();
@@ -1775,7 +1784,9 @@ fn pnl_rows(conn: &rusqlite::Connection, lo: &str, hi: &str) -> rusqlite::Result
 pub(crate) fn year_tax_base(conn: &rusqlite::Connection, year: i32) -> (f64, f64) {
     let lo = format!("{year}-01-01");
     let hi = format!("{}-01-01", year + 1);
-    let rows = pnl_rows(conn, &lo, &hi).unwrap_or_default();
+    let mut rows = pnl_rows(conn, &lo, &hi).unwrap_or_default();
+    // R-735: the Whatnot year-end count moves the year's cost of goods.
+    rows.extend(crate::chart::whatnot_rows(&crate::chart::load_whatnot(conn), year));
     let net = pnl_rollup(&rows).net_income;
     let paid = rows.iter().filter(|(c, _, _)| c == "estimated_tax")
         .map(|(_, d, a)| if d == "out" { *a } else { -*a }).sum::<f64>();
@@ -1799,10 +1810,10 @@ pub(crate) fn year_uncategorised(conn: &rusqlite::Connection, year: i32) -> (f64
     let roles = PNL_ROLE_CATEGORY.iter().map(|(r, _)| format!("'{r}'")).collect::<Vec<_>>().join(",");
     let n: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM bank_txn bt WHERE bt.posted_at >= ?1 AND bt.posted_at < ?2 AND {counted} \
-                    AND COALESCE(bt.category,'') NOT IN ({known}) \
+                    AND COALESCE(bt.category,'') NOT IN ({known}) AND NOT {own} \
                     AND bt.amount - COALESCE((SELECT SUM(a.amount) FROM bank_allocation a \
                                                WHERE a.bank_txn_id = bt.id AND a.role IN ({roles})), 0) > 0.004",
-                 counted = crate::bank_flags::counted("bt")),
+                 counted = crate::bank_flags::counted("bt"), own = crate::chart::custom_sql("COALESCE(bt.category,'')", None)),
         [&lo, &hi], |r| r.get(0)).unwrap_or(0);
     (cin, cout, n)
 }
@@ -1818,7 +1829,10 @@ pub async fn export_tax_year_pnl_csv(year: i32, output_path: String) -> Result<u
     // R-518: a row the bank withdrew (kept for a person to resolve, R-497) is not money that moved; its posted
     // copy, when there is one, is counted on its own. Counting both put one charge in the year twice.
     // R-657: money booked to a deal counts by its booking (`pnl_rows`), the same rows the tax figure reads.
-    let rows = pnl_rows(&conn, &lo, &hi).map_err(|e| e.to_string())?;
+    crate::chart::refresh(&conn);
+    let mut rows = pnl_rows(&conn, &lo, &hi).map_err(|e| e.to_string())?;
+    // R-735: the Whatnot year-end count and the fees Whatnot kept, the same lines the tax figure reads.
+    rows.extend(crate::chart::whatnot_rows(&crate::chart::load_whatnot(&conn), year));
     let txn_count: u32 = conn.query_row(
         &format!("SELECT COUNT(*) FROM bank_txn WHERE posted_at >= ?1 AND posted_at < ?2 AND {}", crate::bank_flags::counted("bank_txn")),
         [&lo, &hi], |r| r.get(0),
@@ -1877,7 +1891,7 @@ fn ledger_csv_row(
 ) -> Vec<String> {
     let is_in = direction == "in";
     let (label, group) = pnl_group_of(category)
-        .map(|(l, g)| (l.to_string(), g.to_string()))
+        .map(|(l, g)| (l, g.to_string()))
         .unwrap_or_else(|| (
             if category.is_empty() { "Uncategorized".to_string() } else { category.to_string() },
             "Uncategorized".to_string(),
@@ -1923,6 +1937,7 @@ fn ledger_csv_row(
 #[tauri::command]
 pub async fn export_ledger_csv(ids: Vec<String>, output_path: String) -> Result<u32, String> {
     let conn = pool().get().map_err(|e| e.to_string())?;
+    crate::chart::refresh(&conn);
     let js = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
 
     // The deals each transaction's money is tied to, named the way the screen names
@@ -15901,6 +15916,9 @@ fn max_drift(rows: &[Value]) -> f64 {
 /// than listed again here, so a category added to that table is classified here too.
 /// Note `shipping` sits in Cost of goods and is deliberately NOT in this set: it has its
 /// own row in the bridge above.
+/// R-735: categories outside those groups that are still the whole booking: Whatnot money and card rewards.
+/// Mirrored in the server's `tie_out_backlog`.
+const BOOKED_WITHOUT_A_DEAL: &str = "'whatnot_stock','whatnot_payout','card_rewards'";
 const NON_DEAL_PNL_GROUPS: &[&str] = &["Operating expenses", "Taxes & licences", "Transfers, owner & assets"];
 
 /// `('a','b',…)` for a SQL `IN`. The values are fixed literals from
@@ -16107,14 +16125,16 @@ pub async fn analytics_reconciliation(start_date: String, end_date: String) -> R
     // `allocated_to_counted + allocated_elsewhere + unallocated == bank_net` by
     // construction. The three terms below are that split, signed by direction.
     let cats = non_deal_categories_sql();
+    // R-736: his own categories in the same three groups are running costs and transfers too.
+    let own = NON_DEAL_PNL_GROUPS.iter().map(|g| crate::chart::custom_sql("COALESCE(t.category,'')", Some(g))).collect::<Vec<_>>().join(" OR ");
     let remainder = |not_in: bool| -> f64 {
-        let op = if not_in { "NOT IN" } else { "IN" };
+        let which = if not_in { format!("t.category NOT IN {cats} AND NOT ({own})") } else { format!("(t.category IN {cats} OR {own})") };
         conn.query_row(&format!(
             "SELECT COALESCE(SUM(CASE WHEN t.direction='in' THEN t.rem ELSE -t.rem END),0) FROM ( \
                 SELECT t.direction, t.category, \
                        t.amount - COALESCE((SELECT SUM(a.amount) FROM bank_allocation a \
                                             WHERE a.bank_txn_id=t.id),0) AS rem \
-                FROM bank_txn t WHERE {win}) t WHERE t.category {op} {cats}"),
+                FROM bank_txn t WHERE {win}) t WHERE {which}"),
             p, |r| r.get(0)).unwrap_or(0.0)
     };
     let unplaced = remainder(true);
@@ -18285,8 +18305,12 @@ pub async fn list_tie_out_backlog() -> Result<Vec<Value>, String> {
                                                        'owner_draw','owner_contribution','loan_received','loan_repayment')
                  AND UPPER(bt.description) NOT LIKE '%FEE%'
                  AND ", crate::bank_counted_sql!("bt"), "
-               ORDER BY bt.posted_at DESC, bt.created_at DESC");
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+                 AND NOT (COALESCE(bt.reviewed,0) = 1 AND ");
+    // R-737: a row booked under a category that can never belong to a deal is done. A Zelle filed as a phone bill
+    // or as Whatnot stock is not waiting for a deal.
+    let own = NON_DEAL_PNL_GROUPS.iter().map(|g| crate::chart::custom_sql("COALESCE(bt.category,'')", Some(g))).collect::<Vec<_>>().join(" OR ");
+    let sql = format!("{sql}(COALESCE(bt.category,'') IN {} OR COALESCE(bt.category,'') IN ({BOOKED_WITHOUT_A_DEAL}) OR {own}))                ORDER BY bt.posted_at DESC, bt.created_at DESC", non_deal_categories_sql());
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,  // id

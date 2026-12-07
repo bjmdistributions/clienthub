@@ -38,6 +38,10 @@ import { Button, Kpi, PageActions, Row, Tabs } from "./ui";
 import { parseAmount } from "../lib/format";
 import { alreadyTied, tieAmount } from "../lib/tieAmount";
 import { pnlParts } from "../lib/pnlParts";
+import { customFallbackLabel, customGroup, taxOf, whatnotRows, type CustomCategory, type WhatnotYears } from "../lib/chartOfAccounts";
+import BookCategories from "./BookCategories";
+import ZelleView from "./ZelleView";
+import WhatnotView from "./WhatnotView";
 
 // Backend errors arrive as raw Rust strings and were shown to the user verbatim,
 // often prefixed "Error:" by String(e). Strip the noise and never render an empty
@@ -91,6 +95,7 @@ export const CATEGORIES: { value: string; label: string; group: string; hidden?:
   { value: "shipping_income",     label: "Shipping billed to a customer",   group: "Income" },
   { value: "interest_income",     label: "Interest earned",                 group: "Income" },
   { value: "other_income",        label: "Other income",                    group: "Income" },
+  { value: "whatnot_payout",      label: "Whatnot payout",                  group: "Income" },
 
   { value: "customer_refund",     label: "Refund to a customer",            group: "Sales reductions" },
   { value: "sales_discount",      label: "Discount or allowance given",     group: "Sales reductions" },
@@ -103,9 +108,13 @@ export const CATEGORIES: { value: string; label: string; group: string; hidden?:
   { value: "customs",             label: "Customs, duties & tariffs",       group: "Cost of goods" },
   { value: "packaging",           label: "Packaging & shipping supplies",   group: "Cost of goods" },
   { value: "storage",             label: "Storage, 3PL & pallet fees",      group: "Cost of goods" },
+  { value: "whatnot_stock",       label: "Whatnot stock bought",            group: "Cost of goods" },
+  // R-735: never on a bank row. The year-end count of unsold Whatnot stock, a line on the tax report only.
+  { value: "whatnot_unsold",      label: "Whatnot stock not yet sold (year-end count)", group: "Cost of goods", hidden: true },
 
   { value: "supplier_refund",     label: "Refund from a supplier",          group: "Cost reductions" },
   { value: "purchase_discount",   label: "Supplier discount or rebate",     group: "Cost reductions" },
+  { value: "card_rewards",        label: "Card cash back & rewards",        group: "Cost reductions" },
 
   { value: "meals",               label: "Meals & food",                    group: "Operating expenses" },
   { value: "auto",                label: "Fuel & auto",                     group: "Operating expenses" },
@@ -128,6 +137,7 @@ export const CATEGORIES: { value: string; label: string; group: string; hidden?:
   { value: "charity",             label: "Charitable contributions",        group: "Operating expenses" },
   { value: "fee",                 label: "Bank & wire fees",                group: "Operating expenses" },
   { value: "merchant_fees",       label: "Card & processing fees",          group: "Operating expenses" },
+  { value: "whatnot_fees",        label: "Whatnot fees",                    group: "Operating expenses" },
   { value: "interest_expense",    label: "Loan & credit card interest",     group: "Operating expenses" },
   { value: "other_expense",       label: "Other expense",                   group: "Operating expenses" },
 
@@ -151,39 +161,47 @@ export const CATEGORIES: { value: string; label: string; group: string; hidden?:
   { value: "loan_repayment",      label: "Loan repayment",                  group: "Transfers, owner & assets", hidden: true },
 ];
 
-// What a category means at filing time, for the ones where picking the wrong
-// neighbour changes the return. Shown under the picker in the detail pane, so
-// the distinction is readable at the moment of choosing rather than in a manual.
-const CAT_HINTS: Record<string, string> = {
-  service_income:      "Brokerage or commission you earned, not goods you sold",
-  shipping_income:     "Freight you charged the customer: income, not a cost offset",
-  customer_refund:     "Money back to a buyer. Reduces sales, never counts as cost of goods",
-  sales_discount:      "A price break or allowance granted after the sale",
-  bad_debt:            "An invoice you have given up on collecting",
-  customs:             "Duty, tariff and customs-broker charges on an imported lot",
-  packaging:           "Boxes, pallets, labels and shipping materials",
-  storage:             "3PL, pallet and warehousing charges tied to stock",
-  supplier_refund:     "A supplier reversal or credit. Lowers what the goods cost you",
-  purchase_discount:   "A rebate or early-payment discount from a supplier",
-  health_insurance:    "Your own premiums, deducted separately from business expenses",
-  retirement:          "SEP or solo 401(k) contributions, deducted on the personal return",
-  commissions:         "What you paid a rep or partner out of a deal",
-  merchant_fees:       "Stripe, Shopify, PayPal and card-processing charges",
-  interest_expense:    "Interest only. The principal of a loan repayment is not an expense",
-  gifts:               "Deductible up to $25 per recipient per year",
-  equipment:           "Cheap, short-lived tools. Anything lasting years is an asset purchase",
-  taxes:               "Business taxes only. Your own income tax is Owner estimated tax",
-  sales_tax_collected: "Not income: you are holding it for the state",
-  sales_tax_remitted:  "Handing the state what you collected. Not an expense",
-  estimated_tax:       "Your personal income tax. NOT a business deduction",
-  owner_draw:          "Money you took out. Not a deduction",
-  owner_contribution:  "Money you put in. Not income",
-  asset_purchase:      "Something with years of life: depreciated, not expensed this year",
-  card_payment:        "Paying down a card. The charges themselves are the expense",
-};
-
-const CAT_GROUP_ORDER = ["Income", "Sales reductions", "Cost of goods", "Cost reductions",
+export const CAT_GROUP_ORDER = ["Income", "Sales reductions", "Cost of goods", "Cost reductions",
                          "Operating expenses", "Taxes & licences", "Transfers, owner & assets"];
+
+// R-736: his own categories (the shared setting `custom_categories`) sit in CATEGORIES after the fixed ones of
+// their group, so every picker, label and report reads one list. `useCustomCategories` reads them once, again
+// after a sync, and re-renders whoever uses it when they change.
+const FIXED_CATEGORIES = [...CATEGORIES];
+let customCats: CustomCategory[] = [];
+let customRev = 0;
+const customSubs = new Set<() => void>();
+function setCustomCategories(list: CustomCategory[]) {
+  customCats = list.filter((c) => customGroup(c.value) !== "");
+  CATEGORIES.length = 0;
+  CATEGORIES.push(FIXED_CATEGORIES[0]);
+  for (const g of CAT_GROUP_ORDER) {
+    CATEGORIES.push(...FIXED_CATEGORIES.filter((c) => c.group === g));
+    CATEGORIES.push(...customCats.filter((c) => customGroup(c.value) === g).map((c) => ({ value: c.value, label: c.label, group: g })));
+  }
+  customRev += 1;
+  customSubs.forEach((f) => f());
+}
+export const customCategories = () => customCats;
+export async function loadCustomCategories() {
+  try { setCustomCategories(await api.chartCustom()); } catch { /* keep what is loaded */ }
+}
+let customLoaded = false;
+export function useCustomCategories(): number {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const f = () => bump((n) => n + 1);
+    customSubs.add(f);
+    if (!customLoaded) { customLoaded = true; loadCustomCategories(); }
+    let un: (() => void) | null = null;
+    let dead = false;
+    listen("netsync-applied", () => { loadCustomCategories(); }).then((u) => { if (dead) u(); else un = u; }).catch(() => {});
+    return () => { customSubs.delete(f); dead = true; un?.(); };
+  }, []);
+  return customRev;
+}
+/** The group a category files under: the list's, or the one a category of his own carries in its value. */
+export const catGroup = (v: string) => CATEGORIES.find((c) => c.value === v)?.group ?? customGroup(v);
 
 // The ONLY categories whose money can belong to a deal. Everything else — every
 // operating expense, every transfer, owner draw, card payment — is fully booked by
@@ -198,6 +216,9 @@ const CAT_GROUP_ORDER = ["Income", "Sales reductions", "Cost of goods", "Cost re
 const DEAL_CAPABLE_CATEGORIES = ["", "receipt", "payment", "merchandise", "shipping", "customs",
                                  "customer_refund", "supplier_refund", "cash_in", "cash_out"];
 
+/** R-737: true when choosing this category is the whole booking (no deal to tie), so the row leaves To book. */
+export const bookedByCategory = (v: string) => v !== "" && !DEAL_CAPABLE_CATEGORIES.includes(v);
+
 // Does this transaction still owe someone a link to a deal?
 const needsADeal = (t: BankTxn) =>
   t.counterparty_type !== "loan" &&
@@ -209,7 +230,7 @@ const needsADeal = (t: BankTxn) =>
 // screen, and the only picker here without search. Type to narrow; the payee's usual
 // category comes first; arrow keys and Enter; Escape closes only the picker.
 // Positioned FIXED: the To book day cards clip their overflow.
-function CategoryPicker({ value, onChange, usual, variant = "row", placeholder = "Set category" }: {
+export function CategoryPicker({ value, onChange, usual, variant = "row", placeholder = "Set category" }: {
   value: string; onChange: (v: string) => void; usual?: string | null; variant?: "row" | "field"; placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -219,13 +240,14 @@ function CategoryPicker({ value, onChange, usual, variant = "row", placeholder =
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const rev = useCustomCategories();
   const opts = useMemo(() => {
     const s = q.trim().toLowerCase();
     const all = CATEGORIES.filter((c) => c.value && !c.hidden &&
       (!s || c.label.toLowerCase().includes(s) || c.group.toLowerCase().includes(s) || c.value.includes(s)));
     const top = !s && usual ? all.find((c) => c.value === usual) : undefined;
     return top ? [top, ...all.filter((c) => c !== top)] : all;
-  }, [q, usual]);
+  }, [q, usual, rev]);
   useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {
@@ -362,7 +384,8 @@ const HELD = /^Held as stock(?:, shipping in|, refund)?: /;
 const heldOnBuy = (note?: string | null) => (HELD.test(note || "") ? (note || "").replace(HELD, "") : "");
 const isBuyBooking = (a: { id: string; note?: string | null }) =>
   a.id.startsWith("alloc_") && (HELD.test(a.note || "") || (a.note || "").startsWith(BUY_NOTE));
-export const catLabel = (v: string) => CATEGORIES.find((c) => c.value === v)?.label ?? (v || "Uncategorized");
+export const catLabel = (v: string) => CATEGORIES.find((c) => c.value === v)?.label
+  ?? (customGroup(v) ? customFallbackLabel(v) : (v || "Uncategorized"));
 // Identify a deal by its BUYER first — an invoice number alone is meaningless when
 // scanning for the right deal to tie a payment to.
 const dealLabel = (d: DealFlow) =>
@@ -848,11 +871,11 @@ export default function FinancialsView() {
   // history; Cash holds Free cash + Loans; Setup is every once-in-a-while tool.
   // The chosen surface survives leaving and re-entering the page — losing your
   // place on every visit was one of the audit's standing complaints.
-  const [tab, setTabRaw] = useState<"tobook" | "tieout" | "ledger" | "cash" | "check" | "setup" | "report" | "accounts" | "personal" | "needs">(() => {
+  const [tab, setTabRaw] = useState<"tobook" | "tieout" | "ledger" | "cash" | "check" | "setup" | "report" | "accounts" | "personal" | "needs" | "categories" | "zelle" | "whatnot">(() => {
     const t = localStorage.getItem("fin_tab");
-    return t === "tieout" || t === "ledger" || t === "cash" || t === "check" || t === "setup" || t === "report" || t === "accounts" || t === "personal" || t === "needs" ? t : "tobook";
+    return t === "tieout" || t === "ledger" || t === "cash" || t === "check" || t === "setup" || t === "report" || t === "accounts" || t === "personal" || t === "needs" || t === "categories" || t === "zelle" || t === "whatnot" ? t : "tobook";
   });
-  const setTab = (v: "tobook" | "tieout" | "ledger" | "cash" | "check" | "setup" | "report" | "accounts" | "personal" | "needs") => {
+  const setTab = (v: "tobook" | "tieout" | "ledger" | "cash" | "check" | "setup" | "report" | "accounts" | "personal" | "needs" | "categories" | "zelle" | "whatnot") => {
     setTabRaw(v);
     localStorage.setItem("fin_tab", v);
   };
@@ -890,6 +913,11 @@ export default function FinancialsView() {
   // R-188: which tax year the P&L report shows. Defaults to the current Central
   // calendar year, same "today" helper the rest of this screen uses (R-159).
   const [pnlYear, setPnlYear] = useState(() => Number(localDay().slice(0, 4)));
+  // R-735/R-736: his own categories, and the Whatnot year-end counts the tax report reads.
+  const chartRev = useCustomCategories();
+  const [whatnotYears, setWhatnotYears] = useState<WhatnotYears>({});
+  const loadWhatnotYears = useCallback(() => { api.whatnotYears().then(setWhatnotYears).catch(() => {}); }, []);
+  useEffect(() => { loadWhatnotYears(); }, [loadWhatnotYears]);
   // R-618: Free cash is gone (its tax and accounts moved to Balances and tax); Cash is Loans.
   const [cashTab, setCashTab] = useState<"loans">("loans");
   const [aiBusy, setAiBusy]   = useState(false);
@@ -2866,16 +2894,18 @@ export default function FinancialsView() {
   const pnlReport = useMemo(() => {
     const byCat = new Map<string, { label: string; group: string; in: number; out: number }>();
     // R-657: money booked to a deal counts by its booking when the bank called it a transfer or nothing.
-    const inTransfers = (c: string) => CATEGORIES.find((d) => d.value === c)?.group === "Transfers, owner & assets";
+    const inTransfers = (c: string) => catGroup(c) === "Transfers, owner & assets";
+    const add = (cat: string, direction: "in" | "out", amount: number) => {
+      const entry = byCat.get(cat) ?? { label: catLabel(cat), group: catGroup(cat), in: 0, out: 0 };
+      if (direction === "in") entry.in += amount; else entry.out += amount;
+      byCat.set(cat, entry);
+    };
     for (const t of txns) {
       if ((t.posted_at || "").slice(0, 4) !== String(pnlYear)) continue;
-      for (const { category: cat, amount } of pnlParts(t, inTransfers)) {
-        const def = CATEGORIES.find((c) => c.value === cat);
-        const entry = byCat.get(cat) ?? { label: def ? def.label : (cat || "Uncategorized"), group: def ? def.group : "", in: 0, out: 0 };
-        if (t.direction === "in") entry.in += amount; else entry.out += amount;
-        byCat.set(cat, entry);
-      }
+      for (const { category: cat, amount } of pnlParts(t, inTransfers)) add(cat, t.direction, amount);
     }
+    // R-735: the Whatnot year-end count and the fees Whatnot kept, the same lines the export and the tax figure read.
+    for (const r of whatnotRows(whatnotYears, pnlYear)) add(r.category, r.direction, r.amount);
     const groups = CAT_GROUP_ORDER.map((g) => {
       const categories = [...byCat.entries()]
         .filter(([, v]) => v.group === g)
@@ -2900,7 +2930,7 @@ export default function FinancialsView() {
     return { groups, uncategorized, uncategorizedNet, transfersNet, taxPassthroughNet, netIncome,
       grandTotal: netIncome + taxPassthroughNet + transfersNet + uncategorizedNet };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [txns, pnlYear]);
+  }, [txns, pnlYear, whatnotYears, chartRev]);
 
   const handleExportPnl = async () => {
     const path = await saveDialog({ filters: [{ name: "CSV", extensions: ["csv"] }], defaultPath: `pnl-${pnlYear}.csv` });
@@ -3601,10 +3631,14 @@ export default function FinancialsView() {
         // account holds; Tax is what to set aside; Needs you is everything waiting on an answer (the bank feed's
         // questions, deals that do not tie out, and the full check); Setup is banks, imports and loans.
         const needCount = needs.items.length + (tieCount ?? 0) > 0 ? needs.items.length + (tieCount ?? 0) : undefined;
-        const group = tab === "tieout" || tab === "check" ? "needs" : tab === "cash" ? "setup" : tab;
+        const group = tab === "tieout" || tab === "check" ? "needs" : tab === "cash" ? "setup"
+          : tab === "categories" || tab === "zelle" || tab === "whatnot" ? "report" : tab;
         const subs: Record<string, { id: string; label: string; count?: number }[]> = {
           needs: [{ id: "needs", label: "Bank", count: needs.items.length || undefined }, { id: "tieout", label: "Deals", count: tieCount }, { id: "check", label: "Full check" }],
           setup: [{ id: "setup", label: "Banks and import" }, { id: "loans", label: "Loans" }],
+          // R-735..R-737: what each category does to the return, every Zelle payment, and Whatnot stock and payouts.
+          report: [{ id: "report", label: "Balances and tax" }, { id: "categories", label: "Categories" },
+                   { id: "zelle", label: "Zelle" }, { id: "whatnot", label: "Whatnot" }],
         };
         const open = (v: string) => {
           if (v === "loans") { setCashTab(v); setTab("cash"); }
@@ -3658,6 +3692,10 @@ export default function FinancialsView() {
         onChanged={() => { needs.reload(); refreshAll(false); }} />}
       {tab === "personal" && personalOwner && <PersonalView />}
       {tab === "personal" && !personalOwner && <p className="ui-note">Personal spending is only for the workspace owner.</p>}
+      {tab === "categories" && <BookCategories txns={txns} />}
+      {tab === "zelle" && <ZelleView txns={txns} onSet={saveReview} onOpenRow={openLedgerRow} onCategories={() => setTab("categories")} />}
+      {tab === "whatnot" && <WhatnotView txns={txns} years={whatnotYears} onSaved={loadWhatnotYears} onSet={saveReview}
+        onOpenRow={openLedgerRow} onZelle={() => setTab("zelle")} />}
       {tab === "report" && <BalancesAndTax onToBook={() => setTab("tobook")} onCheckBooks={() => setTab("check")} onOpenRow={openLedgerRow} />}
       {tab === "report" && (
         <div className="space-y-6 border-t border-line pt-6">
@@ -5935,11 +5973,16 @@ export default function FinancialsView() {
                   usual={suggestionFor(openTxn)?.cat ?? null}
                   onChange={(v) => saveReview(openTxn, { category: v })}
                 />
-                {CAT_HINTS[openTxn.category || ""] && (
-                  <span className="mt-1 block text-[11px] text-muted leading-snug">
-                    {CAT_HINTS[openTxn.category || ""]}
-                  </span>
-                )}
+                {openTxn.category && (() => {
+                  // R-736: what the category does to the return, under the picker for every category.
+                  const own = customCategories().find((c) => c.value === openTxn.category);
+                  const t = taxOf(openTxn.category, catGroup(openTxn.category), own?.hint);
+                  return (
+                    <span className="mt-1 block text-[11px] text-muted leading-snug">
+                      <span className="text-ink-2 font-medium">{t.label}.</span> {t.line}
+                    </span>
+                  );
+                })()}
                 {(() => {
                   // Booking memory: what this payee's own booked history says.
                   const sg = suggestionFor(openTxn);
