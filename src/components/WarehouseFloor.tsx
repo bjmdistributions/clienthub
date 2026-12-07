@@ -231,16 +231,18 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   const onFloor = shown ? pallets.filter((p) => p.floor_id === shown.id) : [];
   const tray = pallets.filter((p) => !standsOn(p, live));
   const sel = pallets.find((p) => p.id === selId) ?? null;
+  // R-732: the pallets a tidy-up takes off: nothing on them, and not drawn in a row (the rule is `floor_core::spare`).
+  const spare = [...onFloor, ...tray].filter((p) => p.boxes === 0 && p.loose === 0 && p.pairs === 0 && !rowOf(p.location));
   useEffect(() => { if (floor) lsSet(ACTIVE_KEY, floor.id); }, [floor]);
-  // R-648: every pallet on this building and every one waiting off the plan comes off the map. Nothing on a pallet changes,
-  // and Undo shows them all again where they stood.
+  // R-732 (was R-648's Clear inventory, which took every pallet): the empty pallets he did not draw come off the map.
+  // Nothing on a pallet changes, and Undo shows them again where they stood.
   const clearMap = async (undo: boolean) => {
     if (!floor) return;
     setClearBusy(true);
     try {
-      setData(await (undo ? api.unclearWarehouseFloor(floor.id) : api.clearWarehouseFloor(floor.id)));
+      setData(await (undo ? api.unclearWarehouseFloor(floor.id) : api.clearWarehouseFloor(floor.id, true)));
       setClearAsk(false); setSelId(null); setPlacing(null);
-      toast(undo ? "Every pallet is back where it stood." : "The map is clear. Undo puts every pallet back.");
+      toast(undo ? "Every pallet is back where it stood." : "The empty pallets are off the map. Undo puts them back.");
     } catch (e) { toast(String(e), "error"); }
     finally { setClearBusy(false); }
   };
@@ -662,7 +664,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           {editing && <span className="text-[12px] text-muted">{building.status === "saving" ? "Saving…" : building.status === "unsaved" ? "Saving shortly" : "Saved"}</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!editing && (onFloor.length > 0 || tray.length > 0) && <button onClick={() => setClearAsk(true)} className={WH_BTN_SECONDARY}><Eraser size={13} /> Clear inventory</button>}
+          {!editing && spare.length > 0 && <button onClick={() => setClearAsk(true)} className={WH_BTN_SECONDARY}><Eraser size={13} /> Take the empty pallets off</button>}
           {!editing && <button onClick={() => { void startRow(); }} className={WH_BTN_SECONDARY}><Plus size={13} /> Add a row of pallets</button>}
           {!editing && <Seg value={view3d ? "3d" : "plan"} onChange={(k) => { setView3d(k === "3d"); if (k === "3d") setRow(null); }} options={[{ key: "plan", label: "Floor plan" }, { key: "3d", label: "3D view" }]} />}
           {(editing || !view3d) && <div className="flex items-center gap-1.5">
@@ -675,12 +677,12 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       {clearAsk && !editing && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 mb-3">
           <span className="text-[12.5px] text-ink">
-            Take {onFloor.length} {onFloor.length === 1 ? "pallet" : "pallets"} off {floor?.name || "this map"}{tray.length ? `, and the ${tray.length} not placed yet,` : ""} so the map starts empty?
-            Nothing is deleted: your loads, stock and money stay as they are, and Undo puts every pallet back.
+            Take the {spare.length} empty {spare.length === 1 ? "pallet" : "pallets"} off the map?
+            Every pallet with stock on it stays, and so does every pallet you drew. Nothing is deleted, and Undo puts them back.
           </span>
           <span className="flex items-center gap-2">
             <button onClick={() => setClearAsk(false)} disabled={clearBusy} className={WH_BTN_SECONDARY}>Cancel</button>
-            <button onClick={() => { void clearMap(false); }} disabled={clearBusy} className={WH_BTN_PRIMARY}>{clearBusy ? "Clearing…" : "Clear inventory"}</button>
+            <button onClick={() => { void clearMap(false); }} disabled={clearBusy} className={WH_BTN_PRIMARY}>{clearBusy ? "Taking them off…" : "Take them off"}</button>
           </span>
         </div>
       )}

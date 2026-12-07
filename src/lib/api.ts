@@ -4832,7 +4832,7 @@ export const api = {
   listWarehouseFloors: () => invoke<FloorList>("list_warehouse_floors"),
   /** R-648: Clear inventory takes every pallet on this building and every one waiting off the plan off the map; nothing on a
    *  pallet changes, and Undo (unclear) shows them again where they stood. */
-  clearWarehouseFloor: (id: string) => invoke<FloorList>("clear_warehouse_floor", { id }),
+  clearWarehouseFloor: (id: string, emptyOnly?: boolean) => invoke<FloorList>("clear_warehouse_floor", { id, emptyOnly }),
   unclearWarehouseFloor: (id: string) => invoke<FloorList>("unclear_warehouse_floor", { id }),
   createWarehouseFloor: (name: string, width: number, depth: number, shape: FloorShape) =>
     invoke<{ floor: Floor }>("create_warehouse_floor", { name, width, depth, shape }),

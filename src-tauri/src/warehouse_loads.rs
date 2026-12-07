@@ -1446,11 +1446,11 @@ mod tests {
         save_load_pallet(load_id.clone(), 1, None, None, None, None, None, Some(f.id.clone()), Some(10.0), Some(10.0), None).await.unwrap();
         // The store is shared with the other tests: only this load's pallets are looked at.
         let mine = |v: &crate::warehouse_floors::FloorList| v.pallets.iter().filter(|p| p.load_id == load_id).cloned().collect::<Vec<_>>();
-        let v = crate::warehouse_floors::clear_warehouse_floor(f.id.clone()).await.unwrap();
+        let v = crate::warehouse_floors::clear_warehouse_floor(f.id.clone(), None).await.unwrap();
         assert!(mine(&v).is_empty());
         let cleared = v.floors.iter().find(|x| x.id == f.id).and_then(|x| x.cleared.clone()).map(|c| c.count).unwrap_or(0);
         assert!(cleared >= 3, "{cleared}");
-        assert_eq!(crate::warehouse_floors::clear_warehouse_floor(f.id.clone()).await.unwrap_err(), "The map is already clear.");
+        assert_eq!(crate::warehouse_floors::clear_warehouse_floor(f.id.clone(), None).await.unwrap_err(), "The map is already clear.");
         let v = crate::warehouse_floors::unclear_warehouse_floor(f.id.clone()).await.unwrap();
         let back = mine(&v);
         assert_eq!(back.len(), 3);
@@ -1960,6 +1960,36 @@ mod tests {
         put(8, 1).await.unwrap();
         assert!(move_onto_pallet(load.clone(), 8, drawn[0]).await.unwrap_err().contains("already has something"));
         move_onto_pallet(load.clone(), 8, drawn[1]).await.unwrap();
+    }
+
+    /// R-732: the tidy-up takes off only the pallets with nothing on them that he did not draw. The pallet holding
+    /// stock and the drawn pallets stay; Undo brings the empty ones back.
+    #[tokio::test]
+    async fn only_the_empty_pallets_he_did_not_draw_come_off_the_map() {
+        use crate::warehouse_floors::{clear_warehouse_floor, unclear_warehouse_floor};
+        let _db = crate::db::init_test_store();
+        let fl = create_warehouse_floor("Tidy".into(), 100.0, 60.0, None).await.unwrap().floor;
+        let load = create_warehouse_load("Tidy truck".into(), "t.xlsx".into(), vec![line("a", "K1", &[("7", 40)])], None, None).await.unwrap().load.id;
+        // Pallet 5 holds a box; two pallets are drawn in a row; then 20 and 21 are empty and off the plan.
+        save_warehouse_case(load.clone(), None, 5, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs: 6 }], None, None, None, None, None, None, None).await.unwrap();
+        draw_pallet_row(fl.id.clone(), load.clone(), None, 6.0, 10.0, true, 2, false, None).await.unwrap();
+        for n in [20, 21] {
+            save_load_pallet(load.clone(), n, None, None, None, None, None, None, None, None, None).await.unwrap();
+        }
+        let mine = |v: &crate::warehouse_floors::FloorList| {
+            let mut n: Vec<i64> = v.pallets.iter().filter(|p| p.load_id == load).map(|p| p.number).collect();
+            n.sort();
+            n
+        };
+        let before = mine(&list_warehouse_floors().await.unwrap());
+        assert_eq!(before.len(), 5, "{before:?}");
+        let v = clear_warehouse_floor(fl.id.clone(), Some(true)).await.unwrap();
+        let kept = mine(&v);
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(kept.contains(&5) && !kept.contains(&20) && !kept.contains(&21));
+        assert!(v.pallets.iter().filter(|p| p.load_id == load && p.number != 5).all(|p| p.floor_id == fl.id), "the drawn ones stay");
+        let v = unclear_warehouse_floor(fl.id.clone()).await.unwrap();
+        assert_eq!(mine(&v), before);
     }
 
     /// R-537 on the real sheet, read locally only: `R519_SHEET=path cargo test real_sheet_pictures

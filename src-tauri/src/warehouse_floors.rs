@@ -107,13 +107,16 @@ fn listed(conn: &rusqlite::Connection, floors: Vec<Floor>) -> Result<FloorList, 
 /// the map. Nothing on a pallet changes: the building keeps what stood where (`cleared_json`), so Undo puts every one
 /// of them back exactly. A pallet placed after the clear shows as usual.
 #[tauri::command]
-pub async fn clear_warehouse_floor(id: String) -> Result<FloorList, String> {
+pub async fn clear_warehouse_floor(id: String, empty_only: Option<bool>) -> Result<FloorList, String> {
+    // R-732: with `empty_only`, only the pallets with nothing on them that he did not draw come off (`core::spare`);
+    // every pallet holding stock and every drawn pallet stays where it is.
+    let empty_only = empty_only.unwrap_or(false);
     let conn = pool().get().map_err(|e| e.to_string())?;
     let f = live_floor(&conn, &id)?;
     let clears: Vec<core::Cleared> = f.clear.iter().cloned().collect();
-    let shown: Vec<FloorPallet> = floor_pallets(&conn)?.into_iter().filter(|p| !core::hidden_by(&clears, p)).collect();
+    let shown: Vec<FloorPallet> = floor_pallets(&conn)?.into_iter().filter(|p| !core::hidden_by(&clears, p)).filter(|p| !empty_only || core::spare(p)).collect();
     if !shown.iter().any(|p| p.floor_id.is_empty() || p.floor_id == f.id) {
-        return Err("The map is already clear.".into());
+        return Err(if empty_only { "There is no empty pallet to take off." } else { "The map is already clear." }.into());
     }
     let cleared = core::clear(&f.id, &now(), &shown, f.clear.clone());
     let mut cols = Map::new();
