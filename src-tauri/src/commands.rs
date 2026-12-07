@@ -11361,6 +11361,8 @@ pub async fn cancel_call_request(id: String) -> Result<(), String> {
     let resp = inbox_http()?
         .post(format!("{base}/api/calls/{id}/cancel"))
         .bearer_auth(&token)
+        // R-727: the server reads a JSON body here and refuses the request (415) without one.
+        .json(&json!({}))
         .send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("Couldn't cancel the call ({}).", resp.status()));

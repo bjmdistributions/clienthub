@@ -244,13 +244,20 @@ export default function BookedCallsModal({ onClose, onChanged, focusId }: { onCl
     if (isUnavailable(r)) toast("Couldn't change the call. Try again in a moment.", "error");
     load(); onChanged();
   };
-  const doDecline = async (id: string) => { await api.cancelCallRequest(id); load(); onChanged(); };
+  const doDecline = async (id: string) => {
+    const r = await api.cancelCallRequest(id);
+    if (isUnavailable(r)) toast("Couldn't decline the call. Try again in a moment.", "error");
+    load(); onChanged();
+  };
 
   const doConfirmAction = async () => {
     if (!action) return;
     setBusy(true);
     try {
-      if (action.kind === "cancel") await api.cancelCallRequest(action.call.id);
+      if (action.kind === "cancel") {
+        const r = await api.cancelCallRequest(action.call.id);
+        if (isUnavailable(r)) toast("Couldn't cancel the call. Try again in a moment.", "error");
+      }
       else if (action.kind === "reschedule") await api.rescheduleCallRequest(action.call.id, new Date(rescheduleAt).toISOString());
       else await api.archiveCallRequest(action.call.id);
     } finally {
