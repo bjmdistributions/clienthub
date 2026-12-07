@@ -429,7 +429,7 @@ function FeedReview({ a, left, onClose, onDecide, onSkip, startEditing, onSaved 
             <Button variant="ink" disabled={busy} onClick={saveEdit}>Save changes</Button>
           </div>
         ) : (
-        <div className="flex gap-2 justify-end">
+        <div className="flex flex-wrap gap-2 justify-end">
           {left > 0 && <Button disabled={busy} onClick={onSkip} className="mr-auto">Skip for now</Button>}
           <Button disabled={busy} onClick={() => decide(false)}>Discard</Button>
           <Button variant="ink" disabled={busy || !held} onClick={() => decide(true)}>Add to inventory</Button>
@@ -485,7 +485,7 @@ function WaitingLots({ onClose, onChanged }: { onClose: () => void; onChanged: (
           <button onClick={onClose} aria-label="Close" className="ui-ib flex-shrink-0"><X size={16} /></button>
         </div>
         {picked.size > 0 && (
-          <div className="flex items-center gap-2 mb-3">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
             <span className="text-[14px] text-ink mr-auto">{picked.size} ticked</span>
             <Button disabled={busy} onClick={() => setPicked(new Set())}>Untick</Button>
             {sureDiscard
@@ -549,7 +549,7 @@ function WaitingLots({ onClose, onChanged }: { onClose: () => void; onChanged: (
                       </td>
                       <td className="py-2 pr-3 whitespace-nowrap text-muted">{new Date(l.created_at).toLocaleDateString()}</td>
                       <td className="py-2" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex gap-2 justify-end whitespace-nowrap">
+                        <div className="flex flex-wrap gap-2 justify-end whitespace-nowrap">
                           <Button size="sm" disabled={busy} onClick={() => setOpen({ lot: l, edit: true })}>Edit</Button>
                           <Button size="sm" disabled={busy} onClick={() => decide([l.approval_id], false)}>Discard</Button>
                           <Button size="sm" variant="ink" disabled={busy} onClick={() => decide([l.approval_id], true)}>Add</Button>

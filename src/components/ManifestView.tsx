@@ -410,7 +410,7 @@ export default function ManifestView(_: { onNavigate: (t: any) => void }) {
                     <td className="r">{t.units > 0 ? fmtInt(t.units) : "-"}</td>
                     <td className="r">{t.price > 0 ? fmtAmount(t.price) : "-"}</td>
                     <td>
-                      <span className="flex items-center justify-end gap-3">
+                      <span className="flex flex-wrap items-center justify-end gap-3">
                         {showDeleted ? (
                           <button onClick={() => restore(m.id)} className="ui-link muted">Restore</button>
                         ) : (

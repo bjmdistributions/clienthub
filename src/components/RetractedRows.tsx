@@ -127,7 +127,7 @@ export default function RetractedRows({ rows, onChanged, onShow }: {
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 {r.matches.map((m) => (
-                  <span key={m.id} className="inline-flex items-center gap-1.5">
+                  <span key={m.id} className="inline-flex flex-wrap items-center gap-1.5">
                     {/* R-614: a swap the move would refuse says why instead of failing with a red message. */}
                     {m.blocked ? (
                       <span className="inline-flex items-center gap-1.5 text-[12.5px] text-warning-ink">

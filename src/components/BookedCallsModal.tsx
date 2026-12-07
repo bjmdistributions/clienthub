@@ -139,7 +139,7 @@ export function PendingCallRow({ call, highlight, bare, onAccept, onDecline, onU
 
   return (
     <div id={`call-${call.id}`} className={`${bare ? "" : "px-5 py-3.5"} ${highlight ? HIGHLIGHT : ""}`}>
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[13.5px] font-medium text-ink truncate">{call.name}{call.company ? ` · ${call.company}` : ""}</span>
@@ -150,7 +150,7 @@ export function PendingCallRow({ call, highlight, bare, onAccept, onDecline, onU
           {call.questions && <div className="text-[12px] text-ink-2 mt-1.5 whitespace-pre-wrap">{call.questions}</div>}
         </div>
         {!accepting && (
-          <div className="flex gap-1.5 flex-shrink-0">
+          <div className="flex gap-1.5 flex-wrap">
             <Button variant="ink" size="sm" onClick={() => setAccepting(true)}>Accept</Button>
             <UrgentButton call={call} onUrgent={onUrgent} />
             <Button size="sm" onClick={() => onDecline(call.id)}>Decline</Button>

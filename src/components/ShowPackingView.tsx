@@ -717,7 +717,7 @@ function PrepTab({ detail, onChanged }: { detail: ShowDetail; onChanged: () => v
             <Printer size={13} /> Print box labels
           </button>
         ) : (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] text-muted">Boxes 1 to</span>
             <NumberInput
               value={labelCount}

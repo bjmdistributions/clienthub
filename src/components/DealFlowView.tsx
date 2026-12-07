@@ -1389,7 +1389,7 @@ function DealFlowCard({
                       {[invMeta.issued && `Issued ${dayShort(invMeta.issued)}`, invMeta.due && `due ${dayShort(invMeta.due)}`].filter(Boolean).join(", ")}
                     </span>
                   )}
-                  <span className="ml-auto flex items-center gap-2">
+                  <span className="ml-auto flex flex-wrap items-center gap-2">
                     <button className="ui-btn ui-btn-sm" onClick={() => {
                         try { localStorage.setItem("invoices_open_id", flow.invoice_id); } catch { /* storage blocked: Invoices just opens */ }
                         window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "invoices" }));
@@ -1508,7 +1508,7 @@ function DealFlowCard({
 
             {/* Row actions */}
             <div className="hsep mt-5" />
-            <div className="flex justify-end gap-1.5 pt-3">
+            <div className="flex flex-wrap justify-end gap-1.5 pt-3">
               <TurnIntoPurchase flow={flow} onReload={onReload} />
               <button
                 onClick={async (e) => {
@@ -2763,7 +2763,7 @@ function PanelComplete({ flow, onReload }: { flow: DealFlow; onReload: () => voi
         <div className="bg-warning-bg border border-warning rounded-xl p-4 space-y-3">
           <div className="text-[14px] font-medium text-warning-ink">Does this deal require shipping?</div>
           <p className="text-[12px] text-warning-ink">If items are being shipped, hold here and track the shipment before closing out.</p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => setShipHold("shipping")} className="ui-btn ui-btn-ink">Yes, track shipping</button>
             <button onClick={handleCompleteNow} disabled={saving} className="ui-btn">No, complete now</button>
             <button onClick={() => setShipHold("idle")} className="ui-btn !border-transparent text-muted">Cancel</button>

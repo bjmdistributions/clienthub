@@ -209,7 +209,7 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
           </>
         )}
       </div>
-      <div className="flex justify-end gap-2 px-5 py-3 border-t border-line">
+      <div className="flex flex-wrap justify-end gap-2 px-5 py-3 border-t border-line">
         {r ? <button type="button" onClick={() => { setRead(null); setRows(null); }} disabled={busy} className={WH_BTN_SECONDARY}>Choose another</button>
           : <button type="button" onClick={onCancel} className={WH_BTN_SECONDARY}>Cancel</button>}
         {r && <button type="button" onClick={save} disabled={busy || r.boxes.length === 0 || !!read?.clash || going === 0} className={WH_BTN_PRIMARY}>Put on the boxes</button>}
@@ -357,7 +357,7 @@ function ProductsStep({ loadId, more, onCancel, onDone }: { loadId: string; more
           );
         })}
       </div>
-      <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-line">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-line">
         <p className="text-[12.5px] text-muted">
           New products stay off the storefront until you add photos and a price and send them.{more > 0 ? ` Then the next load the sheet went on.` : ""}
         </p>

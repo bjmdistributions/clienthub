@@ -276,7 +276,7 @@ function EmailDetail({ email, onDraftsChanged }: { email: ParsedEmail; onDraftsC
       </div>
 
       {/* AI actions */}
-      <div className="flex gap-2 mb-4">
+      <div className="flex flex-wrap gap-2 mb-4">
         <select
           value={tone}
           onChange={(e) => { setTone(e.target.value); localStorage.setItem("clienthub_draft_tone", e.target.value); }}
@@ -320,7 +320,7 @@ function EmailDetail({ email, onDraftsChanged }: { email: ParsedEmail; onDraftsC
             rows={8}
             className="w-full border border-line-3 rounded-lg px-3 py-2.5 text-[13px] focus:outline-none focus:border-ink "
           />
-          <div className="flex items-center gap-3 mt-2">
+          <div className="flex flex-wrap items-center gap-3 mt-2">
             <button
               onClick={handleSend}
               disabled={sending || !draft.trim()}
@@ -464,7 +464,7 @@ function DraftsTab({ onAction }: { onAction: () => void }) {
                   <div className="text-[13px] text-ink-2 mt-2 whitespace-pre-wrap line-clamp-3">
                     {d.body}
                   </div>
-                  <div className="flex gap-2 mt-3">
+                  <div className="flex flex-wrap gap-2 mt-3">
                     <button
                       onClick={() => handleSend(d.id)}
                       disabled={loading === d.id}

@@ -604,7 +604,7 @@ export default function DashboardView({ onNavigate, me }: Props) {
   const headerActions = (
     <>
       {showMoney && (
-        <div ref={menuRef} className="relative flex items-center gap-2">
+        <div ref={menuRef} className="relative flex flex-wrap items-center gap-2">
           <Button icon={<ChevronLeft size={14} strokeWidth={1.75} />} onClick={() => showRange(monthRange(monthBase.getFullYear(), monthBase.getMonth() - 1))}>Go back a month</Button>
           {canForward && (
             <button className="ui-ib" aria-label="Go forward a month" title="Go forward a month"
@@ -654,13 +654,13 @@ export default function DashboardView({ onNavigate, me }: Props) {
                 {pendingApprovals.slice(0, 4).map((c) => {
                   const initials = (c.name || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "?";
                   return (
-                    <div key={c.id} className="flex items-center gap-3 py-2.5">
+                    <div key={c.id} className="flex flex-wrap items-center gap-3 py-2.5">
                       <span className="w-8 h-8 rounded-full bg-surface-3 text-ink grid place-items-center text-[12px] font-medium flex-shrink-0">{initials}</span>
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 basis-40">
                         <div className="text-[14px] font-medium text-ink truncate">{c.name}</div>
                         <div className="text-[12px] text-muted truncate">New customer to review{c.email ? `, ${c.email}` : ""}</div>
                       </div>
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <Button size="sm" onClick={() => setReviewClient(c)}>Review</Button>
                         <Button size="sm" variant="ink" onClick={async () => { await api.approveClient(c.id); resolvedApproval(c.id); }}>Approve</Button>
                         <Button size="sm" variant="danger" onClick={async () => { await api.rejectClient(c.id); resolvedApproval(c.id); }}>Reject</Button>

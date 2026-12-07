@@ -518,7 +518,7 @@ function PickTab({ item, layouts, pick, setPick, onChanged }: {
       {picked.length > 0 && (
         <div className="2xl:hidden sticky bottom-3 z-20">
           <div className="glass rounded-2xl px-4 py-3 flex items-center gap-3 flex-wrap">
-            <div className="text-[13px] text-ink tabular-nums min-w-0 flex-1">
+            <div className="text-[13px] text-ink tabular-nums min-w-0 flex-1 basis-40">
               <span className="font-semibold">{n0(totalUnits)}</span> units · <span className="font-semibold">{n0(totalBoxes)}</span> boxes{totalLoose ? ` + ${n0(totalLoose)} loose` : ""} ·{" "}
               <span className="font-semibold">{fmtAmount(total)}</span>
               <span className="text-muted"> from {picked.length} {picked.length === 1 ? label.toLowerCase() : plural(label)}</span>

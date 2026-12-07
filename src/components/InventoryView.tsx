@@ -609,10 +609,10 @@ export default function InventoryView() {
       {storefront && (
         storeUrl ? (
           <>
-            <div className="flex items-center gap-3 py-3">
+            <div className="flex flex-wrap items-center gap-3 py-3">
               <Link2 size={14} className="text-muted flex-shrink-0" />
               <span className="ui-label flex-shrink-0">Storefront</span>
-              <span className="text-[13px] text-ink-2 truncate min-w-0 flex-1" title={storeUrl}>{storeUrl}</span>
+              <span className="text-[13px] text-ink-2 truncate min-w-0 flex-1 basis-40" title={storeUrl}>{storeUrl}</span>
               <Button size="sm" icon={<Clipboard size={13} />} onClick={() => copyStoreLink()}>Copy link</Button>
               <Button size="sm" icon={<ExternalLink size={13} />} onClick={() => api.openExternal(storeUrl)}>Open</Button>
             </div>
@@ -827,7 +827,7 @@ export default function InventoryView() {
             <Package size={20} className="text-muted mb-3" />
             <p className="text-[15px] font-medium text-ink mb-1">No inventory yet</p>
             <p className="text-[13px] text-muted max-w-xs">Add your first lot, or paste a supplier message and let it fill the form.</p>
-            <div className="flex items-center gap-2 mt-4">
+            <div className="flex flex-wrap items-center gap-2 mt-4">
               <Button icon={<Clipboard size={14} />} onClick={() => setPasting(true)}>Paste a load</Button>
               <Button icon={<FileSpreadsheet size={14} />} onClick={() => setImporting(true)}>Import a spreadsheet</Button>
               <Button variant="ink" icon={<Plus size={14} />} onClick={startAdd}>Add lot</Button>
@@ -1077,7 +1077,7 @@ function LotRow({
       </div>
 
       {/* Sent toggles — always visible & clickable; tap to mark WhatsApp / Email / Facebook. */}
-      <div className="flex items-center gap-1" onClick={stop}>
+      <div className="flex flex-wrap items-center gap-1" onClick={stop}>
         <button onClick={() => onToggleSent("whatsapp")} title={lot.sent_whatsapp ? "Sent on WhatsApp, tap to unmark" : "Mark sent on WhatsApp"}
           className={`flex items-center gap-1 text-[11px] px-1.5 h-6 rounded-md border transition-colors ${lot.sent_whatsapp ? "text-success-ink bg-success-bg border-success" : "text-muted border-line hover:text-ink-2"}`}>
           WA {lot.sent_whatsapp && <Check size={10} />}
@@ -1379,7 +1379,7 @@ function BlastLoadModal({ lot, onClose, onSent }: { lot: Lot; onClose: () => voi
               <p className="text-[11px] text-muted"><code>{"{{first_name}}"}</code> is personalized per buyer.</p>
             </div>
 
-            <div className="flex items-center justify-end gap-3 mt-4">
+            <div className="flex flex-wrap items-center justify-end gap-3 mt-4">
               <FromPicker options={fromOptions} value={sendFrom} onChange={setSendFrom} />
               <button onClick={onClose} className="text-[13px] text-muted hover:text-ink-2 px-3 h-9">Cancel</button>
               <button onClick={send} disabled={sending || !recipients.length}
@@ -2580,7 +2580,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           )}
 
           {/* Sent indicators — quiet flags, click to toggle (same language as the card) */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => onToggleSent("whatsapp")} title={lot.sent_whatsapp ? "Sent on WhatsApp, click to unmark" : "Not sent on WhatsApp, click to mark sent"}
               className={`flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1.5 rounded-full border transition-colors ${lot.sent_whatsapp ? "bg-success-bg text-success-ink border-success" : "bg-surface-2 text-muted border-line hover:bg-surface-3"}`}>
               <MessageCircle size={12} /> WhatsApp {lot.sent_whatsapp && <Check size={11} />}
@@ -2707,9 +2707,9 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           <div>
             <p className="text-[12.5px] font-medium text-muted mb-1.5">Manifest</p>
             {lot.manifest_path ? (
-              <div className="flex items-center gap-2 rounded-lg border border-line px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
                 <FileText size={15} className="text-muted flex-shrink-0" />
-                <span className="text-[13px] text-ink-2 truncate flex-1" title={manifestName}>{manifestName}</span>
+                <span className="text-[13px] text-ink-2 truncate flex-1 basis-40" title={manifestName}>{manifestName}</span>
                 <button onClick={addManifest} disabled={mBusy} className="text-[11px] text-muted hover:text-ink px-2 py-1 rounded hover:bg-surface-3">Replace</button>
                 <button onClick={removeManifest} disabled={mBusy} className="text-[11px] text-muted hover:text-danger-ink px-2 py-1 rounded hover:bg-danger-bg">Remove</button>
               </div>
@@ -2792,7 +2792,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           >
             <Users size={13} /> {matching ? "Looking…" : "Find matches"}
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {lot.status !== "sold" && (
               <button onClick={() => onStatus("sold")} className="flex items-center gap-1 border border-success text-success-ink px-3 h-9 rounded-lg text-[12px] hover:bg-success-bg"><DollarSign size={13} /> Mark sold</button>
             )}

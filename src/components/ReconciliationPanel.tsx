@@ -340,7 +340,7 @@ export default function ReconciliationPanel({ flow, onChange, reloadKey }: {
         {/* R-438: refunds paid back to the buyer through the bank, as rows. Recorded and closed
             on the deal's refund step; listed here so every linked transaction is in one place. */}
         {refundOut.length > 0 && (
-          <div className="px-4 py-3">
+          <div className="py-3">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[13px] font-medium text-ink">Refunds to the buyer</div>
               <span className="text-[13px] font-semibold text-danger-ink tabular-nums">−{fmtAmount(refundOut.reduce((s, a) => s + a.amount, 0))}</span>
@@ -352,10 +352,10 @@ export default function ReconciliationPanel({ flow, onChange, reloadKey }: {
         )}
 
         {/* Wire fees (money-out, optional, subtract from actual profit) */}
-        <div className="px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[13px] font-medium text-ink">Wire fees</div>
-            <div className="flex items-center gap-2">
+        <div className="py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-medium text-ink whitespace-nowrap">Wire fees</div>
+            <div className="flex flex-wrap items-center gap-2">
               {feeSum > 0 && <span className="text-[13px] font-semibold text-danger-ink tabular-nums">−{fmtAmount(feeSum)}</span>}
               <ManualButton
                 active={manualLeg === "fee"}
@@ -388,10 +388,10 @@ export default function ReconciliationPanel({ flow, onChange, reloadKey }: {
 
         {/* Supplier refund (money-in, optional, adds back to actual profit) — a lost /
             short-shipped load or a price correction where the supplier sends money back. */}
-        <div className="px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[13px] font-medium text-ink">Supplier refund</div>
-            <div className="flex items-center gap-2">
+        <div className="py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[13px] font-medium text-ink whitespace-nowrap">Supplier refund</div>
+            <div className="flex flex-wrap items-center gap-2">
               {refundInSum > 0 && <span className="text-[13px] font-semibold text-success-ink tabular-nums">+{fmtAmount(refundInSum)}</span>}
               <ManualButton
                 active={manualLeg === "refund_in"}
@@ -575,13 +575,13 @@ function LegBlock({
   const marked = state === "marked";
   return (
     <div className="py-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {quiet ? null : marked ? <CheckCircle2 size={16} className="text-muted flex-shrink-0" />
             : complete
             ? <CheckCircle2 size={16} className="text-success-ink flex-shrink-0" />
             : <AlertTriangle size={16} className={`${state === "missing" ? "text-danger-ink" : "text-warning-ink"} flex-shrink-0`} />}
-          <span className="text-[14px] font-medium text-ink truncate">{title}</span>
+          <span className="text-[14px] font-medium text-ink whitespace-nowrap">{title}</span>
           {quiet && <span className="text-[11px] text-muted">Nothing to pair yet</span>}
           {marked && <span className="text-[11px] text-muted">No payment recorded</span>}
           {!paired && !quiet && !elsewhere && !marked && (
@@ -600,7 +600,7 @@ function LegBlock({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* R-578: the reason for a short or missing payment is a button beside the others, not grey text under the leg. */}
           {mark && (state === "missing" || state === "part") && !marking && (
             <button onClick={() => { setMarking(true); setNote(""); }} disabled={busy}
@@ -662,8 +662,8 @@ function PairedRow({ a, onUnpair, busy }: { a: DealAllocation; onUnpair: (id: st
   const linkNote = a.note?.trim() || "";
   const txnNote = a.txn_note?.trim() || "";
   return (
-    <div className="flex items-center gap-2 rounded-[10px] bg-surface-2 ring-1 ring-line px-3 py-2">
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-wrap items-center gap-2 rounded-[10px] bg-surface-2 ring-1 ring-line px-3 py-2">
+      <div className="min-w-0 flex-1 basis-40">
         <div className="text-[12px] text-ink truncate flex items-center gap-1.5">
           <span className="truncate">{payer}</span>
           {/* A hand-entered line must never read as something that came off a statement. */}
@@ -695,7 +695,7 @@ function PairedRow({ a, onUnpair, busy }: { a: DealAllocation; onUnpair: (id: st
       </div>
       <span className={`text-[13px] font-medium tabular-nums ${clr}`}>{sign}{fmtAmount(a.amount)}</span>
       {sure && (
-        <span className="flex items-center gap-1.5 flex-shrink-0 text-[11.5px]">
+        <span className="flex flex-wrap items-center gap-1.5 flex-shrink-0 text-[11.5px]">
           <span className="text-muted">Off the buy, every order?</span>
           <button type="button" onClick={() => { setSure(false); onUnpair(a.id); }} disabled={busy} className="h-7 px-2 rounded-md bg-danger-bg text-danger-ink font-medium">Take off</button>
           <button type="button" onClick={() => setSure(false)} className="h-7 px-2 rounded-md text-muted hover:text-ink-2">Keep</button>

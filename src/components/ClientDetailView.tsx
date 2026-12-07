@@ -1267,7 +1267,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
 
         {/* Edit / Delete: restored after the profile redesign. Delete is a
             deliberate two-step (type-the-name) confirm to prevent data loss. */}
-        <div className="cd-actions flex items-center justify-end gap-2 flex-wrap flex-shrink-0">
+        <div data-row-fits="index.css puts .cd-actions under the name in a pane below 808px" className="cd-actions flex items-center justify-end gap-2 flex-wrap flex-shrink-0">
           <Button
             icon={<Send size={14} />}
             onClick={() => setShowSendDetails(true)}

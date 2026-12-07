@@ -474,7 +474,7 @@ function PersonLedger({ kind, id, since, onBack }: { kind: PayeeKind; id: string
         ) : (
           <div className="divide-y divide-line border-y border-line">
             {[...d.payments].reverse().map((p) => (
-              <div key={p.id} className={`py-2.5 flex items-center justify-between gap-3 ${p.undone ? "opacity-60" : ""}`}>
+              <div key={p.id} className={`py-2.5 flex flex-wrap items-center justify-between gap-3 ${p.undone ? "opacity-60" : ""}`}>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className={`text-[13px] font-medium tabular-nums text-ink ${p.undone ? "line-through" : ""}`}>{fmtAmount(p.amount)}</span>

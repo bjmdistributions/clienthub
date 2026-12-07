@@ -713,7 +713,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
       <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           {renaming != null ? (
-            <div className="flex gap-2 items-center">
+            <div className="flex flex-wrap gap-2 items-center">
               <input autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} style={WH_INPUT_BG} className={`${WH_INPUT} w-[320px]`} />
               <button onClick={async () => { if (await update({ name: renaming })) setRenaming(null); }} className={WH_BTN_PRIMARY}>Save</button>
               <button onClick={() => setRenaming(null)} className={WH_BTN_SECONDARY}>Cancel</button>
@@ -1323,7 +1323,7 @@ function SellView({ d, lines, merge, live, buy }: { d: LoadDetail; lines: LoadLi
           <div className="flex justify-between text-[12.5px] text-muted mt-1"><span>{pairCost != null ? `What the pairs cost, ${perUnit(pairCost)} a pair from the buy` : "What the pairs cost on the manifest"}</span><span className="tabular-nums">{money(orderCost)}</span></div>
           {orderTotal > 0 && orderTotal < orderCost && <p className="text-[12.5px] text-warning-ink mt-1">This order is {money(Math.round((orderCost - orderTotal) * 100) / 100)} below what the pairs cost.</p>}
           <p className="text-[12px] text-muted mt-2">{pairCost != null ? "The invoice puts this cost on its deal, at the same price a pair." : "No buy is recorded on this delivery, so no cost goes on the deal. Record what you paid on Cost and sales."} Pairs leave this delivery only when the invoice is created.</p>
-          <div className="flex gap-2 mt-3">
+          <div className="flex flex-wrap gap-2 mt-3">
             <button onClick={send} disabled={!ready} className={WH_BTN_PRIMARY}>Send to invoice</button>
             <button onClick={() => setTray(false)} className={WH_BTN_SECONDARY}>Back to picking</button>
             <button onClick={() => { void openPickList(); }} className={WH_BTN_SECONDARY}>Where to pick</button>
@@ -1346,7 +1346,7 @@ function SellView({ d, lines, merge, live, buy }: { d: LoadDetail; lines: LoadLi
         <div className={`${WH_CARD} p-4 mb-3 border-warning/40`}>
           <div className="text-[13.5px] font-semibold text-ink">Invoice {pending.reference} is saved, its pairs have not left yet</div>
           <p className="text-[12.5px] text-muted mt-0.5">The call failed after the invoice was created. Finish it so the {n0(pending.takes.reduce((a, x) => a + x.pairs, 0))} pairs come off this delivery.</p>
-          <div className="flex gap-2 mt-2">
+          <div className="flex flex-wrap gap-2 mt-2">
             <button onClick={finishPending} className={WH_BTN_PRIMARY}>Take them out now</button>
             {sureDrop
               ? <><button onClick={() => { dropPending(pending.invoice_id); setSureDrop(false); }} className={WH_BTN_SECONDARY} title="The invoice stays. Its pairs stay counted as on this delivery.">Discard it</button><button onClick={() => setSureDrop(false)} className={WH_BTN_SECONDARY}>Keep it</button></>
@@ -1360,7 +1360,7 @@ function SellView({ d, lines, merge, live, buy }: { d: LoadDetail; lines: LoadLi
           <div className="text-[12px] text-muted tabular-nums">{n0(d.stock.left)} of {n0(d.stock.received)} pairs in boxes left to sell{d.stock.unnamed > 0 ? ` · ${n0(d.stock.unnamed)} sold with no style named` : ""}</div>
           {pastBoxes > 0 && <div className="text-[12px] text-muted tabular-nums">{n0(pastBoxes)} of the picked pairs are not in a box yet</div>}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button onClick={() => setLinking(true)} disabled={!!pending} className={WH_BTN_SECONDARY}>Link an invoice</button>
           {totalPairs > 0 && (sureClear
             ? <><button onClick={() => { setPick({}); setSureClear(false); }} className={WH_BTN_SECONDARY}>Clear the pick</button><button onClick={() => setSureClear(false)} className={WH_BTN_SECONDARY}>Keep it</button></>
@@ -1442,7 +1442,7 @@ function SellView({ d, lines, merge, live, buy }: { d: LoadDetail; lines: LoadLi
         <div className={`${WH_CARD} overflow-hidden`}>
           {d.outs.map((o) => (
             <div key={o.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-line last:border-b-0">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-40">
                 <span className="text-[13px] font-medium text-ink">{o.reference || "Taken out"}</span>
                 {buyerOf[o.invoice_id] && <span className="text-[13px] text-ink-2"> · {buyerOf[o.invoice_id]}</span>}
                 <span className="text-[12px] text-muted tabular-nums"> · {n0(o.pairs)} pairs · {o.takes.length ? `${money(o.cost)} cost` : "styles not named"} · {new Date(o.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>

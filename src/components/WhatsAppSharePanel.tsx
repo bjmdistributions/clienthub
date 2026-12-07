@@ -264,7 +264,7 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
                       </div>
                     )}
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button onClick={() => addPhotos(lot)} disabled={busy} className={btnQuiet} style={{ borderColor: "var(--t-b1)" }}>
                         <Plus size={12} /> {photos.length === 0 ? "Add Photos" : "Photos"}
                       </button>

@@ -1654,7 +1654,7 @@ function InboxRow({ ib }: { ib: EmailInbox }) {
   };
   return (
     <div className="border border-line rounded-xl px-3.5 py-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <StatusDot state={st} />
           <div className="min-w-0">
@@ -2661,7 +2661,7 @@ export function EinLock({ onLocked, startAdding }: { onLocked: () => void; start
   return (
     <Field label="EIN">
       {status.locked ? (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className={`${inp} flex items-center font-mono tabular-nums ${shown ? "select-all" : "text-muted"}`}>
             {shown ?? "Locked"}
           </div>
@@ -3156,7 +3156,7 @@ function SyncTab() {
                 <span className="text-ink tabular-nums">{net.pending_push}</span>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={syncNow}
                 disabled={nBusy}
@@ -4919,7 +4919,7 @@ function StorefrontTab() {
       {cfg.enabled && cfg.url && (
         <div>
           <SectionLabel>Your public link</SectionLabel>
-          <div className="flex gap-2 mt-2">
+          <div className="flex flex-wrap gap-2 mt-2">
             <input readOnly value={cfg.url} onFocus={(e) => e.currentTarget.select()} className={inpCls} />
             <button onClick={copy} className="border border-line rounded-lg px-3 h-9 text-[12px] text-ink-2 hover:bg-surface-2 whitespace-nowrap flex items-center gap-1.5">
               {copied ? <><Check size={13} className="text-success-ink" /> Copied</> : "Copy"}
@@ -5185,7 +5185,7 @@ function CategoriesTab() {
       </p>
 
       {/* Toolbar */}
-      <div className="flex items-center gap-2 mb-3">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
         <button onClick={toggleSort} title="Toggle sort order" className={toolBtn}>
           <ArrowDownAZ size={13} className={sortDesc ? "rotate-180" : ""} />
           {sortDesc ? "Sort Z→A" : "Sort A→Z"}
@@ -5233,7 +5233,7 @@ function CategoriesTab() {
             imp.values.length === 0
               ? <div className="text-[12px] text-muted py-2">{imp.source === "sheet" ? "No category values found in the connected Sheet." : "No values found in that column."}</div>
               : <>
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between mb-2">
                     <div className="text-[12px] text-muted">{imp.values.length} distinct value{imp.values.length === 1 ? "" : "s"}, new ones are pre-selected.</div>
                     <div className="flex gap-3 text-[12px]">
                       <button className="text-accent" onClick={() => setImp({ ...imp, chosen: Object.fromEntries(imp.values.map((v) => [v, true])) })}>All</button>
@@ -6293,7 +6293,7 @@ function PeoplePanel() {
               </td>
               <td className="px-4 py-3 text-right">
                 {u.id === me ? <span className="text-[12px] text-muted">You</span>
-                  : <div className="flex items-center gap-3 justify-end">
+                  : <div className="flex flex-wrap items-center gap-3 justify-end">
                       {u.status === "active"
                         ? <button onClick={() => setStatus(u.id, "suspended")} className="text-[12px] text-danger-ink font-medium">Suspend</button>
                         : <button onClick={() => setStatus(u.id, "active")} className="text-[12px] text-accent font-medium">Reactivate</button>}
@@ -6654,7 +6654,7 @@ function BillingTab() {
         </div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button onClick={save} disabled={busy || !showKeys || !pk || !sk} className="bg-accent hover:bg-accent-hover text-on-accent px-4 h-9 rounded-lg text-[13px] font-medium disabled:opacity-40">Save keys</button>
         {config?.configured && (
           <button onClick={async () => { await api.deleteStripeKeys(); setPk(""); setSk(""); setWh(""); load(); }} className="text-[12px] text-danger-ink hover:text-danger-ink">Clear keys</button>

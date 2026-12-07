@@ -509,7 +509,7 @@ function Overview({ leads, count, filter, shownList, list, onFilter, onSettings 
             {Math.round(shown)} of {total} emailed
             <span className="text-muted font-normal text-[15px] tracking-normal"> {total ? `${Math.round((emailed / total) * 100)}%` : ""}</span>
           </h2>
-          <div className="flex items-center gap-4 text-[12.5px] text-muted tabular-nums">
+          <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-muted tabular-nums">
             {(count.failed ?? 0) > 0 && (
               <button className={`ui-link !text-[12.5px] !text-danger-ink ${filter === "failed" ? "" : "!no-underline"}`} onClick={() => onFilter("failed")}>
                 {count.failed} failed to send
@@ -1049,7 +1049,7 @@ function EmailPane({ r, settings, onAnswer, onSent, onOpenLead, onSettings }: {
             )}
           </div>
           <div className="px-4 py-2.5 border-t border-line flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-muted min-w-0 flex-1">{sender} Their email is quoted under yours.</span>
+            <span className="text-[12px] text-muted min-w-0 flex-1 basis-40">{sender} Their email is quoted under yours.</span>
             <button className={ghost} onClick={() => setDraft(null)}>Discard</button>
             <button className={solid} disabled={busy} onClick={send}><Reply size={14} /> Send</button>
           </div>
@@ -1173,7 +1173,7 @@ function LeadDrawer({ id, today, mayAddSupplier, onClose, onChanged, onEdit, onE
               {/* R-643: the supplier it became, and Converted once a deal with them has closed. */}
               {l.supplier_id && (
                 <div className="mt-3 rounded-xl border border-line px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <div className="min-w-0 flex-1 text-[13px] text-ink-2">
+                  <div className="min-w-0 flex-1 basis-40 text-[13px] text-ink-2">
                     In Suppliers as <span className="font-medium text-ink">{l.supplier_name || "a supplier"}</span>
                   </div>
                   {l.status === "converted"

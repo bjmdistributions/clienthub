@@ -685,7 +685,7 @@ export function RemoveBuy({ id, onRemoved }: { id: string; onRemoved: () => void
   return (
     <div className="flex justify-end">
       {sure ? (
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           <span className="text-[12.5px] text-muted">Remove this buy? Nothing is on it yet.</span>
           <button onClick={async () => { try { await api.archiveWarehouseBuy(id); onRemoved(); } catch (e) { toast(String(e), "error"); } }} className={WH_BTN_PRIMARY}>Remove it</button>
           <button onClick={() => setSure(false)} className={WH_BTN_SECONDARY}>Keep it</button>

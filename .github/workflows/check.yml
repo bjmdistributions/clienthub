@@ -68,6 +68,12 @@ jobs:
       - name: No new raw hex colours
         run: bash scripts/check-hex-colours.sh
 
+      # R-733: a row that puts words beside two or more worded buttons must be able
+      # to wrap, or the title is cut to "B..." in a narrow panel. The pre-push hook
+      # runs it too; `node scripts/check-crushed-rows.mjs --fix` repairs a finding.
+      - name: No title crushed beside buttons
+        run: node scripts/check-crushed-rows.mjs
+
   rust:
     # windows-latest, not ubuntu. This tree has only ever been compiled on Windows
     # and macOS (release.yml's matrix), and the desktop deps that reach the OS —

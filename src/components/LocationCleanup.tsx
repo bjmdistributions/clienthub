@@ -184,7 +184,7 @@ export default function LocationCleanup({ onClose, onDone }: { onClose: () => vo
         </div>
 
         {!!rows?.length && !done && (
-          <div className="border-t border-line px-5 py-3.5 flex items-center justify-between gap-4">
+          <div className="border-t border-line px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
             <div className="text-[11.5px] text-muted">
               {changes.length === 0
                 ? "Nothing changed yet."

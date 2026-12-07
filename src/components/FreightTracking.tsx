@@ -331,7 +331,7 @@ function LooseRow({ s, onChange }: { s: Shipment; onChange: () => void }) {
 
   return (
     <div className="px-2 py-3 flex items-center gap-3 flex-wrap rounded-lg transition-colors duration-[130ms] hover:bg-surface-2" style={{ boxShadow: "inset 0 1px 0 rgb(var(--c-line))" }}>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-40">
         <div className="flex items-center gap-2 flex-wrap text-[14px]">
           <StatusPill tone={st.tone}>{st.label}</StatusPill>
           <span className="text-ink font-medium tabular-nums">{refsLine(s)}</span>
@@ -341,7 +341,7 @@ function LooseRow({ s, onChange }: { s: Shipment; onChange: () => void }) {
           {[route(s), s.last_update_at && `updated ${fmtWhen(s.last_update_at)}`].filter(Boolean).join(" · ")}
         </div>
       </div>
-      <div className="flex items-center gap-1.5 flex-shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
         <div className="flex flex-col">
           <select value={pick} onChange={(e) => setPick(e.target.value)}
             className="h-8 w-60 max-w-full px-2 border border-line-3 rounded-lg text-[13px] bg-transparent text-ink focus:outline-none focus:border-ink">

@@ -120,9 +120,9 @@ function Found({ cands, admin, onTrack, onIgnore }: {
           const pays = c.payments ?? [];
           return (
             <div key={id} className="py-3 min-w-0 border-t border-line">
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex flex-wrap items-center gap-3 min-w-0">
                 <BillLogo name={c.name} size={36} />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-40">
                   <div className="text-[14px] font-medium text-ink truncate">{c.name}</div>
                   <div className="ui-note">{c.why}</div>
                   {pays.length > 0 && (

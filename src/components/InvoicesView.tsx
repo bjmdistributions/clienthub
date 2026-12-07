@@ -1148,7 +1148,7 @@ function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]
               </span>
               <span className="text-muted">From {buy.name}. It goes on this order's deal, never on the invoice.</span>
               {typingCost ? (
-                <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex flex-wrap items-center gap-1.5">
                   <NumberInput value={buyGoods} onValue={(v) => setBuyCost(v)} autoFocus
                     className="w-28 h-8 px-2 border border-line rounded-lg text-[13px] tabular-nums bg-surface focus:outline-none focus:border-ink" />
                   <button type="button" onClick={() => setTypingCost(false)} className="text-[12.5px] text-ink">Done</button>
@@ -1369,7 +1369,7 @@ function InvoiceEditForm2({ invoice, onCancel, onSaved }: { invoice: Invoice; on
         </Field>
       </div>
 
-      <div className="flex justify-between items-center py-3 border-t border-line mt-4">
+      <div className="flex flex-wrap justify-between items-center py-3 border-t border-line mt-4">
         <div className="text-[14px] text-muted">Total: <span className="font-medium text-ink">{fmtAmount(total)}</span></div>
         <div className="flex gap-3">
           <button onClick={onCancel} className="px-4 h-9 rounded-lg text-[13px] text-muted hover:bg-surface-3 transition-colors duration-150">Cancel</button>
@@ -1613,7 +1613,7 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
             </div>
           ) : (
             <>
-              <div className="flex gap-2.5">
+              <div className="flex flex-wrap gap-2.5">
                 <button onClick={onResend} title={invoice.sent_at ? "Resend invoice" : "Send invoice"}
                   className="ui-btn flex-1">
                   <Send size={13} /> {invoice.sent_at ? "Resend" : "Send"}

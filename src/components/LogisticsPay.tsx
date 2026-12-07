@@ -826,7 +826,7 @@ export function LogisticsPayTrackerPanel() {
                   {p ? ` · paid ${fmtDay(p.paid_at || p.created_at.slice(0, 10))}${p.method ? ` by ${p.method}` : ""}` : ""}
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <span className="text-[16px] font-medium tabular-nums text-ink">{fmtAmount(d.total)}</span>
                 {d.status === "due" && d.total > 0.005 && d.pay_date === earliestUnpaid && (
                   <button type="button" onClick={() => record(d)} disabled={busy === d.pay_date}

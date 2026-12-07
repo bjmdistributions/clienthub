@@ -4129,7 +4129,7 @@ export default function FinancialsView() {
                 )}
               </div>
 
-              <div className="px-5 py-4 border-t border-line flex items-center justify-end gap-2">
+              <div className="px-5 py-4 border-t border-line flex flex-wrap items-center justify-end gap-2">
                 {dedupeDone ? (
                   <button onClick={() => setDedupe(null)} className="ui-btn ui-btn-ink">Done</button>
                 ) : (
@@ -4580,9 +4580,9 @@ export default function FinancialsView() {
             {plaidItems.length > 0 && (
               <div className="border border-line-2 rounded-lg divide-y divide-line-2 overflow-hidden">
                 {plaidItems.map((it) => (
-                  <div key={it.id} className="flex items-center gap-3 px-3 py-2 min-w-0">
+                  <div key={it.id} className="flex flex-wrap items-center gap-3 px-3 py-2 min-w-0">
                     <Landmark size={14} className="text-muted flex-shrink-0" strokeWidth={1.75} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-40">
                       <div className="text-[12px] font-medium text-ink truncate">{it.institution}</div>
                       <div className="text-[11px] text-muted tabular-nums">
                         {it.account_count} account{it.account_count === 1 ? "" : "s"}

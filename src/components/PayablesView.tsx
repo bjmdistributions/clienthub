@@ -256,9 +256,9 @@ export default function PayablesView() {
                 : (it.invoice_number ? `#${it.invoice_number}` : "Unlinked cost");
               return (
                 <div key={key} className={`px-5 py-3 hover:bg-surface-2/40 transition-colors ${it.committed ? "" : "opacity-60"}`}>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span className="w-1.5 h-9 rounded-full flex-shrink-0" style={{ background: meta?.color || "var(--c-line-3)" }} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-40">
                       <div className="flex items-center gap-2">
                         <span className="text-[13px] font-semibold text-ink truncate">{it.payee || "(unnamed)"}</span>
                         {!it.committed && (
@@ -308,9 +308,9 @@ export default function PayablesView() {
                     ? (it.invoice_number ? `${it.client_name} · #${it.invoice_number}` : it.client_name)
                     : (it.invoice_number ? `#${it.invoice_number}` : "Unlinked cost");
                   return (
-                    <div key={`${it.booking_id ?? it.deal_flow_id}-${i}`} className={`px-5 py-3 flex items-center gap-3 hover:bg-surface-2/40 transition-colors ${it.committed ? "" : "opacity-60"}`}>
+                    <div key={`${it.booking_id ?? it.deal_flow_id}-${i}`} className={`px-5 py-3 flex flex-wrap items-center gap-3 hover:bg-surface-2/40 transition-colors ${it.committed ? "" : "opacity-60"}`}>
                       <span className="w-1.5 h-9 rounded-full flex-shrink-0" style={{ background: meta?.color || "var(--c-line-3)" }} />
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 basis-40">
                         <div className="flex items-center gap-2">
                           {it.load_number && <span className="font-mono text-[12px] text-muted flex-shrink-0">{it.load_number}</span>}
                           <span className="text-[13px] font-semibold text-ink truncate">{it.payee || "Shipping"}</span>

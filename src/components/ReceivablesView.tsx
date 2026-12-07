@@ -299,9 +299,9 @@ function ChaseList({ items, lastContact, onRecord }: {
         const due = dueWords(it);
         const canDrill = !!it.deal_flow_id;
         return (
-          <div key={it.invoice_id} className={`flex items-center gap-3 px-5 py-3 hover:bg-surface-2/40 transition-colors ${it.committed ? "" : "opacity-60"}`}>
+          <div key={it.invoice_id} className={`flex flex-wrap items-center gap-3 px-5 py-3 hover:bg-surface-2/40 transition-colors ${it.committed ? "" : "opacity-60"}`}>
             <span className="w-1.5 h-9 rounded-full flex-shrink-0" style={{ background: meta?.color || "var(--c-line-3)" }} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-40">
               <div className="flex items-center gap-2">
                 <span className="text-[13px] font-semibold text-ink truncate">{it.client_name}</span>
                 {!it.committed && (

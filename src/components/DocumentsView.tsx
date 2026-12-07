@@ -187,9 +187,9 @@ export default function DocumentsView() {
             const ein = s.key === "ein_letter";
             const typed = !d && ein && einSaved;
             return (
-              <div key={s.key} className={`flex items-center gap-3 min-h-[56px] py-2 px-1 min-w-0 ${i > 0 ? "border-t border-line" : ""} ${i === 1 ? "xl:border-t-0" : ""}`}>
+              <div key={s.key} className={`flex flex-wrap items-center gap-3 min-h-[56px] py-2 px-1 min-w-0 ${i > 0 ? "border-t border-line" : ""} ${i === 1 ? "xl:border-t-0" : ""}`}>
                 {d || typed ? <Check size={16} className="flex-shrink-0 text-success-ink" /> : <FileText size={16} className="flex-shrink-0 text-faint" />}
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 basis-40 min-w-0">
                   <div className="truncate text-[14px] font-medium text-ink">{s.label}</div>
                   <div className="truncate text-[12px] text-muted">
                     {d ? d.title : typed ? "EIN typed in, no letter on file" : ein ? "No letter? Type the number instead. " + s.hint : s.hint}
@@ -244,7 +244,7 @@ export default function DocumentsView() {
                 const ex = expiryState(d.expires_on);
                 const Icon = v?.mime.startsWith("image/") ? ImageIcon : FileText;
                 return (
-                  <div key={d.id} className={`flex items-center gap-3 px-1 py-2.5 min-w-0 rounded-lg hover:bg-surface-2 transition-colors duration-150 ${i > 0 ? "border-t border-line" : ""}`}>
+                  <div key={d.id} className={`flex flex-wrap items-center gap-3 px-1 py-2.5 min-w-0 rounded-lg hover:bg-surface-2 transition-colors duration-150 ${i > 0 ? "border-t border-line" : ""}`}>
                     <Icon size={16} className="flex-shrink-0 text-muted" />
                     <button onClick={() => setDetails(d)} className="min-w-0 flex-1 text-left">
                       <div className="flex items-center gap-2 min-w-0">
@@ -256,7 +256,7 @@ export default function DocumentsView() {
                         {!ex.tone && ex.text ? ` · ${ex.text}` : ""}
                       </div>
                     </button>
-                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {d.archived ? (
                         <Button variant="ink" size="sm" icon={<RotateCcw size={12} />} onClick={() => setArchived(d, false)}>Restore</Button>
                       ) : (

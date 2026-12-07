@@ -106,8 +106,8 @@ export default function RenewalsView() {
       ) : items !== null && (
         <div className="divide-y divide-line border-t border-line">
           {list.map((a) => (
-            <div key={a.id} className="flex items-center gap-3 px-3 py-3 min-w-0 hover:bg-surface-2 transition-colors duration-150">
-              <div className="min-w-0 flex-1">
+            <div key={a.id} className="flex flex-wrap items-center gap-3 px-3 py-3 min-w-0 hover:bg-surface-2 transition-colors duration-150">
+              <div className="min-w-0 flex-1 basis-40">
                 <div className="text-[14px] font-medium text-ink truncate" title={renewalTitle(a)}>{renewalTitle(a)}</div>
                 <div className="text-[11.5px] text-muted truncate">{sinceRenewed(a.entity_id ? renewed.get(a.entity_id) : null, a.created_at, today)}</div>
               </div>

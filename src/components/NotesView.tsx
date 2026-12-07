@@ -408,7 +408,7 @@ export default function NotesView({ me }: { me: string }) {
                     style={{ fontSize: `${(13.5 * fontScale(n)).toFixed(1)}px`, lineHeight: 1.5,
                              cursor: locker ? "not-allowed" : "text", opacity: locker ? 0.7 : 1 }} />
                   {confirming ? (
-                    <div className="flex items-center justify-between gap-1.5 flex-none px-2 py-1 bg-surface-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 flex-none px-2 py-1 bg-surface-2">
                       <span className="text-[12.5px] font-medium text-ink">Delete this note?</span>
                       <span className="flex gap-1.5">
                         <Button size="sm" onClick={() => setConfirmId(null)}>Cancel</Button>

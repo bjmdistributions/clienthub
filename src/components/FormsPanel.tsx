@@ -175,12 +175,12 @@ export function FormsPanel() {
       {forms.length === 0 ? (
         <p className="text-muted text-[13px] bg-surface border border-line rounded-xl p-6 text-center">No forms yet.</p>
       ) : forms.map((f) => (
-        <div key={f.id} className="border-t border-line pt-4 flex items-center justify-between gap-3">
+        <div key={f.id} className="border-t border-line pt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[14px] font-medium text-ink truncate">{f.name || f.title}{!f.active && <span className="ml-2 text-[12px] text-muted">(inactive)</span>}</div>
             <div className="text-[12px] text-accent truncate">ecliptr.app/f/{f.id.slice(0, 10)}…</div>
           </div>
-          <div className="flex gap-2 flex-shrink-0">
+          <div className="flex gap-2 flex-wrap">
             <button onClick={() => copy(f.id)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">{copied === f.id ? "Copied" : "Copy link"}</button>
             <button onClick={() => openEdit(f)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">Edit</button>
             <button onClick={() => remove(f.id)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">Delete</button>

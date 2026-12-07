@@ -218,7 +218,7 @@ export default function PersonalView() {
             </section>
           </div>
           <section className="pt-6 min-w-0">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
               <h4 className="text-[13px] font-medium text-ink">Transactions</h4>
               {cat && !toSort && (
                 <button onClick={() => setCat(null)} className="ui-btn ui-btn-sm">{categoryName(cat)}, show all</button>

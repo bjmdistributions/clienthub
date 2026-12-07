@@ -362,7 +362,7 @@ function PlaceAsk({ n, full, busy, recent, onSave, onSkip, onCancel }: { n: numb
         <input autoFocus value={v} maxLength={40} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && v.trim()) onSave(v.trim()); }} placeholder="For example A3" style={WH_INPUT_BG} className={`${WH_INPUT} h-11 w-56 text-[16px]`} />
         {recent.map((l) => <button key={l} onClick={() => onSave(l)} disabled={busy} className={`${WH_BTN_SECONDARY} h-11 text-[14px]`}>{l}</button>)}
       </div>
-      <div className="flex gap-2 mt-3">
+      <div className="flex flex-wrap gap-2 mt-3">
         <button onClick={() => onSave(v.trim())} disabled={busy || !v.trim()} className={WH_BTN_PRIMARY}>{full ? "Save, start the next pallet" : "Save"}</button>
         <button onClick={onSkip} disabled={busy} className={WH_BTN_SECONDARY}>{full ? "Skip the place" : "Skip"}</button>
         {onCancel && <button onClick={onCancel} className={WH_BTN_SECONDARY}>Cancel</button>}

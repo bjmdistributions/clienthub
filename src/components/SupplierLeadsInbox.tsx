@@ -249,7 +249,7 @@ function LeadPane({ l, settings, onAnswer, onSent, onSignature }: {
             )}
           </div>
           <div className="px-4 py-2.5 border-t border-line flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-muted min-w-0 flex-1">{sender} {lastIn ? "Their last email is quoted under yours." : "What they sent the form is quoted under yours."}</span>
+            <span className="text-[12px] text-muted min-w-0 flex-1 basis-40">{sender} {lastIn ? "Their last email is quoted under yours." : "What they sent the form is quoted under yours."}</span>
             <button className={ghost} onClick={() => setDraft(null)}>Discard</button>
             <button className={solid} disabled={busy} onClick={send}><Reply size={14} /> Send</button>
           </div>

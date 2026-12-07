@@ -233,7 +233,7 @@ export default function AccountStatement({ account, name, card, onClose, onOpenR
                 return (
                   <section key={d.date} className="min-w-0">
                     <div className="flex items-center gap-3 pt-3 pb-1.5 border-b border-line min-w-0 flex-wrap">
-                      <span className="min-w-0 flex-1 text-[13px] font-medium text-ink whitespace-nowrap">{longDay(d.date)}</span>
+                      <span className="min-w-0 flex-1 basis-40 text-[13px] font-medium text-ink whitespace-nowrap">{longDay(d.date)}</span>
                       {p && (ok
                         ? <StatusPill tone="success" title={p.source === "you" ? "You checked this day" : "The ending balance of a statement you imported"}>{card ? "Card company" : "Bank"} agrees</StatusPill>
                         : <StatusPill tone="danger" title={p.source === "you" ? "You checked this day" : "The ending balance of a statement you imported"}>

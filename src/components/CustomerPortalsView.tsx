@@ -294,7 +294,7 @@ function BulkInvite({ eligible, onClose, onSent }: { eligible: CustomerPortalEli
           </div>
           <button onClick={onClose} className="ui-ib" aria-label="Close"><X size={18} /></button>
         </div>
-        <div className="flex items-center gap-4 px-5 py-2.5 border-b border-line-2 text-[13px]">
+        <div className="flex flex-wrap items-center gap-4 px-5 py-2.5 border-b border-line-2 text-[13px]">
           <button onClick={() => setChosen(new Set(selectable.map((e) => e.client_id)))} className="ui-link">Select all</button>
           <button onClick={() => setChosen(new Set())} className="ui-link">Select none</button>
           <span className="ml-auto text-muted">{chosen.size} selected</span>

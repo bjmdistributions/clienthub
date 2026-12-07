@@ -510,7 +510,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
   return (
     <>
       <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[60] bg-surface-2 flex flex-col">
-        <header className="flex items-center gap-4 px-6 h-16 border-b border-line bg-surface flex-shrink-0">
+        <header className="flex flex-wrap items-center gap-4 px-6 min-h-[64px] py-2 border-b border-line bg-surface flex-shrink-0">
           <button type="button" onClick={close} title="Close" aria-label="Close"
             className="p-1.5 rounded-lg text-muted hover:text-ink hover:bg-surface-3 transition-colors duration-150"><X size={18} /></button>
           <div className="min-w-0">
@@ -519,7 +519,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
               {subtitle.filter(Boolean).join(" · ")}
             </p>
           </div>
-          <div className="ml-auto flex items-center gap-3 flex-shrink-0">
+          <div className="ml-auto flex flex-wrap items-center gap-3 flex-shrink-0">
             {!moving && ready && (
               <span className="hidden lg:inline text-[12px] text-muted">{busy === "save" ? "Saving..." : dirty ? "Changes not saved" : savedLine}</span>
             )}
@@ -574,7 +574,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                 <>
                   {offerDeal && (
                     <div className="rounded-xl border border-line bg-surface px-5 py-4 flex items-start gap-4 flex-wrap">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 basis-40 space-y-1">
                         <div className="text-[14px] font-medium text-ink">{kind === "buy" ? "Fill in the supplier on this buy and your address?" : "Fill in the supplier and buyer on this deal?"}</div>
                         {dealPickup && <div className="text-[12.5px] text-ink-2 truncate"><span className="text-muted">Pickup</span> {dealPickup.name}, {dealPickup.address}</div>}
                         {dealDelivery && <div className="text-[12.5px] text-ink-2 truncate"><span className="text-muted">Delivery</span> {dealDelivery.name}, {dealDelivery.address}</div>}

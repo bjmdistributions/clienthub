@@ -320,7 +320,7 @@ export default function DealShipping({ flow, onReload, locked, onAdvance, dealPa
                   quotes.length > 0 && `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"} with logistics.`,
                 ].filter(Boolean).join(" ")}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {live.length > 0 && (
                 <button type="button" onClick={addTruck}
                   className="flex items-center gap-1.5 px-3 h-8 rounded-lg border border-line text-[12px] text-ink-2 hover:bg-surface-2 whitespace-nowrap">

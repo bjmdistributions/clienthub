@@ -807,7 +807,7 @@ function MapEditor({ layout, layouts, items, dirty, onSaved, onEdit, onRemove, o
           <div className="flex items-center gap-2 flex-wrap">
             <button onClick={openForm} className={WH_BTN_SECONDARY}><Pencil size={13} /> Rows and size</button>
             {!layout.archived && (confirmRemove ? (
-              <span className="inline-flex items-center gap-2 text-[12.5px] text-ink-2">
+              <span className="inline-flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
                 Remove {layout.name}?
                 <button onClick={() => { setConfirmRemove(false); void send().then(onRemove); }} className={WH_BTN_PRIMARY}>Remove</button>
                 <button onClick={() => setConfirmRemove(false)} className={WH_BTN_SECONDARY}>Keep</button>
@@ -834,7 +834,7 @@ function MapEditor({ layout, layouts, items, dirty, onSaved, onEdit, onRemove, o
               </span>
             ))}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] text-muted">Colour</span>
             <Seg value={colorBy} onChange={setColorBy} options={[{ key: "fill", label: "How full" }, { key: "team", label: "Team" }]} />
             {floor && <button onClick={() => setView({ ...view, rot: (view.rot + 1) % 4 })} className={ICON_BTN} title="Turn the map a quarter"><RotateCw size={13} /> Turn</button>}
