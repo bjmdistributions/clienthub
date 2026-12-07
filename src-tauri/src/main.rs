@@ -16,6 +16,7 @@ mod bank_learn;
 mod bank_import;
 mod bills;
 mod brief_mail;
+mod inbox_push;
 mod bills_core;
 // R-566 mass edit of lots (byte-identical in clienthub-api).
 mod lot_bulk;
@@ -634,6 +635,25 @@ fn main() {
                         Ok(n) => tracing::info!("brief mail: {n} inbox(es) checked"),
                         Err(e) => tracing::warn!("brief mail: {e}"),
                     }
+                }
+            });
+
+            // R-728: the phone's Inbox. Every two minutes (the first a minute after startup), mail this desktop has
+            // read and not yet sent goes to the server, which never reads mail itself. Every half hour it reports
+            // even with nothing new, so the phone can say when this computer last checked in.
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(120));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut tick: u32 = 0;
+                loop {
+                    interval.tick().await;
+                    match inbox_push::push(tick % 15 == 0).await {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!("inbox push: {n} message(s) sent for the phone"),
+                        Err(e) => tracing::warn!("inbox push: {e}"),
+                    }
+                    tick = tick.wrapping_add(1);
                 }
             });
 
