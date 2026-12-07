@@ -478,6 +478,12 @@ pub fn clear(floor_id: &str, at: &str, pallets: &[FloorPallet], before: Option<C
     out
 }
 
+/// R-732: a pallet a tidy-up takes off the map: nothing is on it, and it was not drawn in a row ("A3"). A pallet with
+/// a box, loose pairs or stock on it stays, and so does every pallet he drew.
+pub fn spare(p: &FloorPallet) -> bool {
+    p.boxes == 0 && p.loose == 0 && p.pairs == 0 && row_of(&p.location).is_none()
+}
+
 /// Whether a clear still keeps this pallet off the map: it is in one and stands exactly where it stood then. A pallet
 /// placed, moved or taken off the plan since shows again.
 pub fn hidden_by(clears: &[Cleared], p: &FloorPallet) -> bool {
@@ -491,6 +497,17 @@ pub fn hidden_by(clears: &[Cleared], p: &FloorPallet) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r732_only_an_empty_pallet_he_did_not_draw_is_spare() {
+        let p = |location: &str, boxes: usize, loose: i64, pairs: i64| FloorPallet { location: location.into(), boxes, loose, pairs, ..Default::default() };
+        assert!(spare(&p("", 0, 0, 0)));
+        assert!(spare(&p("by the door", 0, 0, 0)));
+        assert!(!spare(&p("A3", 0, 0, 0)), "a pallet drawn in a row stays");
+        assert!(!spare(&p("", 1, 0, 0)), "an empty box is still something on it");
+        assert!(!spare(&p("", 0, 4, 4)));
+        assert!(!spare(&p("", 0, 0, 12)));
+    }
 
     #[test]
     fn r648_a_clear_hides_the_building_and_the_tray_until_a_pallet_is_placed_again() {
