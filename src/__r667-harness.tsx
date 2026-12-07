@@ -17,6 +17,9 @@ const acct = (key: string, institution: string, name: string, mask: string, type
 const ACCOUNTS = [
   acct("a1", "Harbor Bank", "Business Checking", "1182", "depository", 18240.35, -412.5),
   acct("a2", "Northfield Card", "Business Rewards", "7731", "credit", -2310.4, 0),
+  // R-731: accounts another computer checks, whose words are the longest the last column holds.
+  { ...acct("a3", "Harbor Bank", "Savings", "4410", "depository", 35.19, 0), drift: null, available: 35.19, checked_on: "Windows PC (FRONT-DESK)" },
+  { ...acct("a4", "Northfield Card", "Travel Card", "9034", "credit", -1042.89, 0), drift: null, limit: 6000, checked_on: "Windows PC (FRONT-DESK)" },
 ];
 
 const day = (n: number) => { const x = new Date(); x.setDate(x.getDate() - n); return x.toISOString().slice(0, 10); };
@@ -76,6 +79,7 @@ function statement(account: string, card: boolean) {
   switch (cmd) {
     case "bank_balances": return { last_sync: new Date().toISOString(), reserve_key: "", accounts: ACCOUNTS };
     case "bank_branding": return { pi_a: { logo: null, color: "teal" } };
+    case "account_looks": return {};
     case "account_statement": return statement(args.account, args.card);
     case "account_statement_mark": {
       const mine = (marks[args.account] ??= {});

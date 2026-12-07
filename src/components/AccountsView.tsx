@@ -156,7 +156,9 @@ function AccountRow({ a, look, check, onEdit, onFix, onStatement, children }: {
   const kind = credit ? "" : a.subtype ? cap(a.subtype) : loan ? "Loan" : "Account";
   const availNow = !credit && a.available !== null && a.available !== undefined ? a.available : null;
   const red = needsALook(check);
-  const quiet = "inline-flex items-center gap-1 text-[12px] text-muted whitespace-nowrap";
+  // R-731: the words wrap inside their own column. Kept on one line, a long one ("Checked on your Windows PC (JACK-PC)")
+  // ran left out of the column and was printed over the balance.
+  const quiet = "inline-flex items-center gap-1 min-w-0 text-right text-[12px] leading-snug text-muted [&>svg]:flex-shrink-0";
   return (
     <div className="py-3.5 border-t border-line">
       <div className={COLS}>
