@@ -5,7 +5,7 @@ import { queryText } from "./logisticsCarriers";
 import { bolPdfPath } from "./logisticsBols";
 import type { ImportResult, LayoutInput, Mapping, SheetRead, WarehouseInput, WarehouseItem, WarehouseLayout, WhChange, WhShort } from "./warehouse";
 import type { Capacity, FitRequest, FitResult, FitType, NewPallet, PalletLine, PalletSpec, WarehousePallet } from "./palletFit";
-import type { CaseLine, LoadDetail, LoadLine, LoadSummary, ManifestRead, NewLine, PickPlan, PicturesAdded } from "./deliveries";
+import type { CaseLine, LineEdit, LoadDetail, LoadLine, LoadSummary, ManifestRead, NewLine, PickPlan, PicturesAdded } from "./deliveries";
 import type { ItemCode, Resolved } from "./receive";
 import type { Floor, FloorList, FloorShape, PalletSpot } from "./floor";
 import type { BuyTake } from "./buyPay";
@@ -4531,7 +4531,7 @@ export interface CountInventoryAnswer { made: number; added: number; taken_back:
 export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number }
 export interface StockProduct {
   name: string; lot_id: string; listing: string; unit_price: number; photo: string; qty: number; boxes: number;
-  variants: { label: string; qty: number; places: StockPlace[] }[];
+  variants: { label: string; qty: number; places: StockPlace[]; /** R-740: its SKU from the load, "" when none. */ sku?: string }[];
 }
 export interface WarehouseStock { products: StockProduct[]; older: { name: string; kind: string; units: number }[]; units: number; boxes: number }
 
@@ -4802,6 +4802,10 @@ export const api = {
   updateWarehouseLoad: (id: string, patch: { name?: string; notes?: string; archived?: boolean; unit?: "pairs" | "units" }) =>
     invoke<LoadDetail>("update_warehouse_load", { id, name: patch.name ?? null, notes: patch.notes ?? null, archived: patch.archived ?? null, unit: patch.unit ?? null }),
   addWarehouseLoadLine: (id: string, line: NewLine) => invoke<LoadDetail>("add_warehouse_load_line", { id, line }),
+  /** R-740: the product panel's save: a line's SKU, name, colour, cost, retail price and which pictures it keeps. */
+  updateWarehouseLoadLine: (id: string, lineId: string, edit: LineEdit) => invoke<LoadDetail>("update_warehouse_load_line", { id, lineId, edit }),
+  /** R-740: pictures put on one product from files on this computer. */
+  addLoadLinePictures: (id: string, lineId: string, paths: string[]) => invoke<LoadDetail>("add_load_line_pictures", { id, lineId, paths }),
   /** A new case (with `copies` identical ones), or a change to one saved when caseId is given. Answers without the lines.
    *  R-568: `unmatched` is the units scanned whose barcode is not matched yet; with `create`, caseId names a box this
    *  computer chose (made when it is not there yet, so a save sent again lands once); `nextId` also makes the next box, empty. */

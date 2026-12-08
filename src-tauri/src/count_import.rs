@@ -424,7 +424,9 @@ pub async fn count_inventory(load_id: String, plan: Option<Plan>, leave_out: Opt
         cols.insert("asking_price".into(), json!(0.0));
         cols.insert("status".into(), json!("available"));
         cols.insert("price_type".into(), json!("per_unit"));
-        cols.insert("photos_json".into(), json!("[]"));
+        // R-740: the pictures put on its products on the load come with it, as the lot's own copies.
+        let photos = lot_photos(&l.lines, &p, &lot_id);
+        cols.insert("photos_json".into(), json!(serde_json::to_string(&photos).unwrap_or_else(|_| "[]".into())));
         cols.insert("notes".into(), Value::Null);
         cols.insert("supplier".into(), Value::Null);
         cols.insert("location".into(), Value::Null);
@@ -438,6 +440,35 @@ pub async fn count_inventory(load_id: String, plan: Option<Plan>, leave_out: Opt
         made += 1;
     }
     Ok(json!({ "made": made, "added": added, "taken_back": taken_back, "lots": ids }))
+}
+
+/// R-740: a new Inventory product's photos: every picture put on the load's lines it is made of, each once, eight
+/// at most, copied into the lot's own folder (a lot's photos are its own files: taking one off a lot must never
+/// take it off the load) and queued for the server like any lot photo. A picture not on this computer yet is left.
+fn lot_photos(lines: &[cc::LoadLine], p: &Product, lot_id: &str) -> Vec<String> {
+    let base = crate::db::app_data_dir().join("sync");
+    let mut from: Vec<String> = Vec::new();
+    for it in &p.items {
+        for rel in lines.iter().find(|l| l.id == it.line_id).map(|l| l.pictures()).unwrap_or_default() {
+            if !from.contains(&rel) && from.len() < cc::MAX_LINE_PICTURES {
+                from.push(rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for rel in from {
+        let ext = rel.rsplit('.').next().unwrap_or("jpg").to_string();
+        let to = format!("media/inventory/{lot_id}/photos/photo_{}.{ext}", uuid::Uuid::new_v4().simple());
+        let dest = base.join(&to);
+        if let Some(dir) = dest.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::copy(base.join(&rel), &dest).is_ok() {
+            crate::netsync::media_enqueue(lot_id, &to, "photo");
+            out.push(to);
+        }
+    }
+    out
 }
 
 /// Warehouse > Stock: everything held, by product and variant, with where it stands.
@@ -470,8 +501,10 @@ pub async fn warehouse_stock() -> Result<Value, String> {
         for c in &cs {
             let place = recs.iter().find(|r| r.number == c.pallet).map(|r| r.location.clone()).unwrap_or_default();
             for x in &c.contents {
-                let what = l.lines.iter().find(|ln| ln.id == x.line_id).map(|ln| ln.style.clone()).unwrap_or_default();
-                boxes.push(StockBox { load_id: lid.clone(), load_name: l.head.name.clone(), line_id: x.line_id.clone(), what, pallet: c.pallet, place: place.clone(), qty: x.pairs });
+                let ln = l.lines.iter().find(|ln| ln.id == x.line_id);
+                let what = ln.map(|ln| ln.style.clone()).unwrap_or_default();
+                let (sku, photo) = ln.map(|ln| (ln.sku.clone(), ln.image.clone())).unwrap_or_default();
+                boxes.push(StockBox { load_id: lid.clone(), load_name: l.head.name.clone(), line_id: x.line_id.clone(), what, pallet: c.pallet, place: place.clone(), qty: x.pairs, sku, photo });
             }
         }
     }

@@ -38,7 +38,7 @@ export default function WarehouseStock() {
   if (!stock) return <div className="h-[120px] bg-surface-2 rounded-xl animate-pulse" />;
   const term = q.trim().toLowerCase();
   const shown = term
-    ? stock.products.filter((p) => p.name.toLowerCase().includes(term) || p.variants.some((v) => v.label.toLowerCase().includes(term)))
+    ? stock.products.filter((p) => p.name.toLowerCase().includes(term) || p.variants.some((v) => v.label.toLowerCase().includes(term) || (v.sku ?? "").toLowerCase().includes(term)))
     : stock.products;
   const older = term ? stock.older.filter((o) => o.name.toLowerCase().includes(term)) : stock.older;
   if (stock.products.length === 0 && stock.older.length === 0) {
@@ -63,7 +63,7 @@ export default function WarehouseStock() {
         </p>
         <label className="relative block w-[260px]">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a product, size or colour" aria-label="Find in stock"
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a product, size, colour or SKU" aria-label="Find in stock"
             className={`${WH_INPUT} pl-8`} style={WH_INPUT_BG} />
         </label>
       </div>
@@ -115,7 +115,7 @@ function Row({ p, base, open, onToggle }: { p: StockProduct; base: string; open:
         <div className="pl-9 pr-1 pb-3">
           {p.variants.map((v, i) => (
             <div key={i} className="flex items-start gap-3 py-1.5 text-[12.5px] border-t border-line first:border-t-0">
-              <span className="w-[160px] shrink-0 text-ink-2 font-medium">{v.label || "As counted"}</span>
+              <span className="w-[160px] shrink-0 text-ink-2 font-medium">{v.label || "As counted"}{v.sku && <span className="block text-muted font-normal break-words">SKU {v.sku}</span>}</span>
               <span className="w-[60px] shrink-0 text-ink tabular-nums text-right">{n0(v.qty)}</span>
               <span className="text-muted min-w-0">
                 {v.places.map((pl, k) => (

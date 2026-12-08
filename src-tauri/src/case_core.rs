@@ -82,6 +82,13 @@ pub struct LoadLine {
     /// row); 0 when each row names its own size, or added by hand.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sizes_row: usize,
+    /// R-740: its SKU as typed on the product, "" when it has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sku: String,
+    /// R-740: every picture of it in the order shown, the first the same as `image`. Empty while it has only
+    /// the picture its sheet gave it, or none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -95,7 +102,23 @@ impl LoadLine {
     pub fn expected(&self) -> i64 {
         self.sizes.iter().map(|s| s.qty.max(0)).sum()
     }
+
+    /// R-740: its pictures in the order shown: the ones put on it, else the one its sheet gave it.
+    pub fn pictures(&self) -> Vec<String> {
+        if !self.images.is_empty() {
+            self.images.clone()
+        } else if !self.image.is_empty() {
+            vec![self.image.clone()]
+        } else {
+            vec![]
+        }
+    }
 }
+
+/// R-740: a product holds at most this many pictures.
+pub const MAX_LINE_PICTURES: usize = 8;
+/// R-740: a SKU is at most this long.
+pub const MAX_SKU: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CaseLine {
@@ -691,6 +714,7 @@ pub fn read_manifest_rows(tabs: &[Tab]) -> (ManifestRead, RowMap) {
                             image: String::new(),
                             rows: vec![],
                             sizes_row: 0,
+                            ..Default::default()
                         });
                         lines.len() - 1
                     }
@@ -758,6 +782,7 @@ pub fn read_manifest_rows(tabs: &[Tab]) -> (ManifestRead, RowMap) {
                 image: String::new(),
                 rows: vec![r + 1],
                 sizes_row: scale_row,
+                ..Default::default()
             });
         }
         let read = &lines[first_line..];
@@ -1359,6 +1384,18 @@ pub fn clean_lines_or_none(lines: Vec<LoadLine>) -> Result<Vec<LoadLine>, String
             *f = one_line(f);
         }
         l.image = clean_image(&l.image);
+        l.sku = one_line(&l.sku).chars().take(MAX_SKU).collect();
+        let mut images: Vec<String> = Vec::new();
+        for i in &l.images {
+            let i = clean_image(i);
+            if !i.is_empty() && !images.contains(&i) && images.len() < MAX_LINE_PICTURES {
+                images.push(i);
+            }
+        }
+        if let Some(first) = images.first() {
+            l.image = first.clone();
+        }
+        l.images = images;
         l.rows.retain(|&r| (1..=1_048_576).contains(&r));
         l.rows.truncate(MAX_LINE_ROWS);
         if l.sizes_row > 1_048_576 {
@@ -1388,6 +1425,114 @@ pub fn clean_lines_or_none(lines: Vec<LoadLine>) -> Result<Vec<LoadLine>, String
         out.push(l);
     }
     Ok(out)
+}
+
+/// R-740: what the product panel changed on one line. A field left out stays as it is.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct LineEdit {
+    #[serde(default)]
+    pub sku: Option<String>,
+    #[serde(default)]
+    pub brand: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cost: Option<f64>,
+    #[serde(default)]
+    pub msrp: Option<f64>,
+    /// The pictures it keeps, in the order shown: only ones it already has (a new one is added by itself).
+    #[serde(default)]
+    pub images: Option<Vec<String>>,
+}
+
+/// R-740: one line changed from the product panel. The name and cost of a line from a load's order are the
+/// order's, so a change to either is refused, never dropped unsaid. Pictures can be taken off or put in another
+/// order here. The count is not on the line: it is the boxes.
+pub fn edit_line(lines: Vec<LoadLine>, line_id: &str, e: &LineEdit) -> Result<Vec<LoadLine>, String> {
+    let mut lines = lines;
+    let l = lines.iter_mut().find(|l| l.id == line_id).ok_or("That product is no longer on this load.")?;
+    let from_order = l.source == ORDER_SOURCE;
+    if let Some(v) = &e.style {
+        let v = one_line(v);
+        if v.is_empty() {
+            return Err("Type its name.".into());
+        }
+        if from_order && v != l.style {
+            return Err("Its name comes from the load's order. Change it on the order.".into());
+        }
+        l.style = v;
+    }
+    if let Some(v) = e.cost {
+        if !v.is_finite() || v < 0.0 {
+            return Err("The cost is 0 or more.".into());
+        }
+        if from_order && (v - l.cost).abs() > 0.004 {
+            return Err("Its cost comes from the load's order. Change it on the order.".into());
+        }
+        if !from_order {
+            l.cost = v;
+        }
+    }
+    if let Some(v) = e.msrp {
+        if !v.is_finite() || v < 0.0 {
+            return Err("The retail price is 0 or more.".into());
+        }
+        l.msrp = v;
+    }
+    if let Some(v) = &e.sku {
+        if one_line(v).chars().count() > MAX_SKU {
+            return Err(format!("A SKU is at most {MAX_SKU} characters."));
+        }
+        l.sku = v.clone();
+    }
+    if let Some(v) = &e.brand {
+        l.brand = v.clone();
+    }
+    if let Some(v) = &e.color {
+        l.color = v.clone();
+    }
+    if let Some(v) = &e.description {
+        l.description = v.clone();
+    }
+    if let Some(keep) = &e.images {
+        let have = l.pictures();
+        let mut next: Vec<String> = Vec::new();
+        for k in keep {
+            if !have.contains(k) {
+                return Err("That picture is not on this product.".into());
+            }
+            if !next.contains(k) {
+                next.push(k.clone());
+            }
+        }
+        l.image = next.first().cloned().unwrap_or_default();
+        l.images = next;
+    }
+    clean_lines_or_none(lines)
+}
+
+/// R-740: one more picture on a line, last. The same picture twice is one picture.
+pub fn add_line_picture(lines: Vec<LoadLine>, line_id: &str, rel: &str) -> Result<Vec<LoadLine>, String> {
+    let mut lines = lines;
+    let l = lines.iter_mut().find(|l| l.id == line_id).ok_or("That product is no longer on this load.")?;
+    if rel.is_empty() || clean_image(rel) != rel {
+        return Err("Not a picture path.".into());
+    }
+    let mut have = l.pictures();
+    if have.iter().any(|p| p == rel) {
+        return Ok(lines);
+    }
+    if have.len() >= MAX_LINE_PICTURES {
+        return Err(format!("A product holds at most {MAX_LINE_PICTURES} pictures. Take one off first."));
+    }
+    have.push(rel.to_string());
+    l.image = have[0].clone();
+    l.images = have;
+    clean_lines_or_none(lines)
 }
 
 /// R-711: the one size a line from a load's order is counted in. It has no sizes: a box holds so many of it.
@@ -2676,6 +2821,71 @@ pub fn out_pick(cases: &[Case], records: &[PalletRecord], out: &Out) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn r740_line(id: &str, source: &str) -> LoadLine {
+        LoadLine { id: id.into(), style: "King Mint".into(), cost: 4.0, sizes: vec![SizeQty { size: ORDER_SIZE.into(), qty: 10 }], source: source.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn r740_a_line_takes_a_sku_a_zero_cost_and_keeps_the_rest() {
+        let lines = vec![r740_line("a", "Added by hand"), r740_line("b", "Added by hand")];
+        let e = LineEdit { sku: Some("  KM-100  ".into()), cost: Some(0.0), ..Default::default() };
+        let out = edit_line(lines.clone(), "a", &e).unwrap();
+        assert_eq!(out[0].sku, "KM-100");
+        assert_eq!(out[0].cost, 0.0);
+        assert_eq!(out[0].style, "King Mint");
+        assert_eq!(out[1], lines[1]);
+        assert!(edit_line(lines.clone(), "gone", &e).is_err());
+        assert!(edit_line(lines, "a", &LineEdit { cost: Some(-1.0), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn r740_an_order_lines_name_and_cost_stay_the_orders() {
+        let lines = vec![r740_line("o1", ORDER_SOURCE)];
+        assert!(edit_line(lines.clone(), "o1", &LineEdit { style: Some("Other".into()), ..Default::default() }).is_err());
+        assert!(edit_line(lines.clone(), "o1", &LineEdit { cost: Some(0.0), ..Default::default() }).is_err());
+        // The same name and cost sent back, with a SKU, is a SKU change only.
+        let out = edit_line(lines, "o1", &LineEdit { style: Some("King Mint".into()), cost: Some(4.0), sku: Some("S1".into()), ..Default::default() }).unwrap();
+        assert_eq!((out[0].sku.as_str(), out[0].cost), ("S1", 4.0));
+        // Reading the order again keeps the SKU and the pictures.
+        let mut with = out;
+        with[0].images = vec!["media/deliveries/L/o1-aa.jpg".into()];
+        let again = lines_from_order(&with, &[OrderLine { what: "King Mint".into(), qty: 10, price: 4.0 }]);
+        let kept = again.iter().find(|l| l.sku == "S1").unwrap();
+        assert_eq!(kept.images.len(), 1);
+    }
+
+    #[test]
+    fn r740_pictures_are_added_last_reordered_and_taken_off() {
+        let mut l = r740_line("a", "Added by hand");
+        l.image = "media/deliveries/L/a-01.jpg".into();
+        let out = add_line_picture(vec![l], "a", "media/deliveries/L/a-02.jpg").unwrap();
+        assert_eq!(out[0].pictures(), vec!["media/deliveries/L/a-01.jpg", "media/deliveries/L/a-02.jpg"]);
+        // The same one again changes nothing; a path from somewhere else is refused.
+        let same = add_line_picture(out.clone(), "a", "media/deliveries/L/a-02.jpg").unwrap();
+        assert_eq!(same, out);
+        assert!(add_line_picture(out.clone(), "a", "media/inventory/x.jpg").is_err());
+        // The second first: the cover follows.
+        let swapped = edit_line(out.clone(), "a", &LineEdit { images: Some(vec!["media/deliveries/L/a-02.jpg".into(), "media/deliveries/L/a-01.jpg".into()]), ..Default::default() }).unwrap();
+        assert_eq!(swapped[0].image, "media/deliveries/L/a-02.jpg");
+        // One it does not have is refused; none at all clears the cover too.
+        assert!(edit_line(out.clone(), "a", &LineEdit { images: Some(vec!["media/deliveries/L/zz.jpg".into()]), ..Default::default() }).is_err());
+        let none = edit_line(out.clone(), "a", &LineEdit { images: Some(vec![]), ..Default::default() }).unwrap();
+        assert!(none[0].image.is_empty() && none[0].images.is_empty());
+        // At most eight.
+        let mut full = out;
+        for k in 3..=MAX_LINE_PICTURES {
+            full = add_line_picture(full, "a", &format!("media/deliveries/L/a-0{k}.jpg")).unwrap();
+        }
+        assert!(add_line_picture(full, "a", "media/deliveries/L/a-99.jpg").is_err());
+    }
+
+    #[test]
+    fn r740_a_line_with_no_sku_or_pictures_is_stored_as_before() {
+        let l = r740_line("a", "Added by hand");
+        let s = serde_json::to_string(&l).unwrap();
+        assert!(!s.contains("sku") && !s.contains("images"));
+    }
 
     fn ol(what: &str, qty: i64, price: f64) -> OrderLine {
         OrderLine { what: what.into(), qty, price }

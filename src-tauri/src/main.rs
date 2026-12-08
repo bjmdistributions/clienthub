@@ -1536,6 +1536,8 @@ fn main() {
             count_import::warehouse_stock,
             warehouse_loads::update_warehouse_load,
             warehouse_loads::add_warehouse_load_line,
+            warehouse_loads::update_warehouse_load_line,
+            warehouse_loads::add_load_line_pictures,
             warehouse_loads::save_warehouse_case,
             warehouse_loads::remove_warehouse_case,
             warehouse_loads::take_load_pairs,

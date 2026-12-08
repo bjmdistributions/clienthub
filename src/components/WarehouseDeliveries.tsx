@@ -10,7 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, FileSpreadsheet, Plus, Search, X } from "lucide-react";
 import { api, type BuyBrief, type ComingBuy } from "../lib/api";
-import { bucketLine, bucketName, buckets, byStyle, defaultTabs, groupsOf, layoutText, lineDesc, lineMatches, lineQty, linesOfTabs, lineStatus, listingCount, noSizes, offText, lineTitle, ORDER_SIZE, rowsText, palletMeta, palletNames, pctRate, pendingTakeKey, pickKey, sizesText, tabKind, unitWord, whereText, type Bucket, type PalletView, type CaseLine, type LineCount, type LineLeft, type LoadDetail, type LoadLine, type LoadOut, type LoadSummary, type ManifestRead, type Pick, type PickPlan, type PicturesAdded, type WhCase } from "../lib/deliveries";
+import { bucketLine, bucketName, buckets, byStyle, defaultTabs, groupsOf, layoutText, lineDesc, lineMatches, linePictures, lineQty, linesOfTabs, lineStatus, listingCount, noSizes, onShelving, placeName, planFinalCount, SHELVING, type LineEdit, offText, lineTitle, ORDER_SIZE, rowsText, palletMeta, palletNames, pctRate, pendingTakeKey, pickKey, sizesText, tabKind, unitWord, whereText, type Bucket, type PalletView, type CaseLine, type LineCount, type LineLeft, type LoadDetail, type LoadLine, type LoadOut, type LoadSummary, type ManifestRead, type Pick, type PickPlan, type PicturesAdded, type WhCase } from "../lib/deliveries";
 import { INVOICE_PREFILL_KEY, WAREHOUSE_OPEN_KEY, type InvoicePrefill } from "../lib/warehouse";
 import { standsOn, type DeliveryOpen, type FloorRequest } from "../lib/floor";
 import BuyPanel from "./BuyPanel";
@@ -758,7 +758,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
       {numbers && buy !== undefined && tab !== "buy" && !order && <CostStrip buy={buy} onOpen={() => setTab("buy")} />}
       {order && !lines.length && <p className="text-[12.5px] text-muted mb-3 max-w-[640px]">This load's order was entered as a total, so it has no lines to choose from. Change the order to type what was ordered line by line, or add each item here as you find it.</p>}
 
-      {tab === "buy" ? <BuyPanel loadId={L.id} stockName={L.name} unit="pairs" defaultUnits={T.expected} /> : tab === "check" ? <CheckView lines={lines} counts={counts} totals={T} pallets={pallets} cases={d.cases} order={order} unit={unit} /> : tab === "sell" ? <SellView d={d} lines={lines} merge={merge} live={live} buy={buy ?? null} /> : (
+      {tab === "buy" ? <BuyPanel loadId={L.id} stockName={L.name} unit="pairs" defaultUnits={T.expected} /> : tab === "check" ? <CheckView lines={lines} counts={counts} totals={T} pallets={pallets} cases={d.cases} order={order} unit={unit} loadId={L.id} merge={merge} live={!L.archived} /> : tab === "sell" ? <SellView d={d} lines={lines} merge={merge} live={live} buy={buy ?? null} /> : (
         <div className="grid gap-4 grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)]">
           <div className="space-y-2">
             {live && <button onClick={startPallet} disabled={palletBusy} className={`${WH_BTN_SECONDARY} w-full justify-center`}><Plus size={14} /> Start pallet {nextPallet}</button>}
@@ -1002,10 +1002,141 @@ function NewLineForm({ lines, guess, order = false, onCancel, onAdd }: { lines: 
 
 type Filter = "all" | "none" | "short" | "over" | "done";
 
-function CheckView({ lines, counts, totals: T, pallets, cases, order = false, unit = "pairs" }: {
+// ---- R-740: a product opened: its SKU, name, cost, pictures and final count in one place --------
+// The only way in is the product's own row. Pictures save as they are added, taken off or put first; Save writes
+// the rest. The count is never a number on the product: what is typed here less what its boxes hold goes on one
+// row of items not in a box, on the pallet (or the shelving) chosen. The phone twin is whdProductPanel.
+function ProductPanel({ loadId, l, c, cases, pallets, order, unit, merge }: {
+  loadId: string; l: LoadLine; c: LineCount; cases: WhCase[]; pallets: PalletView[]; order: boolean; unit: string; merge: (d: LoadDetail) => void;
+}) {
+  const { base, v } = useContext(PicCtx);
+  const pics = linePictures(l);
+  const sized = !noSizes(l);
+  const [f, setF] = useState({ sku: l.sku ?? "", style: l.style, color: l.color, description: l.description, cost: String(l.cost || 0), msrp: String(l.msrp || 0) });
+  const got = (size: string) => c.sizes.find((z) => z.size === size)?.received ?? 0;
+  const [want, setWant] = useState<Record<string, string>>(() => Object.fromEntries(l.sizes.map((s) => [s.size, String(got(s.size))])));
+  const loose = cases.find((k) => k.kind === "loose" && k.contents.some((x) => x.line_id === l.id));
+  const shelf = pallets.find(onShelving);
+  const [where, setWhere] = useState(String(loose?.pallet ?? pallets.find((p) => !onShelving(p))?.pallet ?? "shelf"));
+  const [busy, setBusy] = useState(false);
+  const num = (s: string) => Number(s.replace(/[$,\s]/g, "")) || 0;
+  const run = async (work: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try { await work(); } catch (e) { toast(String(e), "error"); } finally { setBusy(false); }
+  };
+  const addPics = () => run(async () => {
+    const picked = await openDialog({ multiple: true, filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png", "gif", "webp"] }] });
+    const paths = !picked ? [] : Array.isArray(picked) ? picked : [picked];
+    if (paths.length) merge(await api.addLoadLinePictures(loadId, l.id, paths));
+  });
+  const keepPics = (next: string[]) => run(async () => { merge(await api.updateWarehouseLoadLine(loadId, l.id, { images: next })); });
+  const save = () => run(async () => {
+    const wantN: Record<string, number> = Object.fromEntries(l.sizes.map((s) => [s.size, num(want[s.size] ?? "0")]));
+    const counted = l.sizes.some((s) => wantN[s.size] !== got(s.size));
+    // Checked before anything is written, so a refused count leaves the rest unsaved too.
+    if (counted) {
+      const check = planFinalCount(l.id, cases, where === "shelf" ? shelf?.pallet ?? -1 : Number(where), wantN);
+      if (check.kind === "error") throw check.error;
+    }
+    const edit: LineEdit = {};
+    if (f.sku.trim() !== (l.sku ?? "")) edit.sku = f.sku;
+    if (!order) {
+      if (f.style.trim() !== l.style) edit.style = f.style;
+      if (f.color.trim() !== l.color) edit.color = f.color;
+      if (f.description.trim() !== l.description) edit.description = f.description;
+      if (num(f.cost) !== l.cost) edit.cost = num(f.cost);
+      if (num(f.msrp) !== l.msrp) edit.msrp = num(f.msrp);
+    }
+    if (Object.keys(edit).length) merge(await api.updateWarehouseLoadLine(loadId, l.id, edit));
+    if (counted) {
+      let pallet = Number(where);
+      if (where === "shelf") {
+        if (shelf) pallet = shelf.pallet;
+        else {
+          const made = await api.startLoadPallet(loadId);
+          pallet = made.started ?? Math.max(...made.pallets.map((p) => p.pallet));
+          merge(await api.saveLoadPallet(loadId, pallet, { location: SHELVING }));
+          setWhere(String(pallet));
+        }
+      }
+      const plan = planFinalCount(l.id, cases, pallet, wantN);
+      if (plan.kind === "error") throw plan.error;
+      if (plan.kind === "save") merge(await api.saveWarehouseCase(loadId, { caseId: plan.caseId, pallet, contents: plan.contents, notes: plan.notes, kind: "loose" }));
+      if (plan.kind === "remove") merge(await api.removeWarehouseCase(loadId, plan.caseId));
+    }
+    toast("Saved.");
+  });
+  const field = (k: keyof typeof f, label: string, w: string, ph = "") => (
+    <label className={`block text-[12px] text-muted ${w}`}>{label}
+      <input value={f[k]} placeholder={ph} onChange={(e) => setF({ ...f, [k]: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") save(); }} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1`} />
+    </label>
+  );
+  const boxed = c.received - (loose ? loose.contents.filter((x) => x.line_id === l.id).reduce((a, x) => a + x.pairs, 0) : 0);
+  return (
+    <div className="px-4 py-3 border-b border-line bg-surface-2/40">
+      <div className="flex flex-wrap items-end gap-3">
+        {field("sku", "SKU", "w-[180px]", "Optional")}
+        {order
+          ? <p className="text-[12px] text-muted basis-40 flex-1 pb-2">Its name and what it cost come from the load's order.</p>
+          : <>{field("style", "Style", "w-[200px]")}{field("color", "Colour", "w-[120px]")}{field("description", "Name", "w-[220px]", "Optional")}{field("cost", `Cost a ${unitWord({ unit }, 1)}`, "w-[110px]")}{field("msrp", "Retail price", "w-[110px]")}</>}
+      </div>
+      <div className="text-[12px] text-muted mt-3">Pictures</div>
+      <div className="flex flex-wrap items-start gap-2 mt-1">
+        {pics.map((p, i) => (
+          <span key={p} className="w-[84px]">
+            <span className="relative block w-[84px] h-[84px] rounded-md overflow-hidden bg-surface-2 ring-1 ring-line">
+              <img src={picSrc(base, p, v)} alt="" loading="lazy" className="w-full h-full object-contain" />
+              <button type="button" disabled={busy} aria-label="Take this picture off" title="Take this picture off" onClick={() => keepPics(pics.filter((x) => x !== p))}
+                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-surface text-ink ring-1 ring-line flex items-center justify-center hover:bg-surface-3"><X size={12} /></button>
+            </span>
+            {i === 0
+              ? <span className="block text-[11px] text-muted text-center mt-1">Shown first</span>
+              : <button type="button" disabled={busy} onClick={() => keepPics([p, ...pics.filter((x) => x !== p)])} className="block w-full text-[11px] text-ink-2 hover:text-ink text-center mt-1">Show first</button>}
+          </span>
+        ))}
+        {pics.length < 8 && (
+          <button type="button" disabled={busy} onClick={addPics} className="w-[84px] h-[84px] rounded-md border border-dashed border-line-3 text-[12px] text-ink-2 hover:bg-surface-2 flex flex-col items-center justify-center gap-1">
+            <Plus size={16} />Add pictures
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-end gap-3 mt-3">
+        {sized
+          ? <div>
+              <div className="text-[12px] text-muted">Final count, size by size</div>
+              <div className="flex flex-wrap gap-1.5 mt-1">
+                {l.sizes.map((s) => (
+                  <label key={s.size} className="w-[64px] text-center text-[11px] text-muted">{s.size}
+                    <input inputMode="numeric" value={want[s.size] ?? ""} onChange={(e) => setWant({ ...want, [s.size]: e.target.value })} style={WH_INPUT_BG} className={`${WH_INPUT} mt-0.5 px-1 text-center tabular-nums`} />
+                  </label>
+                ))}
+              </div>
+            </div>
+          : <label className="block text-[12px] text-muted w-[130px]">Final count
+              <input inputMode="numeric" value={want[ORDER_SIZE] ?? ""} onChange={(e) => setWant({ ...want, [ORDER_SIZE]: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") save(); }} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1 tabular-nums`} />
+            </label>}
+        <label className="block text-[12px] text-muted w-[220px]">{boxed > 0 ? "Where the ones not in a box are" : "Where it is"}
+          <select value={where} onChange={(e) => setWhere(e.target.value)} style={WH_INPUT_BG} className={`${WH_INPUT} mt-1`}>
+            {pallets.map((p) => <option key={p.pallet} value={String(p.pallet)}>{placeName(p)}</option>)}
+            {!shelf && <option value="shelf">On shelving</option>}
+          </select>
+        </label>
+        <p className="text-[12px] text-muted basis-40 flex-1 pb-2 tabular-nums">
+          {order ? "The order" : "The manifest"} lists {n0(c.expected)}.{boxed > 0 ? ` ${n0(boxed)} are counted in boxes, so the count starts there.` : ""}
+        </p>
+      </div>
+      <div className="mt-3"><button type="button" disabled={busy} onClick={save} className={WH_BTN_PRIMARY}>{busy ? "Saving" : "Save"}</button></div>
+    </div>
+  );
+}
+
+function CheckView({ lines, counts, totals: T, pallets, cases, order = false, unit = "pairs", loadId, merge, live }: {
   lines: LoadLine[]; counts: Record<string, LineCount>; totals: LoadDetail["tally"]["totals"]; pallets: PalletView[];
   /** R-711: every box, so a line found says which pallet and box it is in. On a load's pallets, `order` and its `unit`. */
   cases: WhCase[]; order?: boolean; unit?: string;
+  /** R-740: a product opened can be changed (not on a delivery that was removed). */
+  loadId: string; merge: (d: LoadDetail) => void; live: boolean;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
@@ -1034,7 +1165,7 @@ function CheckView({ lines, counts, totals: T, pallets, cases, order = false, un
         <Seg value={filter} onChange={setFilter} options={[{ key: "all", label: "All" }, { key: "none", label: "Not in" }, { key: "short", label: "Short" }, { key: "over", label: "Over" }, { key: "done", label: "All in" }]} />
         <div className="relative w-[320px] max-w-full">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={order ? "Find an item: type a few letters" : "Find a style, colour or name"} style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={order ? "Find an item or a SKU" : "Find a style, colour, name or SKU"} style={WH_INPUT_BG} className={`${WH_INPUT} pl-9`} />
         </div>
         <span className="text-[12px] text-muted">{order ? many(rows.length, "item", "items") : many(rows.length, "style", "styles")}</span>
       </div>
@@ -1052,7 +1183,7 @@ function CheckView({ lines, counts, totals: T, pallets, cases, order = false, un
                   <Thumb l={l} size={36} />
                   <div className="min-w-0 flex-1">
                     <span className="text-[13px] font-medium text-ink">{lineTitle(l)}</span>
-                    <span className="text-[12px] text-muted"> {lineDesc(l)}{c.pallets.length ? ` · ${palletNames(c.pallets, pallets)}` : ""}</span>
+                    <span className="text-[12px] text-muted"> {lineDesc(l)}{l.sku ? ` · SKU ${l.sku}` : ""}{c.pallets.length ? ` · ${palletNames(c.pallets, pallets)}` : ""}</span>
                   </div>
                   <span className="text-[12.5px] text-muted tabular-nums whitespace-nowrap"><span className="text-ink font-medium">{n0(c.received)}</span> of {n0(c.expected)}</span>
                   <span className="w-[150px] flex justify-end">
@@ -1083,6 +1214,7 @@ function CheckView({ lines, counts, totals: T, pallets, cases, order = false, un
                 </div>}
                 {open && rowsText(l) && <div className="text-[11.5px] text-muted mt-1.5 tabular-nums">From {rowsText(l)}</div>}
               </button>
+              {open && live && <ProductPanel key={l.id} loadId={loadId} l={l} c={c} cases={cases} pallets={pallets} order={order} unit={unit} merge={merge} />}
             </div>
           );
         })}

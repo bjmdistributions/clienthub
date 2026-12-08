@@ -669,7 +669,7 @@ pub struct PicturesFetched {
 pub async fn ensure_delivery_pictures(load_id: String) -> Result<PicturesFetched, String> {
     let rels: Vec<String> = {
         let conn = pool().get().map_err(|e| e.to_string())?;
-        load(&conn, &load_id)?.lines.into_iter().map(|l| l.image).filter(|r| !r.is_empty() && core::clean_image(r) == *r).collect()
+        load(&conn, &load_id)?.lines.into_iter().flat_map(|l| l.pictures()).filter(|r| !r.is_empty() && core::clean_image(r) == *r).collect()
     };
     let base = crate::db::app_data_dir().join("sync");
     let mut missing: Vec<String> = rels.into_iter().filter(|r| !base.join(r).exists()).collect();
@@ -896,12 +896,86 @@ pub async fn add_warehouse_load_line(id: String, line: NewLine) -> Result<LoadDe
         image: String::new(),
         rows: vec![],
         sizes_row: 0,
+        ..Default::default()
     });
     let lines = core::clean_lines(lines)?;
     let mut cols = Map::new();
     cols.insert("lines_json".into(), json_str(&lines));
     cols.insert("updated_at".into(), json!(now()));
     write(&conn, LOADS, &id, cols, false)?;
+    detail(&conn, &id, true)
+}
+
+/// R-740: the product panel's save: one line's SKU, name, colour, cost, retail price and which pictures it keeps
+/// (`core::edit_line`). Its count is not here: that is the boxes.
+#[tauri::command]
+pub async fn update_warehouse_load_line(id: String, line_id: String, edit: core::LineEdit) -> Result<LoadDetail, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let l = load(&conn, &id)?;
+    if l.head.archived {
+        return Err("This delivery was removed. Bring it back first.".into());
+    }
+    let lines = core::edit_line(l.lines.clone(), &line_id, &edit)?;
+    if lines != l.lines {
+        let mut cols = Map::new();
+        cols.insert("lines_json".into(), json_str(&lines));
+        cols.insert("updated_at".into(), json!(now()));
+        write(&conn, LOADS, &id, cols, false)?;
+    }
+    detail(&conn, &id, true)
+}
+
+/// R-740: a picture file as it is kept: as it is when it is a jpg, png, gif or webp of 5 MB or less, else made
+/// smaller (a camera picture), as a jpg.
+fn picture_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the picture: {e}"))?;
+    if core::image_ext(&bytes).is_some() && bytes.len() <= core::MAX_PICTURE_BYTES {
+        return Ok(bytes);
+    }
+    let img = image::load_from_memory(&bytes).map_err(|_| "Use a JPG, PNG, GIF or WebP picture.".to_string())?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.thumbnail(2000, 2000).to_rgb8().write_to(&mut out, image::ImageOutputFormat::Jpeg(85)).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// R-740: pictures put on one product from files. Each is saved beside the synced media under the name its bytes
+/// give it and queued for the server like a sheet's picture, then named on the line, last.
+#[tauri::command]
+pub async fn add_load_line_pictures(id: String, line_id: String, paths: Vec<String>) -> Result<LoadDetail, String> {
+    let base = crate::db::app_data_dir().join("sync");
+    let mut rels: Vec<String> = Vec::new();
+    for p in &paths {
+        let bytes = picture_bytes(p)?;
+        let rel = core::picture_rel(&id, &line_id, &bytes).ok_or("Use a JPG, PNG, GIF or WebP picture.")?;
+        let file = base.join(&rel);
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+        rels.push(rel);
+    }
+    {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let l = load(&conn, &id)?;
+        if l.head.archived {
+            return Err("This delivery was removed. Bring it back first.".into());
+        }
+        let mut lines = l.lines.clone();
+        for rel in &rels {
+            lines = core::add_line_picture(lines, &line_id, rel)?;
+        }
+        if lines != l.lines {
+            let mut cols = Map::new();
+            cols.insert("lines_json".into(), json_str(&lines));
+            cols.insert("updated_at".into(), json!(now()));
+            write(&conn, LOADS, &id, cols, false)?;
+        }
+    }
+    for rel in &rels {
+        crate::netsync::media_enqueue(&id, rel, "delivery");
+    }
+    crate::netsync::push_media_pending().await;
+    let conn = pool().get().map_err(|e| e.to_string())?;
     detail(&conn, &id, true)
 }
 

@@ -11,7 +11,44 @@ export type LoadLine = {
   sheet?: string; image?: string;
   /** R-539: the sheet rows its pairs were read from, and the row its size names came from (0 or absent: none). */
   rows?: number[]; sizes_row?: number;
+  /** R-740: its SKU, and every picture of it in the order shown (the first is `image`; absent while it has only the sheet's picture). */
+  sku?: string; images?: string[];
 };
+/** R-740: what the product panel changes on a line (case_core::LineEdit); a field left out stays as it is. */
+export type LineEdit = { sku?: string; brand?: string; style?: string; color?: string; description?: string; cost?: number; msrp?: number; images?: string[] };
+/** R-740: a line's pictures in the order shown. */
+export const linePictures = (l: LoadLine): string[] => (l.images?.length ? l.images : l.image ? [l.image] : []);
+/** R-740: the place name that means a shelf, not a pallet on the floor. */
+export const SHELVING = "Shelving";
+export const onShelving = (p: { location: string }) => p.location.trim().toLowerCase() === "shelving";
+/** "Pallet 2 at A4", or "On shelving" for the pallet that stands for the shelves. */
+export const placeName = (p: { pallet: number; location: string }) => (onShelving(p) ? "On shelving" : `Pallet ${p.pallet}${p.location ? ` at ${p.location}` : ""}`);
+
+/** R-740: what to write so a product's count comes to `want` (size by size) with the rest standing loose on `pallet`.
+ *  What its boxes and its loose items elsewhere hold is never changed here: the difference goes on the one loose row
+ *  this product has on that pallet (made when it has none, removed when nothing is left on it). */
+export type CountPlan =
+  | { kind: "error"; error: string }
+  | { kind: "none" }
+  | { kind: "remove"; caseId: string }
+  | { kind: "save"; caseId: string | null; notes: string; contents: CaseLine[] };
+export function planFinalCount(lineId: string, cases: WhCase[], pallet: number, want: Record<string, number>): CountPlan {
+  const here = cases.find((c) => c.kind === "loose" && c.pallet === pallet && c.contents.some((x) => x.line_id === lineId));
+  const mine: CaseLine[] = [];
+  for (const [size, n] of Object.entries(want)) {
+    const elsewhere = cases.filter((c) => c !== here).reduce((a, c) => a + c.contents.filter((x) => x.line_id === lineId && x.size === size).reduce((b, x) => b + x.pairs, 0), 0);
+    if (!Number.isFinite(n) || n < 0 || Math.round(n) !== n) return { kind: "error", error: "Type the count as a whole number." };
+    if (n < elsewhere) return { kind: "error", error: `${elsewhere.toLocaleString("en-US")}${size === ORDER_SIZE ? "" : ` of size ${size}`} are already counted in boxes or in another place. Lower them there first.` };
+    if (n > elsewhere) mine.push({ line_id: lineId, size, pairs: n - elsewhere });
+  }
+  const others = here ? here.contents.filter((x) => x.line_id !== lineId) : [];
+  const contents = [...others, ...mine];
+  if (!here) return mine.length ? { kind: "save", caseId: null, notes: "", contents } : { kind: "none" };
+  const was = here.contents.filter((x) => x.line_id === lineId);
+  const same = was.length === mine.length && was.every((w) => mine.some((m) => m.size === w.size && m.pairs === w.pairs));
+  if (same) return { kind: "none" };
+  return contents.length ? { kind: "save", caseId: here.id, notes: here.notes, contents } : { kind: "remove", caseId: here.id };
+}
 export type CaseLine = { line_id: string; size: string; pairs: number };
 /** R-554: one box (or a pallet's loose items) on a pick list and what to take from it (case_core::PickBox). */
 export type PickBox = { case_id: string; pallet: number; number: number; code: string; loose: boolean; location: string; whole: boolean; assumed: boolean; pairs: number; takes: CaseLine[] };
@@ -56,7 +93,7 @@ export function whereText(lineId: string, cases: WhCase[], pallets: PalletView[]
     .map((c) => {
       const at = pallets.find((p) => p.pallet === c.pallet)?.location;
       const n = c.contents.filter((x) => x.line_id === lineId).reduce((a, x) => a + x.pairs, 0);
-      return `Pallet ${c.pallet}${at ? ` at ${at}` : ""}, ${c.kind === "loose" ? "loose" : `box ${c.code || c.number}`}: ${n}`;
+      return `${placeName({ pallet: c.pallet, location: at ?? "" })}, ${c.kind === "loose" ? "not in a box" : `box ${c.code || c.number}`}: ${n}`;
     });
 }
 export type LoadDetail = {
@@ -146,7 +183,7 @@ export const lineDesc = (l: LoadLine) => [l.description, l.color_name && l.color
 export function lineMatches(l: LoadLine, q: string): boolean {
   const toks = q.toLowerCase().split(/\s+/).filter(Boolean);
   if (!toks.length) return true;
-  const hay = [l.brand, l.group, l.style, l.color, l.description, l.color_name].join(" ").toLowerCase();
+  const hay = [l.brand, l.group, l.style, l.color, l.description, l.color_name, l.sku ?? ""].join(" ").toLowerCase();
   return toks.every((t) => hay.includes(t));
 }
 
@@ -227,7 +264,11 @@ export const pctRate = (b: Bucket, pct: number) => (b.pairs > 0 ? Math.round((b.
 /** "pallet 2 at A2, pallet 5" for the pallets a style stands on (R-535). */
 export function palletNames(ns: number[], pallets: PalletView[]): string {
   if (!ns.length) return "";
-  return (ns.length === 1 ? "pallet " : "pallets ") + ns.map((n) => { const p = pallets.find((x) => x.pallet === n); return p?.location ? `${n} at ${p.location}` : String(n); }).join(", ");
+  // R-740: the pallet that stands for the shelves is named as shelving, never as a pallet.
+  const shelf = (n: number) => { const p = pallets.find((x) => x.pallet === n); return !!p && onShelving(p); };
+  const floor = ns.filter((n) => !shelf(n));
+  const names = floor.length ? (floor.length === 1 ? "pallet " : "pallets ") + floor.map((n) => { const p = pallets.find((x) => x.pallet === n); return p?.location ? `${n} at ${p.location}` : String(n); }).join(", ") : "";
+  return [names, floor.length < ns.length ? "on shelving" : ""].filter(Boolean).join(", ");
 }
 /** "1 box · 2 loose · 2 styles · $51.00 cost", or "Empty". */
 export function palletMeta(p: PalletView, money: (n: number) => string, order = false): string {

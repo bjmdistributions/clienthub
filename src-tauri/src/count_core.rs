@@ -1081,6 +1081,11 @@ pub struct StockBox {
     pub pallet: i64,
     pub place: String,
     pub qty: i64,
+    /// R-740: the SKU and the first picture put on its product on the load, "" when none.
+    #[serde(default)]
+    pub sku: String,
+    #[serde(default)]
+    pub photo: String,
 }
 
 /// A lot as the Stock view needs it.
@@ -1117,6 +1122,9 @@ pub struct StockVariant {
     pub label: String,
     pub qty: i64,
     pub places: Vec<StockPlace>,
+    /// R-740: its SKU as typed on the load; more than one, each once, when its boxes name more than one.
+    #[serde(default)]
+    pub sku: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -1162,7 +1170,17 @@ fn add_to(p: &mut StockProduct, label: String, b: &StockBox) {
         }
     };
     v.qty += b.qty;
+    if !b.sku.is_empty() && !v.sku.split(", ").any(|s| s == b.sku) {
+        if !v.sku.is_empty() {
+            v.sku.push_str(", ");
+        }
+        v.sku.push_str(&b.sku);
+    }
     add_place(&mut v.places, b);
+    // R-740: a product with no Inventory photo shows the picture put on it on the load.
+    if p.photo.is_empty() && !b.photo.is_empty() {
+        p.photo = b.photo.clone();
+    }
 }
 
 /// Everything held, by product and variant, with where it stands. A box line a lot was made from counts under that
@@ -1490,7 +1508,7 @@ Pallet 2	6 E"));
         let g = group(&[counted("King Mint MP", 4)], &Plan::default());
         let (d, _) = lot_details_after(None, 0, "L1", "Load 1", Some(&g[0]), "t", true);
         let lots = vec![StockLot { id: "lot1".into(), name: "MP".into(), status: "available".into(), unit_price: 0.0, photo: String::new(), details: Some(d) }];
-        let b = |line: &str, what: &str, pallet: i64, qty: i64| StockBox { load_id: "L1".into(), load_name: "Load 1".into(), line_id: line.into(), what: what.into(), pallet, place: "A4".into(), qty };
+        let b = |line: &str, what: &str, pallet: i64, qty: i64| StockBox { load_id: "L1".into(), load_name: "Load 1".into(), line_id: line.into(), what: what.into(), pallet, place: "A4".into(), qty, ..Default::default() };
         let mp = count_line_id("King Mint MP");
         let s = stock(&[b(&mp, "King Mint MP", 1, 2), b(&mp, "King Mint MP", 1, 2), b("x", "Sleep Mask", 2, 110)], &lots, vec![OlderStock { name: "Hats".into(), kind: "Older stock".into(), units: 10 }]);
         assert_eq!(s.products.len(), 2);
@@ -1499,5 +1517,13 @@ Pallet 2	6 E"));
         assert_eq!(s.products[0].variants[0].places, vec![StockPlace { load_id: "L1".into(), load: "Load 1".into(), pallet: 1, place: "A4".into(), boxes: 2, qty: 4 }]);
         assert_eq!(s.products[1].name, "Sleep Mask");
         assert_eq!(s.units, 124);
+    }
+
+    #[test]
+    fn r740_stock_carries_the_loads_sku_and_picture() {
+        let b = |sku: &str, photo: &str| StockBox { load_id: "L1".into(), load_name: "Load 1".into(), line_id: "x".into(), what: "Sleep Mask".into(), pallet: 1, qty: 5, sku: sku.into(), photo: photo.into(), ..Default::default() };
+        let s = stock(&[b("SM-1", ""), b("SM-1", "media/deliveries/L1/x-aa.jpg"), b("SM-2", "media/deliveries/L1/x-bb.jpg")], &[], vec![]);
+        assert_eq!(s.products[0].variants[0].sku, "SM-1, SM-2");
+        assert_eq!(s.products[0].photo, "media/deliveries/L1/x-aa.jpg");
     }
 }
