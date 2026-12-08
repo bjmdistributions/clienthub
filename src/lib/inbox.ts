@@ -31,7 +31,7 @@ export function rowsOn<T extends InboxRow>(rows: readonly T[], tab: InboxTab, to
 }
 
 /** The number a tab wears. A row that stands for several things counts each of them, so To do matches the bell. */
-export const countOf = (rows: readonly Pick<InboxRow, "count">[]): number => rows.reduce((n, r) => n + (r.count ?? 1), 0);
+export const countOf = (rows: readonly { count?: number }[]): number => rows.reduce((n, r) => n + (r.count ?? 1), 0);
 
 /** How long something has waited, in the largest whole unit: "5 min", "2 hours", "3 days". "" with no time. */
 export function waitedWords(createdAt: string, nowMs: number): string {
