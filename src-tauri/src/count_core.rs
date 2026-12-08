@@ -1038,6 +1038,26 @@ pub fn priced(details: &str, load_id: &str, unit_cost: Option<f64>) -> (String, 
 }
 
 /// Whether a lot holds a count from this load.
+/// R-745: the product's SKU in Inventory is `details.sku`. Put in Inventory fills it from the load's lines the
+/// product is made of (each SKU once, in order) and never over one already there: a SKU typed on the product wins.
+pub fn with_sku(details: &str, skus: &[String]) -> String {
+    let mut d = obj(Some(details));
+    if d.get("sku").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+        return details.to_string();
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for s in skus.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !seen.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+            seen.push(s);
+        }
+    }
+    if seen.is_empty() {
+        return details.to_string();
+    }
+    d.insert("sku".into(), json!(seen.join(", ").chars().take(64).collect::<String>()));
+    Value::Object(d).to_string()
+}
+
 pub fn holds_load(details: Option<&str>, load_id: &str) -> bool {
     obj(details).get("from_counts").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.get("load_id").and_then(|v| v.as_str()) == Some(load_id)))
 }
@@ -1517,6 +1537,17 @@ Pallet 2	6 E"));
         assert_eq!(s.products[0].variants[0].places, vec![StockPlace { load_id: "L1".into(), load: "Load 1".into(), pallet: 1, place: "A4".into(), boxes: 2, qty: 4 }]);
         assert_eq!(s.products[1].name, "Sleep Mask");
         assert_eq!(s.units, 124);
+    }
+
+    #[test]
+    fn r745_put_in_inventory_fills_the_sku_and_keeps_a_typed_one() {
+        let skus = vec!["AB-1".to_string(), " ".to_string(), "ab-1".to_string(), "CD-2".to_string()];
+        let d: Value = serde_json::from_str(&with_sku(r#"{"off_site":true}"#, &skus)).unwrap();
+        assert_eq!(d["sku"], "AB-1, CD-2");
+        assert_eq!(d["off_site"], true);
+        // One typed on the product is never replaced, and no SKU on the load changes nothing.
+        assert_eq!(with_sku(r#"{"sku":"MINE"}"#, &skus), r#"{"sku":"MINE"}"#);
+        assert_eq!(with_sku(r#"{"off_site":true}"#, &[]), r#"{"off_site":true}"#);
     }
 
     #[test]

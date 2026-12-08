@@ -8,7 +8,7 @@ import { fmtAmount } from "../lib/format";
 import { formatLocation, parseLocation, isCanonicalLocation } from "../lib/location";
 import { categoryMenu, isPicked, toggleCategory, lotCategories } from "../lib/categories";
 import { lotUnitPrice, priceTiers, palletPrice, lotPriceBlock } from "../lib/price";
-import { lotTags, dedupeTags, suggestTags, toggleTag, isTagged } from "../lib/tags";
+import { lotTags, lotSku, dedupeTags, suggestTags, toggleTag, isTagged } from "../lib/tags";
 import { MAX_EXPIRE_DAYS, timeLeft } from "../lib/lotTimer";
 import LocationField from "./LocationField";
 import LocationCleanup from "./LocationCleanup";
@@ -515,7 +515,7 @@ export default function InventoryView() {
 
   const matchesSearch = (l: Lot) => {
     if (!debounced) return true;
-    return [l.name, l.supplier, l.category, l.location, l.notes, ...lotTags(l.details_json)]
+    return [l.name, lotSku(l.details_json), l.supplier, l.category, l.location, l.notes, ...lotTags(l.details_json)]
       .some((f) => (f || "").toLowerCase().includes(debounced));
   };
   // Lots with a "needs attention" flag (missing info or unsynced media) — powers the banner + filter.
@@ -703,7 +703,7 @@ export default function InventoryView() {
         {/* Search */}
         <label className="ui-search flex-1 min-w-[200px]">
           <Search size={14} />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, supplier, category, location" aria-label="Search lots" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, SKU, supplier, category, location" aria-label="Search lots" />
           {search && (
             <button onClick={() => setSearch("")} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>
           )}
@@ -997,7 +997,7 @@ function LotRow({
   // R-311: one block — per-unit headline, minimum order, whole-lot total, pallet price.
   const price = lotPriceBlock(lot, det);
   // Brand / style tags (R-310) close the line under the name, as words: pills beside the name squeezed it out.
-  const meta = [lot.category, lot.supplier, lot.location, lotTags(lot.details_json).join(", ")].filter(Boolean).join(" · ");
+  const meta = [det.sku ? `SKU ${det.sku}` : "", lot.category, lot.supplier, lot.location, lotTags(lot.details_json).join(", ")].filter(Boolean).join(" · ");
   const units = unitsLabel(lot, det);
   const priceUnder = [price.moq, price.total, price.pallet].filter(Boolean).join(" · ");
 
@@ -1643,6 +1643,7 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
   // Brand / style tags (R-310). A separate list from the categories above, on purpose —
   // categories are buyer segments and reach the homepage; tags only filter. See lib/tags.ts.
   const [tags, setTags] = useState<string[]>(() => dedupeTags(details0.tags));
+  const [sku, setSku] = useState<string>(details0.sku ?? "");
   const [condition, setCondition] = useState<string>(details0.condition ?? (prefill as any)?.condition ?? "");
   const [pallets, setPallets] = useState<number>(details0.pallets ?? 0);
   // Whether the quantity box holds a per-pallet figure or the whole load. The lot's
@@ -1802,7 +1803,7 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
     supplier, location, notes, sentWa, sentEmail,
     photos: photos.length, pallets, msrp, qtyApprox, tiers: JSON.stringify(tiers), sizeRun: JSON.stringify(sizeRun),
     variants: JSON.stringify({ options, variants }),
-    cats: JSON.stringify(cats), tags: JSON.stringify(tags), condition, qtyBasis, perPallet,
+    cats: JSON.stringify(cats), tags: JSON.stringify(tags), condition, qtyBasis, perPallet, sku,
   }).current;
   const isDirty = () =>
     name !== initialSnapshot.name || desc !== initialSnapshot.desc || category !== initialSnapshot.category ||
@@ -1816,7 +1817,7 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
     JSON.stringify(sizeRun) !== initialSnapshot.sizeRun || !!newManifestFile ||
     JSON.stringify({ options, variants }) !== initialSnapshot.variants ||
     JSON.stringify(cats) !== initialSnapshot.cats || JSON.stringify(tags) !== initialSnapshot.tags ||
-    condition !== initialSnapshot.condition;
+    condition !== initialSnapshot.condition || sku !== initialSnapshot.sku;
   const requestClose = () => {
     if (isDirty() && !confirm(draft ? "Discard your changes to this row?" : "Discard this lot? Your changes will be lost.")) return;
     onClose();
@@ -1930,7 +1931,9 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
       // each load's count put in, so bringing that load in again replaces it instead of adding it twice.
       if (details0.off_site) detailsObj.off_site = true;
       if (details0.from_counts) detailsObj.from_counts = details0.from_counts;
-      const hasDetails = !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
+      const skuClean = sku.trim().slice(0, 64);
+      if (skuClean) detailsObj.sku = skuClean;
+      const hasDetails = !!skuClean || !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
       const detailsJson = hasDetails ? JSON.stringify(detailsObj) : undefined;
       // Canonicalise on the way out. LocationField already emits the right shape,
       // but a PREFILLED lot (paste-a-load) can reach save without the field ever
@@ -2006,6 +2009,10 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
             <div>
               <label className="block text-[12.5px] font-medium text-ink-2 mb-1">Name</label>
               <input className={inp} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nike overstock, mixed sneakers" autoFocus />
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-ink-2 mb-1">SKU</label>
+              <input className={inp} value={sku} onChange={(e) => setSku(e.target.value)} maxLength={64} placeholder="Your SKU for it, if it has one" />
             </div>
             <div>
               <label className="block text-[12.5px] font-medium text-ink-2 mb-1">Categories</label>
@@ -2627,6 +2634,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Row label="Quantity" value={unitsLabel(lot, det)} />
             <Row label="Minimum order" value={(det.moq ?? 0) > 0 ? `${(det.moq as number).toLocaleString()} units` : "-"} />
+            {det.sku && <Row label="SKU" value={det.sku} />}
             <Row label="Supplier" value={lot.supplier || "-"} />
             <Row label="Location" value={lot.location || "-"} />
             <Row label="Notes" value={lot.notes || "-"} />

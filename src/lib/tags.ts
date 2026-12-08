@@ -27,6 +27,11 @@ export function lotTags(detailsJson: string | null | undefined): string[] {
   try { return dedupeTags((JSON.parse(detailsJson || "{}") || {}).tags); } catch { return []; }
 }
 
+/** R-745: the product's SKU, kept in details_json.sku. Never sent to the storefront. */
+export function lotSku(detailsJson: string | null | undefined): string {
+  try { const v = (JSON.parse(detailsJson || "{}") || {}).sku; return typeof v === "string" ? v.trim() : ""; } catch { return ""; }
+}
+
 /** Trim, collapse, drop blanks, dedupe case-insensitively keeping the first spelling.
  *  Anything that is not a list of strings comes back empty rather than throwing. */
 export function dedupeTags(raw: unknown): string[] {
