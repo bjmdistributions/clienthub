@@ -30,6 +30,10 @@ export interface TeamMessage {
   body: string;
   created_at: string;
   read_at: string;
+  /** R-744: the earlier message this one answers, or null. */
+  reply_to: { id: string; body: string; from_me: boolean } | null;
+  /** R-744: at most one reaction from each of the two people. */
+  reactions: { by_me: boolean; reaction: string }[];
 }
 
 export interface TeamUnread {
@@ -45,8 +49,16 @@ export const teamApi = {
   members: () => teamRequest<{ me: string; unread: number; members: TeamMember[] }>("GET", "/api/team/members"),
   unread: () => teamRequest<TeamUnread>("GET", "/api/team/unread"),
   /** Opening a conversation marks what the other person sent as read. */
-  thread: (id: string) => teamRequest<{ messages: TeamMessage[] }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
-  send: (id: string, text: string) => teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, { text }),
+  thread: (id: string) => teamRequest<{ messages: TeamMessage[]; typing?: boolean }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
+  send: (id: string, text: string, replyTo?: string) =>
+    teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, replyTo ? { text, reply_to: replyTo } : { text }),
+  /** R-744: tell the other person you are typing (or stopped). Nothing is stored. */
+  typing: (id: string, on: boolean) => teamRequest<{ ok: boolean }>("POST", `/api/team/typing/${encodeURIComponent(id)}`, { on }),
+  /** R-744: put your reaction on a message, or take it off with "". */
+  react: (messageId: string, reaction: string) => teamRequest<{ ok: boolean }>("POST", `/api/team/react/${encodeURIComponent(messageId)}`, { reaction }),
+  /** R-744: private notifications say "New message" and nothing of what was said. */
+  prefs: () => teamRequest<{ private_push: boolean }>("GET", "/api/team/prefs"),
+  setPrefs: (privatePush: boolean) => teamRequest<{ private_push: boolean }>("POST", "/api/team/prefs", { private_push: privatePush }),
   milestone: () => teamRequest<{ milestone: number | null }>("GET", "/api/team/milestone"),
   milestoneSeen: (n: number) => teamRequest<{ ok: boolean }>("POST", "/api/team/milestone/seen", { milestone: n }),
 };
