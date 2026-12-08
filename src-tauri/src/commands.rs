@@ -1606,14 +1606,11 @@ pub(crate) const PNL_CATEGORY_GROUPS: &[(&str, &str, &str)] = &[
     ("software",            "Software & subscriptions",        "Operating expenses"),
     ("advertising",         "Advertising & marketing",         "Operating expenses"),
     ("insurance",           "Business insurance",              "Operating expenses"),
-    ("health_insurance",    "Health insurance premiums",       "Operating expenses"),
     ("professional",        "Professional & legal fees",       "Operating expenses"),
     ("payroll",             "Payroll & contractors",           "Operating expenses"),
     ("commissions",         "Sales commissions & rep payouts", "Operating expenses"),
-    ("retirement",          "Retirement contributions",        "Operating expenses"),
     ("education",           "Training & education",            "Operating expenses"),
     ("gifts",               "Client gifts",                    "Operating expenses"),
-    ("charity",             "Charitable contributions",        "Operating expenses"),
     ("fee",                 "Bank & wire fees",                "Operating expenses"),
     ("merchant_fees",       "Card & processing fees",          "Operating expenses"),
     ("whatnot_fees",        "Whatnot fees",                    "Operating expenses"),
@@ -1631,6 +1628,9 @@ pub(crate) const PNL_CATEGORY_GROUPS: &[(&str, &str, &str)] = &[
     ("card_payment",        "Credit card payment",             "Transfers, owner & assets"),
     ("owner_draw",          "Owner draw",                      "Transfers, owner & assets"),
     ("owner_contribution",  "Owner contribution",              "Transfers, owner & assets"),
+    ("health_insurance",    "Health insurance premiums",       "Transfers, owner & assets"),
+    ("retirement",          "Retirement contributions",        "Transfers, owner & assets"),
+    ("charity",             "Charitable contributions",        "Transfers, owner & assets"),
     ("asset_purchase",      "Equipment or vehicle bought",     "Transfers, owner & assets"),
     ("cash_in",             "Cash deposit",                    "Transfers, owner & assets"),
     ("cash_out",            "Cash withdrawal",                 "Transfers, owner & assets"),
@@ -2054,6 +2054,21 @@ mod pnl_tests {
         assert_eq!(r.uncategorized_net, 150.0, "blank category is excluded from net income, not dropped");
         let grand_total = r.net_income + r.tax_passthrough_net + r.transfers_net + r.uncategorized_net;
         assert_eq!(grand_total, whole_year_net, "nothing may go missing quietly — the report must reconcile to the raw ledger");
+    }
+
+    // R-739: what goes on his personal return never comes off the business's profit. Mirror of the server's test.
+    #[test]
+    fn personal_categories_do_not_come_off_profit() {
+        let rows = vec![
+            amt("receipt", "in", 10000.0),
+            amt("insurance", "out", 400.0), // business insurance still comes off
+            amt("health_insurance", "out", 1200.0),
+            amt("retirement", "out", 3000.0),
+            amt("charity", "out", 250.0),
+        ];
+        let r = pnl_rollup(&rows);
+        assert_eq!(r.net_income, 9600.0);
+        assert_eq!(r.transfers_net, -4450.0, "left out of profit, not dropped");
     }
 
     // A refund that fully wipes out the year's income must zero, not floor negative
