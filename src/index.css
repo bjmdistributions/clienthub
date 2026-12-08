@@ -1552,3 +1552,16 @@ button.chat-react { cursor: pointer; padding: 0; }
 .chat-view-x { position: absolute; top: 12px; right: 16px; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 0.14); color: rgb(245 245 247); cursor: pointer; }
 .chat-view-wait { color: rgb(245 245 247); font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { .chat-view { animation: none; } }
+
+/* R-744 release 3: a task or a shared record on a message, and the menu the plus button opens. The card is its own
+   surface inside the bubble, so it reads the same on your colour and on theirs. */
+.chat-bubble.has-card { padding: 4px; width: 300px; max-width: 100%; white-space: normal; }
+.chat-bubble.has-card .chat-quote { margin: 4px 8px 6px; width: auto; }
+.chat-task, .chat-card { display: block; width: 100%; padding: 10px 12px; border: 0; border-radius: 14px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; text-align: left; }
+.chat-card { display: flex; flex-direction: column; gap: 2px; cursor: pointer; transition: opacity 130ms ease; }
+.chat-card:hover { opacity: 0.86; }
+.chat-menu { display: flex; flex-wrap: wrap; gap: 6px; animation: chat-in .13s var(--ease) both; }
+.chat-menu button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border: 1px solid rgb(var(--c-line-3)); border-radius: 999px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; font-size: 13px; cursor: pointer; }
+.chat-menu button:hover { background: rgb(var(--c-surface-2)); }
+.chat-attach.on { transform: rotate(45deg); }
+@media (prefers-reduced-motion: reduce) { .chat-menu { animation: none; } }

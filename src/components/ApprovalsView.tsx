@@ -2,7 +2,9 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { listen } from "@tauri-apps/api/event";
 import { api, isUnavailable, type ApprovalRequest, type CallRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
 import { billsApi, type BillOut, type PickTxn } from "../lib/billsApi";
-import { countOf, doneRows, headOf, rowsOn, tabOf, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
+import { countOf, doneRows, headOf, rowsOn, tabOf, taskRow, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
+import { refreshTeamUnread, teamApi, useTeamTasks, type TeamTask } from "../lib/teamApi";
+import { openConversationWith } from "../lib/teamOpen";
 import NeedsYou, { useNeedsYou, type Need } from "./NeedsYou";
 import { lotPriceBlock } from "../lib/price";
 import { fmtAmount } from "../lib/format";
@@ -66,7 +68,7 @@ function openTarget(t: NoticeTarget) {
 const BTN_SOLID = "ui-btn ui-btn-ink";
 const BTN_LINE = "ui-btn";
 /** A row plus whatever it was made from, so its buttons know what to act on. */
-type Item = InboxRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest; call?: CallRequest; need?: Need };
+type Item = InboxRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest; call?: CallRequest; need?: Need; task?: TeamTask };
 
 const fieldLabel = (k: string) => { const s = k.replace(/[_-]/g, " "); return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -697,6 +699,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   }, [load]);
 
   const today = localDay();
+  const teamTasks = useTeamTasks();
   const loadDone = useCallback(() => {
     api.listLeadNotifications(undefined, "acknowledged", 150).then((r) => {
       if (isUnavailable(r)) { setDoneFailed(true); setDone([]); return; }
@@ -778,6 +781,11 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     if (isUnavailable(await api.markCallUrgent(c.id, !c.urgent))) notSaved();
     changed();
   };
+  const taskDone = async (t: TeamTask) => {
+    try { await teamApi.moveTask(t.id, "done"); } catch { notSaved(); return; }
+    toast("Marked done", "success");
+    refreshTeamUnread();
+  };
   const putBack = async (d: DoneRow) => {
     let ok = true;
     try { ok = !isUnavailable(await api.unackLeadNotification(d.id)); } catch { ok = false; }
@@ -827,6 +835,8 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
         rows.push({ key: "renewals", group: "requests", kind: "renewals", label: "Listings to renew", urgency: "needs", dueDay: "", subject: renewalLine(staleListings.length), createdAt: "" });
       }
     }
+    // R-744: a task a teammate sent stays here until it is marked done.
+    for (const t of teamTasks) rows.push({ ...taskRow(t, today), task: t });
     if (books) {
       for (const need of bank.items) {
         const first = need.lines[0];
@@ -842,7 +852,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
       ...(requestsFailed ? (["requests"] as const) : []),
     ];
     return { todo: rowsOn(rows, "todo", today), news: rowsOn(rows, "news", today), failedGroups };
-  }, [notices, noticesFailed, pending, items, calls, admin, books, customersFailed, requestsFailed, me, today, bank.items, billAmounts, lotsWaiting, staleListings.length]);
+  }, [notices, noticesFailed, pending, items, calls, admin, books, customersFailed, requestsFailed, me, today, bank.items, billAmounts, lotsWaiting, staleListings.length, teamTasks]);
   const retry = (g: NoticeGroup) => { if (g === "customers" || g === "requests") load(); else notices?.refresh(); };
   const ready = !loading && (!notices || notices.loaded);
 
@@ -864,6 +874,18 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
           <button onClick={() => undoClear(r.key)} className={BTN_LINE}>Undo</button>
         </div>
       );
+    }
+    if (r.task) {
+      const t = r.task;
+      const words = (t.words || "").trim();
+      return (<>
+        {words && <p className="text-[14px] text-ink whitespace-pre-wrap break-words">{words}</p>}
+        <p className={`text-[14px] text-ink-2 ${words ? "mt-2" : ""}`}>The task is in your conversation{t.from_name ? ` with ${t.from_name}` : ""}. Its button there starts the work, and it stays on this list until it is marked done.</p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => openConversationWith(t.from_id)} className={BTN_SOLID}>Open the conversation</button>
+          <button onClick={() => taskDone(t)} className={BTN_LINE}>Mark done</button>
+        </div>
+      </>);
     }
     if (r.call) {
       const c = r.call;

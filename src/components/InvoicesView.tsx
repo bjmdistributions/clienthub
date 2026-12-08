@@ -156,12 +156,16 @@ export default function InvoicesView() {
   // per section it picked. Read once and cleared; nothing leaves the shelf until the
   // invoice is actually created (InvoiceForm.submit).
   const [prefill, setPrefill] = useState<InvoicePrefill | null>(null);
+  // R-744: a task in a team message opens the new invoice with its customer already picked.
+  const [startClient, setStartClient] = useState<string | null>(null);
   useEffect(() => {
     let raw: string | null = null;
     try {
       // R-598: the Home New invoice button lands here with the form open.
       if (localStorage.getItem("invoices_open_new")) {
         localStorage.removeItem("invoices_open_new");
+        setStartClient(localStorage.getItem("invoices_open_client"));
+        localStorage.removeItem("invoices_open_client");
         setEditing(null);
         setShowForm(true);
       }
@@ -386,8 +390,8 @@ export default function InvoicesView() {
 
       {/* Invoice form */}
       {showForm && (
-        <InvoiceForm clients={clients} initial={editing} prefill={editing ? null : prefill}
-          onClose={() => { setShowForm(false); setEditing(null); setPrefill(null); load(); }} />
+        <InvoiceForm clients={clients} initial={editing} prefill={editing ? null : prefill} startClient={editing ? null : startClient}
+          onClose={() => { setShowForm(false); setEditing(null); setPrefill(null); setStartClient(null); load(); }} />
       )}
 
       {/* Mark paid modal */}
@@ -638,8 +642,11 @@ export default function InvoicesView() {
   );
 }
 
-function InvoiceForm({ clients, initial, prefill, onClose }: { clients: Client[]; initial?: Invoice | null; prefill?: InvoicePrefill | null; onClose: () => void }) {
+function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clients: Client[]; initial?: Invoice | null; prefill?: InvoicePrefill | null; startClient?: string | null; onClose: () => void }) {
   const [clientId, setClientId]     = useState(initial?.client_id ?? clients[0]?.id ?? "");
+  // R-744: the customer a task named is picked once the customers are read.
+  const startKnown = !!startClient && clients.some((c) => c.id === startClient);
+  useEffect(() => { if (startKnown && startClient) setClientId(startClient); }, [startKnown, startClient]);
   const [clientSearch, setClientSearch] = useState("");
   const [showClientPicker, setShowClientPicker] = useState(true);
   const [createNew, setCreateNew]   = useState(false);

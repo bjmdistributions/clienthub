@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LeadNotification } from "./api";
-import { countOf, doneRows, headOf, rowsOn, tabOf, waitedWords, wordsOf, type InboxRow } from "./inbox";
+import { countOf, doneRows, headOf, rowsOn, tabOf, taskRow, waitedWords, wordsOf, type InboxRow } from "./inbox";
+import type { TeamTask } from "./teamApi";
 import { bellCountOf, callRow, customerRow, noticeRow, noticeTarget } from "./notices";
 
 const TODAY = "2026-12-08";
@@ -92,5 +93,27 @@ describe("R-741: a bill notice names its bill", () => {
     expect(noticeTarget({ kind: "bill_due", payload_json: '{"bill_id":"b_9"}' })).toEqual({ to: "bill", id: "b_9" });
     expect(noticeTarget({ kind: "bill_overdue", payload_json: null, entity_id: "bill:b1:2026-12-05:overdue" })).toEqual({ to: "bill", id: "b1" });
     expect(noticeTarget({ kind: "bill_due", payload_json: null, entity_id: null })).toEqual({ to: "bill" });
+  });
+});
+
+describe("R-744: a task a teammate sent is on Needs you until it is done", () => {
+  const task = (over: Partial<TeamTask> = {}): TeamTask => ({
+    id: "t1", message_id: "m1", kind: "invoice", title: "", client_id: "c1", client_name: "Mesa Outlet", due_day: "2026-12-10",
+    status: "not_started", from_id: "u2", mine: true, created_at: "2026-12-08T12:00:00Z", words: "Invoice needed: Mesa Outlet, by Dec 10\n40 pallets", from_name: "Riley Stone", ...over,
+  });
+  it("reads as what was asked, who asked and by when", () => {
+    const r = taskRow(task(), TODAY);
+    expect(wordsOf(r, TODAY, NOW)).toEqual({ title: "Invoice needed: Mesa Outlet", line: "From Riley, due Dec 10", meta: "", hot: false });
+    expect(headOf(r, TODAY, NOW)).toBe("Task from Riley, due Dec 10");
+    expect(tabOf(r, TODAY)).toBe("todo");
+  });
+  it("is red once its day has passed, and says it was started", () => {
+    const r = taskRow(task({ due_day: "2026-12-05", status: "started" }), TODAY);
+    expect(wordsOf(r, TODAY, NOW)).toMatchObject({ line: "From Riley, started, was due Dec 5", hot: true });
+  });
+  it("uses the sender's own words for a task of their own, and counts on the bell", () => {
+    const r = taskRow(task({ kind: "other", title: "Sweep bay 3", due_day: "", words: "Task: Sweep bay 3" }), TODAY);
+    expect(wordsOf(r, TODAY, NOW)).toMatchObject({ title: "Sweep bay 3", line: "From Riley" });
+    expect(bellCountOf({ pendingCustomers: 0, requests: [], notices: [], tasks: 2 }, TODAY)).toBe(2);
   });
 });

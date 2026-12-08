@@ -5,10 +5,11 @@
 import type { LeadNotification } from "./api";
 import { fmtAmount } from "./format";
 import { compareRows, noticeRow, sectionOf, whenWords, type NoticeRow, type RowKind } from "./notices";
+import type { TeamTask } from "./teamApi";
 
 /** Three kinds the server's notices do not have: a question about the bank feed, the storefront listings to renew
  *  (one row for all of them), and the lots waiting at the upload address (one row for all of them). */
-export type InboxKind = RowKind | "bank_question" | "renewals" | "lots";
+export type InboxKind = RowKind | "bank_question" | "renewals" | "lots" | "team_task";
 export type InboxRow = Omit<NoticeRow, "kind"> & {
   kind: InboxKind;
   /** How many things this one row stands for on the count (the waiting lots). 1 when absent. */
@@ -28,6 +29,19 @@ export const tabOf = (r: Pick<InboxRow, "kind" | "createdAt" | "moneyIn" | "urge
 /** The rows of one tab, most urgent first. */
 export function rowsOn<T extends InboxRow>(rows: readonly T[], tab: InboxTab, today: string): T[] {
   return rows.filter((r) => tabOf(r, today) === tab).sort((a, b) => compareRows(a as unknown as NoticeRow, b as unknown as NoticeRow));
+}
+
+/** R-744: a task a teammate sent in a message, as a row. It stays until it is marked done, and it is red once its
+ *  day has passed. The label says who it is from; the subject is what they asked for. */
+export function taskRow(t: TeamTask, today: string): InboxRow {
+  const first = (t.words || "").split("\n")[0].replace(/, by [A-Z][a-z]{2} \d+$/, "").trim();
+  const from = (t.from_name || "").trim().split(/\s+/)[0] || "a teammate";
+  return {
+    key: `task:${t.id}`, group: "requests", kind: "team_task",
+    label: `From ${from}${t.status === "started" ? ", started" : ""}`,
+    urgency: t.due_day && t.due_day < today ? "overdue" : "needs",
+    dueDay: t.due_day || "", subject: (t.kind === "other" ? t.title : first) || "Task", createdAt: t.created_at || "",
+  };
 }
 
 /** The number a tab wears. A row that stands for several things counts each of them, so To do matches the bell. */
@@ -93,12 +107,18 @@ export function wordsOf(r: InboxRow, today: string, nowMs: number = Date.now()):
     case "renewals": line = "On your storefront past their time"; break;
     // A bank question keeps its question as the label and the transaction's own words as the subject.
     case "bank_question": title = subject || "Your bank"; line = r.label; meta = money; break;
+    case "team_task": {
+      const due = r.dueDay ? (hot ? when.replace(/^Due /, "Was due ") : when) : "";
+      title = subject || "Task"; line = due ? `${r.label}, ${lowerFirst(due)}` : r.label; meta = r.dueDay ? "" : when;
+      break;
+    }
   }
   return { title, line, meta, hot };
 }
 
 /** The small line above the title on the right-hand side: what kind of thing it is and how long it has waited. */
 export function headOf(r: InboxRow, today: string, nowMs: number = Date.now()): string {
+  if (r.kind === "team_task") return `Task ${lowerFirst(wordsOf(r, today, nowMs).line)}`;
   const waited = r.kind === "call_request" || r.kind === "call_urgent" ? waitedWords(r.createdAt, nowMs) : "";
   const kind = r.kind === "bank_question" ? "Bank question" : r.kind === "lots" ? "New lots" : r.kind === "renewals" ? "Storefront" : r.label;
   if (waited) return `${kind}, waiting ${waited}`;

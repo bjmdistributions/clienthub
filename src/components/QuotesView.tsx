@@ -50,6 +50,18 @@ export default function QuotesView({ onNavigate }: Props) {
 
   const load = async () => { setQuotes(await api.listQuotes()); };
   useEffect(() => { load(); api.listClients().then(setClients).catch(() => {}); }, []);
+  // R-744: a task in a team message opens a new quote with its customer already picked.
+  const [startClient, setStartClient] = useState("");
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem("quotes_open_new")) return;
+      localStorage.removeItem("quotes_open_new");
+      setStartClient(localStorage.getItem("quotes_open_client") || "");
+      localStorage.removeItem("quotes_open_client");
+      setEditing(null);
+      setShowForm(true);
+    } catch { /* storage blocked: Quotes just opens */ }
+  }, []);
 
   const clientName = (id: string) => clients.find((c) => c.id === id)?.name ?? "-";
   const clientEmail = (id: string) => clients.find((c) => c.id === id)?.email ?? "";
@@ -238,7 +250,8 @@ export default function QuotesView({ onNavigate }: Props) {
         <QuoteForm
           initial={editing}
           clients={clients}
-          onClose={() => { setShowForm(false); setEditing(null); load(); }}
+          startClient={editing ? "" : startClient}
+          onClose={() => { setShowForm(false); setEditing(null); setStartClient(""); load(); }}
         />
       )}
 
@@ -376,9 +389,9 @@ function QuoteDetailPanel({ quote, clientName, displayStatus, onClose, onPdf, on
   );
 }
 
-function QuoteForm({ initial, clients, onClose }: { initial: Quote | null; clients: Client[]; onClose: () => void }) {
+function QuoteForm({ initial, clients, startClient, onClose }: { initial: Quote | null; clients: Client[]; startClient?: string; onClose: () => void }) {
   const blankItem = (): LineItem => ({ description: "", qty: 1, rate: 0, amount: 0 });
-  const [clientId, setClientId] = useState(initial?.client_id ?? "");
+  const [clientId, setClientId] = useState(initial?.client_id ?? startClient ?? "");
   const [validUntil, setValidUntil] = useState(
     initial?.valid_until?.slice(0, 10) ?? localDay(new Date(Date.now() + 30 * 864e5))
   );

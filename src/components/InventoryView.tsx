@@ -305,7 +305,10 @@ export default function InventoryView() {
     window.addEventListener("inventory-prefill-lot", onPrefill as EventListener);
     return () => window.removeEventListener("inventory-prefill-lot", onPrefill as EventListener);
   }, []);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // R-744: a lot shared in a team message opens here once the lots are read.
+  const [openId, setOpenId] = useState<string | null>(() => {
+    try { const id = sessionStorage.getItem("inventory_open_lot"); if (id) sessionStorage.removeItem("inventory_open_lot"); return id; } catch { return null; }
+  });
   useEffect(() => {
     const lot = openId ? lots.find((l) => l.id === openId) : undefined;
     if (lot) { setOpenId(null); setEditing(lot); setShowForm(true); }

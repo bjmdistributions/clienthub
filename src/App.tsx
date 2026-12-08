@@ -62,7 +62,8 @@ import { tabSwitchAction, tabToShow } from "./lib/tabSwitch";
 import { useNotices } from "./lib/useNotices";
 import { useNeedsYou } from "./components/NeedsYou";
 import { AUTO_THEME_EVENT, autoThemeOn, darkAt, saveAutoTheme } from "./lib/autoTheme";
-import { teamApi, useTeamMessages, useTeamUnread } from "./lib/teamApi";
+import { teamApi, useTeamMessages, useTeamTasks, useTeamUnread } from "./lib/teamApi";
+import { localDay } from "./lib/format";
 import { confetti } from "./lib/confetti";
 import {
   ALL_TABS, SHELL_LAYOUT_EVENT, hiddenSections, landingTab, layoutSections, readShellLayout, shellDrawsHeader, visibleTabs,
@@ -619,6 +620,7 @@ export default function App() {
   // R-707: messages from other members. Raises a pop-up for each new one and counts them on Settings.
   useTeamMessages(me);
   const teamUnread = useTeamUnread();
+  const teamTasks = useTeamTasks();
   // R-709: the first time this person opens Ecliptr after the team passes another hundred completed deals, the
   // confetti plays once and the server is told, so the phone and the other computer do not play it again.
   useEffect(() => {
@@ -646,13 +648,13 @@ export default function App() {
   }, []);
   const bankNeeds = useNeedsYou(bankTick);
   const bankQuestions = me && (isAdmin(me) || can(me, "financials:view")) ? bankNeeds.items.length : 0;
-  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls, bankQuestions });
+  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls, bankQuestions, tasks: teamTasks.length });
   const bellShown = canSeeTeamNotices(me) || logisticsOnly;
   const bellCount = logisticsOnly ? notices.logisticsCount : apTotal;
   const bellTab: Tab = logisticsOnly ? "logistics" : "approvals";
   // R-571: the count is red while something urgent waits (money in today, an overdue bill or carrier, the pay day,
   // an urgent load), and a calm grey when everything on it can wait.
-  const bellUrgent = logisticsOnly ? notices.logisticsUrgent : bellUrgentOf(notices.team);
+  const bellUrgent = logisticsOnly ? notices.logisticsUrgent : bellUrgentOf(notices.team) || teamTasks.some((t) => !!t.due_day && t.due_day < localDay());
 
   // R-591: the company logo sits beside the name. Re-read when Settings saves the company and when the window comes
   // back, so a logo picked on another computer shows up here (the server answers 304 when nothing changed).
@@ -1171,7 +1173,7 @@ export default function App() {
         {t === "brief"      && <BriefView me={me} currentUser={me ? { name: me.display_name, role: me.is_admin ? "owner" : "sales_rep" } : null} />}
         {t === "newsletter" && <EmailView />}
         {t === "settings"   && <SettingsView me={me} />}
-        {t === "members"    && <MembersPanel />}
+        {t === "members"    && <MembersPanel me={me} />}
         {t === "platform"   && <PlatformView />}
         {t === "datasafety" && <DataSafetyView />}
       </Suspense>

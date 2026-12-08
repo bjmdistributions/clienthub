@@ -1,6 +1,6 @@
 // R-744: how a conversation is laid out. Pure rules, so the computer's screen can be tested without a DOM; the
 // phone's `mbLayout` in www/app.js follows the same ones.
-import type { TeamMessage } from "./teamApi";
+import type { CardKind, TaskKind, TaskStatus, TeamCard, TeamMessage, TeamTask } from "./teamApi";
 
 /** Messages from one person this close together read as one run: one tail, one time. */
 const RUN_GAP_MS = 5 * 60_000;
@@ -52,7 +52,7 @@ export function layOut(messages: readonly TeamMessage[], now = new Date()): Laid
     const t = new Date(m.created_at).getTime();
     const newDay = !prev || dayKey(new Date(prev.created_at)) !== dayKey(new Date(m.created_at));
     const joins = (o: TeamMessage | undefined) =>
-      !!o && o.from_me === m.from_me && dayKey(new Date(o.created_at)) === dayKey(new Date(m.created_at))
+      !!o && o.from_me === m.from_me && (o.from_id ?? "") === (m.from_id ?? "") && dayKey(new Date(o.created_at)) === dayKey(new Date(m.created_at))
       && Math.abs(new Date(o.created_at).getTime() - t) <= RUN_GAP_MS;
     return { m, day: newDay ? dayLabel(m.created_at, now) : "", first: !joins(prev), last: !joins(next) };
   });
@@ -95,3 +95,48 @@ export function fileRefusal(f: { type: string; size: number }): string {
   if (!video && f.size > MAX_PICTURE_BYTES) return "That picture is over 12 MB.";
   return "";
 }
+
+// ── R-744 release 3: a task sent in a message, a record shared in one ────────
+// The phone's MB_TASKS, MB_STATUS and MB_CARDS in www/app.js hold the same words: change the two together.
+export interface TaskDef { kind: TaskKind; label: string; start: string; open: string }
+export const TASK_KINDS: readonly TaskDef[] = [
+  { kind: "invoice", label: "Invoice needed", start: "Start the invoice", open: "Open the invoice" },
+  { kind: "quote", label: "Quote needed", start: "Start the quote", open: "Open the quote" },
+  { kind: "call", label: "Call a customer", start: "Open the customer", open: "Open the customer" },
+  { kind: "count", label: "Count a load", start: "Open deliveries", open: "Open deliveries" },
+  { kind: "other", label: "In your own words", start: "Start", open: "" },
+];
+export const taskDef = (kind: string): TaskDef => TASK_KINDS.find((d) => d.kind === kind) ?? TASK_KINDS[4];
+export const TASK_STATUS_WORDS: Record<TaskStatus, string> = { not_started: "Not started", started: "Started", done: "Done" };
+/** A task of this kind names a customer. */
+export const taskHasCustomer = (kind: TaskKind): boolean => kind !== "other" && kind !== "count";
+/** What the box under the kinds asks for. */
+export const taskNoteLabel = (kind: TaskKind): string => (kind === "other" ? "What needs doing" : kind === "count" ? "Which load" : "Anything to add");
+
+const shortDay = (day: string): string => {
+  const d = new Date(`${day}T12:00:00`);
+  return isNaN(d.getTime()) ? day : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+};
+/** "By Dec 12", or "Was due Dec 12" once that day has passed and it is not done. */
+export function taskDue(t: Pick<TeamTask, "due_day" | "status">, today: string): { words: string; late: boolean } {
+  if (!t.due_day) return { words: "", late: false };
+  const late = t.status !== "done" && t.due_day < today;
+  return { words: `${late ? "Was due" : "By"} ${shortDay(t.due_day)}`, late };
+}
+
+/** What a task card shows: its heading, the customer or the sender's own words, and what was added under them. */
+export function taskLines(t: Pick<TeamTask, "kind" | "title" | "client_name">, body: string): { head: string; name: string; note: string } {
+  const own = t.kind === "other";
+  const note = own ? "" : body.split("\n").slice(1).join("\n").trim();
+  return { head: own ? "Task" : taskDef(t.kind).label, name: own ? t.title : t.client_name, note };
+}
+
+export const CARD_WORDS: Record<CardKind, string> = { invoice: "Invoice", deal: "Deal", client: "Customer", load: "Load", lot: "Inventory" };
+/** The words sent with a shared record, or "" when the message is the record alone. */
+export function cardCaption(m: { body: string; card?: TeamCard | null }): string {
+  if (!m.card) return m.body;
+  return m.body === `${CARD_WORDS[m.card.kind] ?? "Record"}: ${m.card.title}` ? "" : m.body;
+}
+
+/** A first name, for the line above somebody's messages in the shared conversation. */
+export const firstName = (name: string | undefined | null): string => (name || "").trim().split(/\s+/)[0] || "";

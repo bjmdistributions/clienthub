@@ -577,13 +577,15 @@ export function bellCountOf(a: {
   pendingCalls?: number | null;
   /** R-741: the questions about the bank feed still waiting for an answer. They are on Needs you, so they count. */
   bankQuestions?: number;
+  /** R-744: the tasks teammates sent this person that are not done. */
+  tasks?: number;
 }, today: string = localDay()): number {
   const callsKnown = typeof a.pendingCalls === "number";
   const isCall = (k: string) => k === "call_request" || k === "call_urgent";
   const waiting = a.notices.filter((n) => n.status !== "acknowledged" && !(callsKnown && isCall(n.kind))
     && (n.kind === "supply_lead" || n.kind === "call_request" || isNeedsYouKind(n.kind) || (n.kind === "bank_txn" && noticeTier(n, today) === "urgent"))).length;
   const deletions = a.requests.filter((r) => r.kind === "client_delete" || isFeedKind(r.kind)).length;
-  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting + (callsKnown ? (a.pendingCalls as number) : 0) + Math.max(0, a.bankQuestions ?? 0);
+  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting + (callsKnown ? (a.pendingCalls as number) : 0) + Math.max(0, a.bankQuestions ?? 0) + Math.max(0, a.tasks ?? 0);
 }
 
 /** R-571: the bell is red while anything urgent is waiting, and a calm grey when what waits can wait. */

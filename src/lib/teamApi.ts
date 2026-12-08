@@ -22,6 +22,49 @@ export interface TeamMember {
   last: { body: string; created_at: string; from_me: boolean } | null;
   /** This row is the caller. */
   me: boolean;
+  /** R-744 release 3: this row is the conversation everybody on the team shares. */
+  room?: boolean;
+}
+
+/** R-744 release 3: the one conversation the whole team shares. */
+export interface TeamRoom {
+  id: string;
+  display_name: string;
+  unread: number;
+  last: { body: string; created_at: string; from_me: boolean; from_name: string } | null;
+  people: number;
+}
+
+export type TaskKind = "invoice" | "quote" | "call" | "count" | "other";
+export type TaskStatus = "not_started" | "started" | "done";
+/** R-744 release 3: a task one person sent another in a message. */
+export interface TeamTask {
+  id: string;
+  message_id: string;
+  kind: TaskKind;
+  /** The sender's own words, for a task of the kind "other". */
+  title: string;
+  client_id: string;
+  client_name: string;
+  /** YYYY-MM-DD, or "" with no day. */
+  due_day: string;
+  status: TaskStatus;
+  from_id: string;
+  /** It was sent to the caller. */
+  mine: boolean;
+  created_at: string;
+  /** Only on the list Needs you reads: the message as it was sent, and who sent it. */
+  words?: string;
+  from_name?: string;
+}
+
+export type CardKind = "invoice" | "deal" | "client" | "load" | "lot";
+/** R-744 release 3: a record shared into a conversation. The words are the ones the sender saw. */
+export interface TeamCard {
+  kind: CardKind;
+  id: string;
+  title: string;
+  sub: string;
 }
 
 export interface TeamMessage {
@@ -31,9 +74,14 @@ export interface TeamMessage {
   created_at: string;
   read_at: string;
   /** R-744: the earlier message this one answers, or null. */
-  reply_to: { id: string; body: string; from_me: boolean } | null;
-  /** R-744: at most one reaction from each of the two people. */
-  reactions: { by_me: boolean; reaction: string }[];
+  reply_to: { id: string; body: string; from_me: boolean; from_name?: string } | null;
+  /** R-744: at most one reaction from each person. */
+  reactions: { by_me: boolean; reaction: string; name?: string }[];
+  /** R-744 release 3: who sent it. The shared conversation needs the name; a one-to-one does not. */
+  from_id?: string;
+  from_name?: string;
+  task?: TeamTask | null;
+  card?: TeamCard | null;
   /** R-744 release 2: the picture or video the message carries, or null. */
   file?: TeamFile | null;
 }
@@ -55,12 +103,18 @@ function teamRequest<T>(method: "GET" | "POST", path: string, body?: unknown): P
 }
 
 export const teamApi = {
-  members: () => teamRequest<{ me: string; unread: number; members: TeamMember[] }>("GET", "/api/team/members"),
+  members: () => teamRequest<{ me: string; unread: number; members: TeamMember[]; room?: TeamRoom | null }>("GET", "/api/team/members"),
   unread: () => teamRequest<TeamUnread>("GET", "/api/team/unread"),
   /** Opening a conversation marks what the other person sent as read. */
-  thread: (id: string) => teamRequest<{ messages: TeamMessage[]; typing?: boolean }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
-  send: (id: string, text: string, replyTo?: string) =>
-    teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, replyTo ? { text, reply_to: replyTo } : { text }),
+  thread: (id: string) => teamRequest<{ messages: TeamMessage[]; typing?: boolean; typing_name?: string }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
+  send: (id: string, text: string, replyTo?: string, card?: TeamCard) =>
+    teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, { text, ...(replyTo ? { reply_to: replyTo } : {}), ...(card ? { card } : {}) }),
+  /** R-744 release 3: send a task to one person, and move one between Not started, Started and Done. */
+  sendTask: (id: string, task: { kind: TaskKind; text: string; due_day: string; client_id: string; client_name: string }) =>
+    teamRequest<TeamMessage>("POST", `/api/team/tasks/${encodeURIComponent(id)}`, task),
+  moveTask: (taskId: string, status: TaskStatus) => teamRequest<{ task: TeamTask }>("POST", `/api/team/task/${encodeURIComponent(taskId)}`, { status }),
+  /** The tasks sent to the caller that are not done. */
+  tasks: () => teamRequest<{ tasks: TeamTask[] }>("GET", "/api/team/tasks"),
   /** R-744 release 2: send a picture or a video, with words or without. The bytes go as the raw body of the call. */
   sendFile: async (id: string, file: Blob, caption: string, replyTo?: string) =>
     invoke<TeamMessage>("team_send_file", new Uint8Array(await file.arrayBuffer()), {
@@ -112,6 +166,17 @@ export function useTeamUnread(): number {
   return useSyncExternalStore(subscribe, () => unreadCount);
 }
 
+// R-744 release 3: the tasks sent to this person that are not done. Needs you lists them and the bell counts them.
+let openTasks: TeamTask[] = [];
+function setTasks(list: TeamTask[]) {
+  if (JSON.stringify(list) === JSON.stringify(openTasks)) return;
+  openTasks = list;
+  listeners.forEach((l) => l());
+}
+export function useTeamTasks(): TeamTask[] {
+  return useSyncExternalStore(subscribe, () => openTasks);
+}
+
 /** Read the count again now (after a conversation was opened, which marks it read). */
 export function refreshTeamUnread() {
   window.dispatchEvent(new Event(REFRESH_EVENT));
@@ -138,10 +203,12 @@ export function useTeamMessages(me: Me | null | undefined) {
   const seen = useRef<string[] | null | undefined>(undefined);
   useEffect(() => {
     seen.current = undefined;
-    if (!userId) { setUnread(0); return; }
+    if (!userId) { setUnread(0); setTasks([]); return; }
     let dead = false;
     const key = seenKeyFor(userId);
     const read = async () => {
+      // An older server has no task list; the messages are still read.
+      teamApi.tasks().then((t) => { if (!dead && Array.isArray(t?.tasks)) setTasks(t.tasks); }).catch(() => {});
       let r: TeamUnread;
       try { r = await teamApi.unread(); } catch { return; }
       if (dead) return;
