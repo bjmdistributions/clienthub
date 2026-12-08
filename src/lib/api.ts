@@ -2461,6 +2461,8 @@ export interface LotDetails {
   off_site?: boolean;
   /** R-714: what each load's count put in (count_core::lot_details_after), so a load brought in again replaces it. */
   from_counts?: unknown[];
+  /** R-745: the product's SKU. Private, never on the storefront. */
+  sku?: string;
   // Volume price breaks, ascending, per-unit prices. Absent on a lot that sells at one
   // price. See LotPriceTier for why the last row needs no upper bound.
   price_tiers?: LotPriceTier[] | null;

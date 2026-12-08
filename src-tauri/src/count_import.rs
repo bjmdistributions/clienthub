@@ -396,6 +396,7 @@ pub async fn count_inventory(load_id: String, plan: Option<Plan>, leave_out: Opt
         }
         let (d, q) = core::lot_details_after(lot.details.as_deref(), lot.quantity, &load_id, &l.head.name, p.as_ref(), &t, false);
         let (d, cost) = core::priced(&d, &load_id, unit);
+        let d = p.as_ref().map(|p| core::with_sku(&d, &line_skus(&l.lines, p))).unwrap_or(d);
         let mut cols = Map::new();
         cols.insert("quantity".into(), json!(q));
         cols.insert("details_json".into(), json!(d));
@@ -414,6 +415,7 @@ pub async fn count_inventory(load_id: String, plan: Option<Plan>, leave_out: Opt
         let p = core::combine(&ps);
         let (d, q) = core::lot_details_after(None, 0, &load_id, &l.head.name, Some(&p), &t, true);
         let (d, cost) = core::priced(&d, &load_id, unit);
+        let d = core::with_sku(&d, &line_skus(&l.lines, &p));
         let lot_id = uuid::Uuid::new_v4().to_string();
         let mut cols = Map::new();
         cols.insert("name".into(), json!(p.name));
@@ -440,6 +442,11 @@ pub async fn count_inventory(load_id: String, plan: Option<Plan>, leave_out: Opt
         made += 1;
     }
     Ok(json!({ "made": made, "added": added, "taken_back": taken_back, "lots": ids }))
+}
+
+/// R-745: the SKUs on the load's lines a product is made of, for `core::with_sku`.
+fn line_skus(lines: &[cc::LoadLine], p: &Product) -> Vec<String> {
+    p.items.iter().filter_map(|it| lines.iter().find(|l| l.id == it.line_id).map(|l| l.sku.clone())).collect()
 }
 
 /// R-740: a new Inventory product's photos: every picture put on the load's lines it is made of, each once, eight
