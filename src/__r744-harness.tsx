@@ -28,7 +28,7 @@ let privatePush = false;
 const params = new URLSearchParams(location.search);
 const typingOn = params.get("typing") !== "0";
 
-const shaped = (id: string) => (threads[id] || []).map((m) => {
+const shaped = (id: string): A[] => (threads[id] || []).map((m) => {
   const q = m.reply_to ? (threads[id] || []).find((x) => x.id === m.reply_to) : null;
   return { ...m, reply_to: q ? { id: q.id, body: q.body, from_me: q.from_me } : null, reactions: reactions[m.id] || [] };
 });
