@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ChevronLeft, Send } from "lucide-react";
 import { Section } from "./ui";
 import StatusPill from "./StatusPill";
+import { api } from "../lib/api";
 import { refreshTeamUnread, teamApi, whenLabel, type TeamMember, type TeamMessage } from "../lib/teamApi";
 
 // R-707: Settings, Members. Everyone in the organization with their photo, and a conversation with each of them.
@@ -33,8 +34,10 @@ export default function MembersPanel() {
 
   const load = useCallback(async () => {
     try {
-      const r = await teamApi.members();
-      setMembers(r.members);
+      // R-742: your own row is drawn from this computer's profile. The server's copy of a photo or a name you just
+      // changed arrives with the next sync, and until then the list showed the old one.
+      const [r, mine] = await Promise.all([teamApi.members(), api.employeeMe().catch(() => null)]);
+      setMembers(mine ? r.members.map((m) => (m.me ? { ...m, avatar: mine.avatar || "", display_name: mine.display_name || m.display_name, title: mine.title || "" } : m)) : r.members);
       setFailed(null);
     } catch (e) {
       setFailed(typeof e === "string" ? e : "Could not load your team. Check your connection and try again.");

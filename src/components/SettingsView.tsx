@@ -1021,7 +1021,8 @@ function AccountTab() {
       if (m) { setMe(m); setForm({ display_name: m.display_name, title: m.title || "", phone: m.phone || "", avatar: m.avatar || "" }); }
     }).finally(() => setReady(true));
   }, []);
-  const save = async () => { await api.updateMyAccount(form); };
+  // R-742: sent up at once, so the rest of the team sees a new photo or name without waiting for the next sync.
+  const save = async () => { await api.updateMyAccount(form); api.netsyncSyncNow().catch(() => {}); };
   useAutosave(form, save, ready && !!me);
   const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]; if (!f) return;
