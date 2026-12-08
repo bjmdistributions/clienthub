@@ -29,6 +29,8 @@ const BODY_SIZE: f32 = 9.5;
 const SMALL_SIZE: f32 = 8.5;
 const LINE_H: f32 = 4.7;
 const PARA_GAP: f32 = 2.4;
+/// Baseline to baseline between two rows of the order table.
+const ROW_H: f32 = 6.0;
 /// Bottom margin before a new page is started.
 const PAGE_BOTTOM: f32 = 26.0;
 
@@ -287,21 +289,23 @@ pub fn build_po_bytes(
         cursor += w;
     }
 
+    // `text` and `right` step down a line after drawing, so every cell of a row is
+    // drawn from the same `row_y` (R-738: they used to run down the page as a staircase).
     let header_top = d.y + 1.0;
     d.band(header_top, 6.0);
-    d.y -= 4.0;
+    let row_y = d.y - 3.0;
     for (i, (head, _, right)) in COLUMNS.iter().enumerate() {
         let (x, w) = xs[i];
-        d.layer.set_fill_color(black());
+        d.y = row_y;
         if *right {
             d.right(head, SMALL_SIZE, x + w - 1.0, true);
         } else {
             d.text(head, SMALL_SIZE, x + 1.0, true);
         }
     }
-    d.y -= 1.5;
+    d.y = header_top - 6.0;
     d.rule(d.y, 0.4);
-    d.y -= 3.0;
+    d.y -= ROW_H - 1.5;
 
     let mut total_units = 0.0_f64;
     let mut total_price = 0.0_f64;
@@ -321,6 +325,7 @@ pub fn build_po_bytes(
             ("", 5, true),
             ("", 6, true),
         ];
+        let row_y = d.y;
         // Render the string cells first, then the numeric ones.
         for (text, i, right) in cells {
             let (x, w) = xs[i];
@@ -328,23 +333,26 @@ pub fn build_po_bytes(
                 continue;
             }
             let clipped = clip(text, BODY_SIZE, false, w - 2.0);
+            d.y = row_y;
             if right {
                 d.right(&clipped, BODY_SIZE, x + w - 1.0, false);
             } else {
                 d.text(&clipped, BODY_SIZE, x + 1.0, false);
             }
         }
-        // Numeric cells share the row baseline, so they are drawn after the strings.
         let (qx, qw) = xs[4];
+        d.y = row_y;
         d.right(&format_qty(line.qty), BODY_SIZE, qx + qw - 1.0, false);
         let (ux, uw) = xs[5];
+        d.y = row_y;
         d.right(&money(line.unit_price), BODY_SIZE, ux + uw - 1.0, false);
         let (ex, ew) = xs[6];
+        d.y = row_y;
         d.right(&money(ext), BODY_SIZE, ex + ew - 1.0, false);
-        d.y -= LINE_H;
+        d.y = row_y - ROW_H;
     }
-    d.rule(d.y + 3.0, 0.4);
-    d.y -= 6.0;
+    d.rule(d.y + ROW_H - 2.0, 0.4);
+    d.y -= 4.0;
 
     // ----- Totals -----
     let (ex, ew) = xs[6];
@@ -362,7 +370,7 @@ pub fn build_po_bytes(
 
     // ----- Signatures -----
     d.y -= 10.0;
-    if d.y < PAGE_BOTTOM + 40.0 {
+    if d.y < PAGE_BOTTOM + 30.0 {
         d.page();
     }
     let sign = |d: &mut Doc, title: &str, name: &str, x: f32| {
