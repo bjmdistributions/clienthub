@@ -9,14 +9,14 @@ export type Reaction = "up" | "check" | "heart" | "laugh";
 export const REACTIONS: Reaction[] = ["up", "check", "heart", "laugh"];
 export const REACTION_WORDS: Record<Reaction, string> = { up: "Thumbs up", check: "Done", heart: "Heart", laugh: "Laugh" };
 
-/** The colour your own bubbles take on this device. Graphite is Ecliptr's own; the rest are the system colours. */
-export const CHAT_TONES = ["graphite", "blue", "purple", "green", "orange", "pink"] as const;
+/** The colour your own bubbles take on this device. Blue unless you picked another (R-747). */
+export const CHAT_TONES = ["blue", "graphite", "purple", "green", "orange", "pink"] as const;
 export type ChatTone = (typeof CHAT_TONES)[number];
 export const CHAT_TONE_KEY = "clienthub_chat_tone";
 export function readChatTone(store: Pick<Storage, "getItem"> | null): ChatTone {
   let v: string | null = null;
   try { v = store?.getItem(CHAT_TONE_KEY) ?? null; } catch { /* private window */ }
-  return (CHAT_TONES as readonly string[]).includes(v ?? "") ? (v as ChatTone) : "graphite";
+  return (CHAT_TONES as readonly string[]).includes(v ?? "") ? (v as ChatTone) : "blue";
 }
 
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -71,7 +71,8 @@ export const myReaction = (m: TeamMessage): string => m.reactions?.find((r) => r
 
 // ── R-744 release 2: a picture or a video on a message ───────────────────────
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
-export const MAX_PICTURE_BYTES = 12 * 1024 * 1024;
+/** R-747: a picture is sent at its real size, so the limit is a camera's largest and not a shrunk copy's. */
+export const MAX_PICTURE_BYTES = 25 * 1024 * 1024;
 /** What the picker offers. The server reads the type again from the bytes. */
 export const CHAT_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm";
 
@@ -92,7 +93,7 @@ export function fileRefusal(f: { type: string; size: number }): string {
   const video = f.type.startsWith("video/");
   if (!video && !f.type.startsWith("image/")) return "Send a picture or a video.";
   if (video && f.size > MAX_VIDEO_BYTES) return "That video is over 50 MB. Send a shorter one.";
-  if (!video && f.size > MAX_PICTURE_BYTES) return "That picture is over 12 MB.";
+  if (!video && f.size > MAX_PICTURE_BYTES) return "That picture is over 25 MB.";
   return "";
 }
 
@@ -140,3 +141,23 @@ export function cardCaption(m: { body: string; card?: TeamCard | null }): string
 
 /** A first name, for the line above somebody's messages in the shared conversation. */
 export const firstName = (name: string | undefined | null): string => (name || "").trim().split(/\s+/)[0] || "";
+
+// ── R-746: a task and a shared record are one plain line in the conversation ──
+/** What a task asks for, in one line: "Invoice for Mesa Outlet", "Call Harbor Liquidators", or the sender's own words. */
+export function taskTitle(t: Pick<TeamTask, "kind" | "title" | "client_name">): string {
+  const who = (t.client_name || "").trim();
+  if (t.kind === "other") return (t.title || "").trim() || "Task";
+  if (t.kind === "invoice") return who ? `Invoice for ${who}` : "Invoice needed";
+  if (t.kind === "quote") return who ? `Quote for ${who}` : "Quote needed";
+  if (t.kind === "call") return who ? `Call ${who}` : "Call a customer";
+  return "Count a load";
+}
+/** The quiet line under it: who asked, by when, and where it stands. `late` turns it red. */
+export function taskMeta(t: Pick<TeamTask, "due_day" | "status" | "mine">, from: string, today: string): { words: string; late: boolean } {
+  const due = taskDue(t, today);
+  const parts = [t.mine ? `From ${from}` : "You asked"];
+  if (due.words) parts.push(due.words.charAt(0).toLowerCase() + due.words.slice(1));
+  if (t.status === "started") parts.push("started");
+  if (t.status === "done") parts.push("done");
+  return { words: parts.join(", "), late: due.late };
+}

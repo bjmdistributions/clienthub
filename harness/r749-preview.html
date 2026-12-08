@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ecliptr preview: Needs you and Messages</title>
+<style>
+:root{--bg:#f5f3ee;--surface:#fffdf9;--s2:#efece5;--ink:#1c1b19;--ink2:#45423d;--muted:#77726a;--line:rgba(28,27,25,.1);--blue:#0a6cff;--red:#c2261c;--green:#1f7a3d}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--surface:#1c1c1a;--s2:#262624;--ink:#f1efe9;--ink2:#cfccc4;--muted:#99958c;--line:rgba(255,255,255,.1);--blue:#2f84ff;--red:#ff6b5e;--green:#58c27d}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 Satoshi,system-ui,-apple-system,"Segoe UI",sans-serif;display:flex}
+button{font:inherit;color:inherit;cursor:pointer}
+.side{width:216px;flex-shrink:0;border-right:1px solid var(--line);padding:18px 10px;display:flex;flex-direction:column;gap:2px}
+.brand{font-weight:600;font-size:16px;padding:0 10px 14px}
+.nav{display:flex;align-items:center;justify-content:space-between;border:0;background:none;text-align:left;padding:8px 10px;border-radius:8px;color:var(--ink2)}
+.nav.on{background:var(--s2);color:var(--ink);font-weight:500}
+.nav.off{cursor:default;color:var(--muted)}
+.cnt{font-size:12px;min-width:20px;text-align:center;border-radius:999px;padding:1px 6px;background:var(--s2);color:var(--ink2)}
+.cnt.hot{background:var(--red);color:#fff}
+.note{margin-top:auto;font-size:12px;color:var(--muted);padding:10px}
+main{flex:1;min-width:0;display:flex;flex-direction:column;height:100vh}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.on{display:flex}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:22px 32px 12px}
+h1{font-size:22px;font-weight:500;margin:0;flex:1 1 160px}
+.tabs{display:flex;gap:6px}
+.tab{border:1px solid var(--line);background:none;border-radius:8px;height:32px;padding:0 12px;color:var(--muted)}
+.tab.on{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.scroll{flex:1;overflow:auto;padding:0 32px 40px}
+.grp{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin:22px 0 4px}
+.grp h2{font-size:15px;font-weight:500;margin:0;flex:1 1 160px}
+.grp h2 span{color:var(--muted);font-weight:400}
+.link{border:0;background:none;padding:0;color:var(--muted);text-decoration:underline;text-underline-offset:3px}
+.link:hover{color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:13px 0;border-top:1px solid var(--line)}
+.who{flex:1 1 220px;min-width:0}
+.who b{font-weight:500;display:block}
+.who small{font-size:13px;color:var(--muted)}
+.late small{color:var(--red)}
+.amt{font-variant-numeric:tabular-nums;font-weight:500;min-width:92px;text-align:right}
+.btn{border:1px solid var(--line);background:none;border-radius:8px;height:32px;padding:0 12px;white-space:nowrap}
+.btn:hover{background:var(--s2)}
+.btn.ink{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.empty{color:var(--muted);padding:14px 0;border-top:1px solid var(--line)}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--ink);color:var(--surface);border-radius:10px;padding:10px 14px;display:none;gap:14px;align-items:center}
+.toast.on{display:flex}
+.toast button{border:0;background:none;color:inherit;text-decoration:underline;padding:0}
+.chat{flex:1;min-height:0;display:grid;grid-template-columns:280px minmax(0,1fr)}
+.people{border-right:1px solid var(--line);padding:10px;overflow:auto;display:flex;flex-direction:column;gap:2px}
+.p{display:flex;align-items:center;gap:10px;border:0;background:none;text-align:left;padding:9px 10px;border-radius:10px;width:100%}
+.p.on{background:var(--s2)}
+.av{width:36px;height:36px;border-radius:50%;background:var(--s2);display:grid;place-items:center;font-weight:500;color:var(--ink2);flex-shrink:0}
+.p.on .av{background:var(--surface)}
+.p div{min-width:0;flex:1}
+.p b{font-weight:500;display:block}
+.p small{color:var(--muted);font-size:12px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv{display:flex;flex-direction:column;min-width:0;min-height:0}
+.ch{padding:14px 22px;border-bottom:1px solid var(--line)}
+.ch b{font-weight:500;font-size:15px}
+.ch small{color:var(--muted);display:block;font-size:12px}
+.msgs{flex:1;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:4px}
+.day{text-align:center;color:var(--muted);font-size:12px;margin:6px 0}
+.b{max-width:min(70%,520px);padding:8px 13px;border-radius:18px;background:var(--s2);align-self:flex-start;white-space:pre-wrap}
+.b.me{background:var(--blue);color:#fff;align-self:flex-end}
+.pic{align-self:flex-start;width:min(440px,80%);border:0;padding:0;background:none;border-radius:16px;overflow:hidden;display:block}
+.pic svg{display:block;width:100%;height:auto}
+.tm{font-size:11px;color:var(--muted);margin:2px 4px 8px}
+.tm.me{align-self:flex-end}
+.task{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:11px 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:8px 0}
+.tick{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--muted);background:none;flex-shrink:0;display:grid;place-items:center;padding:0;color:#fff;font-size:12px}
+.tick.on{background:var(--green);border-color:var(--green)}
+.task .who.done b{text-decoration:line-through;color:var(--muted)}
+.blue{border:0;background:none;padding:0;color:var(--blue);font-weight:500;white-space:nowrap}
+.rec{display:flex;align-items:center;gap:12px;padding:11px 2px;border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:none;text-align:left;width:100%;margin:8px 0}
+.rec:hover{background:var(--s2)}
+.ic{width:32px;height:32px;border-radius:8px;background:var(--s2);display:grid;place-items:center;flex-shrink:0;font-size:12px;color:var(--ink2)}
+.comp{border-top:1px solid var(--line);padding:10px 22px 14px}
+.adds{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.add{border:1px solid var(--line);background:none;border-radius:999px;height:30px;padding:0 12px;font-size:13px;color:var(--ink2)}
+.add:hover{background:var(--s2)}
+.send{display:flex;gap:8px;align-items:center}
+.send input{flex:1;min-width:0;height:38px;border:1px solid var(--line);border-radius:19px;padding:0 14px;background:var(--surface);color:var(--ink);font:inherit}
+.go{width:38px;height:38px;border-radius:50%;border:0;background:var(--blue);color:#fff;font-size:16px}
+.view-pic{position:fixed;inset:0;background:rgba(0,0,0,.9);display:none;place-items:center;padding:40px}
+.view-pic.on{display:grid}
+.view-pic svg{max-width:100%;max-height:100%;border-radius:6px}
+@media (max-width:820px){.side{display:none}.chat{grid-template-columns:1fr}.people{display:none}}
+</style>
+</head>
+<body>
+<nav class="side" aria-label="Preview navigation">
+  <div class="brand">Ecliptr</div>
+  <button class="nav off" disabled>Home</button>
+  <button class="nav off" disabled>Invoices</button>
+  <button class="nav on" data-view="needs">Needs you <span class="cnt" id="bell">0</span></button>
+  <button class="nav" data-view="members">Members <span class="cnt">2</span></button>
+  <div class="note">A preview with made-up names and amounts. Nothing here touches your data.</div>
+</nav>
+<main>
+  <section class="view on" id="needs">
+    <div class="head">
+      <h1>Needs you</h1>
+      <div class="tabs"><button class="tab on" data-tab="open">To do</button><button class="tab" data-tab="done">Cleared <span id="doneN"></span></button></div>
+    </div>
+    <div class="scroll" id="list"></div>
+  </section>
+  <section class="view" id="members">
+    <div class="chat">
+      <div class="people">
+        <button class="p"><span class="av">E</span><div><b>Everyone</b><small>Casey: Pickup is Thursday at nine.</small></div></button>
+        <button class="p on"><span class="av">M</span><div><b>Morgan Example</b><small>1 open task</small></div><span class="cnt">2</span></button>
+        <button class="p"><span class="av">C</span><div><b>Casey Sample</b><small>Pickup moved to Friday morning.</small></div></button>
+      </div>
+      <div class="conv">
+        <div class="ch"><b>Morgan Example</b><small>Owner</small></div>
+        <div class="msgs" id="msgs">
+          <div class="day">Today</div>
+          <div class="b">Truck is unloaded. 22 pallets, two came in wet.</div>
+          <button class="pic" id="pic" aria-label="Open the picture">
+            <svg viewBox="0 0 880 620" xmlns="http://www.w3.org/2000/svg"><rect width="880" height="620" fill="#b9a98f"/><rect y="430" width="880" height="190" fill="#8d7f69"/><rect x="150" y="210" width="580" height="250" fill="#d8cdb8"/><rect x="150" y="380" width="580" height="80" fill="#9a8f7d"/><g stroke="#8d7f69" stroke-width="4"><line x1="150" y1="290" x2="730" y2="290"/><line x1="345" y1="210" x2="345" y2="460"/><line x1="540" y1="210" x2="540" y2="460"/></g><rect x="130" y="460" width="620" height="34" fill="#6f5a3c"/></svg>
+          </button>
+          <div class="tm">2:42 PM</div>
+          <div class="b me">Photograph both and I will claim them.</div>
+          <div class="tm me">Seen 2:52 PM</div>
+          <div class="task" id="task1">
+            <button class="tick" aria-label="Mark done"></button>
+            <div class="who"><b>Invoice for Mesa Outlet</b><small>From Morgan, by Dec 12. 40 pallets at the price we agreed.</small></div>
+            <button class="blue">Start the invoice</button>
+          </div>
+          <button class="rec"><span class="ic">INV</span><div class="who"><b>INV-0412, Mesa Outlet</b><small>Invoice, $18,400.00, sent. Morgan: This is the one I mean</small></div></button>
+        </div>
+        <div class="comp">
+          <div class="adds"><button class="add">Picture or video</button><button class="add" id="addTask">Task</button><button class="add">Record</button></div>
+          <div class="send"><input id="box" placeholder="Message Morgan" aria-label="Message Morgan"><button class="go" id="go" aria-label="Send">&#8593;</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"><span id="toastT"></span><button id="undo">Undo</button></div>
+<div class="view-pic" id="viewPic"></div>
+<script>
+const items = [
+  {id:1,g:'late',t:'Warehouse rent',l:'Bill, 3 days overdue',a:'$2,400.00',act:'Mark paid'},
+  {id:2,g:'late',t:'Blue Ridge Freight',l:'Carrier to pay, 1 day overdue',a:'$1,150.00',act:'Mark paid'},
+  {id:3,g:'todo',t:'Dana Reyes',l:'Wants a call, waiting 2 hours',a:'',act:'Book the call'},
+  {id:4,g:'todo',t:'Invoice for Mesa Outlet',l:'Task from Morgan, by Dec 12',a:'',act:'Start the invoice'},
+  {id:5,g:'todo',t:'Pine Street Discount',l:'New customer waiting for approval',a:'',act:'Review'},
+  {id:6,g:'todo',t:'Is this the same payment?',l:'Bank question. Harbor Freight, Dec 6',a:'$612.40',act:'Answer'},
+  {id:7,g:'todo',t:'4 new lots',l:'Sent to your upload address',a:'',act:'Review'},
+  {id:8,g:'news',t:'Mesa Outlet paid',l:'Money in, today',a:'$18,400.00',act:''},
+  {id:9,g:'news',t:'Truck insurance',l:'Bill paid Dec 7',a:'$890.00',act:''},
+  {id:10,g:'news',t:'Lakeside Surplus',l:'Unsubscribed from email',a:'',act:''},
+  {id:11,g:'news',t:'Deal completed',l:'Harbor Liquidators, 22 pallets',a:'$9,750.00',act:''},
+];
+const GROUPS = [['late','Late'],['todo','To do'],['news','News']];
+const cleared = new Set(); let tab = 'open', last = [], timer = 0;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function draw() {
+  const open = items.filter(i => !cleared.has(i.id));
+  $('#bell').textContent = open.filter(i => i.g !== 'news').length;
+  $('#bell').className = 'cnt' + (open.some(i => i.g === 'late') ? ' hot' : '');
+  $('#doneN').textContent = cleared.size ? cleared.size : '';
+  const el = $('#list');
+  if (tab === 'done') {
+    const rows = items.filter(i => cleared.has(i.id));
+    el.innerHTML = '<div class="grp"><h2>Cleared <span>' + rows.length + '</span></h2></div>' + (rows.length ? rows.map(i =>
+      '<div class="row"><div class="who"><b>' + esc(i.t) + '</b><small>' + esc(i.l) + '</small></div>' + (i.a ? '<span class="amt">' + i.a + '</span>' : '') +
+      '<button class="btn" data-back="' + i.id + '">Put back</button></div>').join('') : '<div class="empty">Nothing cleared yet.</div>');
+    return;
+  }
+  el.innerHTML = GROUPS.map(([g, name]) => {
+    const rows = open.filter(i => i.g === g);
+    if (!rows.length && g === 'late') return '';
+    return '<div class="grp"><h2>' + name + ' <span>' + rows.length + '</span></h2>' + (rows.length > 1 ? '<button class="link" data-all="' + g + '">Clear all ' + rows.length + '</button>' : '') + '</div>' +
+      (rows.length ? rows.map(i => '<div class="row' + (g === 'late' ? ' late' : '') + '"><div class="who"><b>' + esc(i.t) + '</b><small>' + esc(i.l) + '</small></div>' +
+        (i.a ? '<span class="amt">' + i.a + '</span>' : '') + (i.act ? '<button class="btn ink" data-do="' + i.id + '">' + i.act + '</button>' : '') +
+        '<button class="btn" data-clear="' + i.id + '">Clear</button></div>').join('') : '<div class="empty">' + (g === 'todo' ? 'Nothing is waiting on you.' : 'No news.') + '</div>');
+  }).join('');
+}
+function say(text, undoable) {
+  $('#toastT').textContent = text; $('#undo').style.display = undoable ? '' : 'none';
+  $('#toast').classList.add('on'); clearTimeout(timer); timer = setTimeout(() => $('#toast').classList.remove('on'), 5000);
+}
+function clearIds(ids, words) { last = ids; ids.forEach(i => cleared.add(i)); draw(); say(words, true); }
+$('#list').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.clear) clearIds([+b.dataset.clear], 'Cleared');
+  else if (b.dataset.all) { const ids = items.filter(i => i.g === b.dataset.all && !cleared.has(i.id)).map(i => i.id); clearIds(ids, ids.length + ' cleared'); }
+  else if (b.dataset.back) { cleared.delete(+b.dataset.back); draw(); say('Back on your list', false); }
+  else if (b.dataset.do) say('In the app this opens it: ' + b.textContent, false);
+});
+$('#undo').onclick = () => { last.forEach(i => cleared.delete(i)); last = []; draw(); $('#toast').classList.remove('on'); };
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => { tab = t.dataset.tab; document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t)); draw(); });
+document.querySelectorAll('.nav[data-view]').forEach(n => n.onclick = () => {
+  document.querySelectorAll('.nav[data-view]').forEach(x => x.classList.toggle('on', x === n));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === n.dataset.view));
+});
+const msgs = $('#msgs');
+function taskRow(title, line) {
+  const d = document.createElement('div'); d.className = 'task';
+  d.innerHTML = '<button class="tick" aria-label="Mark done"></button><div class="who"><b>' + esc(title) + '</b><small>' + esc(line) + '</small></div>';
+  msgs.appendChild(d); msgs.scrollTop = msgs.scrollHeight;
+}
+msgs.addEventListener('click', e => {
+  const t = e.target.closest('.tick');
+  if (t) { const on = !t.classList.contains('on'); t.classList.toggle('on', on); t.textContent = on ? '✓' : ''; t.parentNode.querySelector('.who').classList.toggle('done', on); const l = t.parentNode.querySelector('.blue'); if (l) l.style.display = on ? 'none' : ''; return; }
+  if (e.target.closest('.blue')) say('In the app this opens a new invoice with Mesa Outlet picked', false);
+  if (e.target.closest('.rec')) say('In the app this opens the invoice', false);
+});
+$('#addTask').onclick = () => { taskRow('Call Harbor Liquidators', 'You asked Morgan, by Dec 10'); say('In the app Task opens a short form: what, which customer, by when', false); };
+function send() { const v = $('#box').value.trim(); if (!v) return; const d = document.createElement('div'); d.className = 'b me'; d.textContent = v; msgs.appendChild(d); $('#box').value = ''; msgs.scrollTop = msgs.scrollHeight; }
+$('#go').onclick = send; $('#box').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+$('#pic').onclick = () => { const v = $('#viewPic'); v.innerHTML = $('#pic').innerHTML; v.classList.add('on'); };
+$('#viewPic').onclick = () => $('#viewPic').classList.remove('on');
+draw();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamMessage, TeamTask } from "./teamApi";
-import { TASK_KINDS, captionOf, cardCaption, dayLabel, fileRefusal, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskDue, taskHasCustomer, taskLines } from "./teamChat";
+import { TASK_KINDS, captionOf, cardCaption, dayLabel, fileRefusal, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskDue, taskHasCustomer, taskLines, taskMeta, taskTitle } from "./teamChat";
 
 const msg = (id: string, from_me: boolean, at: string, extra: Partial<TeamMessage> = {}): TeamMessage =>
   ({ id, from_me, body: id, created_at: at, read_at: "", reply_to: null, reactions: [], ...extra });
@@ -42,8 +42,8 @@ describe("team chat layout", () => {
 
   it("keeps the bubble colour to the ones offered", () => {
     expect(readChatTone({ getItem: () => "blue" })).toBe("blue");
-    expect(readChatTone({ getItem: () => "neon" })).toBe("graphite");
-    expect(readChatTone(null)).toBe("graphite");
+    expect(readChatTone({ getItem: () => "neon" })).toBe("blue");
+    expect(readChatTone(null)).toBe("blue");
   });
 });
 
@@ -63,7 +63,7 @@ describe("a picture or a video on a message", () => {
   it("refuses what cannot be sent, in plain words", () => {
     expect(fileRefusal({ type: "image/png", size: 1000 })).toBe("");
     expect(fileRefusal({ type: "video/mp4", size: 51 * 1048576 })).toMatch(/over 50 MB/);
-    expect(fileRefusal({ type: "image/jpeg", size: 13 * 1048576 })).toMatch(/over 12 MB/);
+    expect(fileRefusal({ type: "image/jpeg", size: 26 * 1048576 })).toMatch(/over 25 MB/);
     expect(fileRefusal({ type: "application/pdf", size: 1000 })).toBe("Send a picture or a video.");
   });
 });
@@ -100,5 +100,20 @@ describe("R-744 release 3: tasks, shared records and the shared conversation", (
     const m = (id: string, from: string, at: string): TeamMessage => ({ id, from_me: false, from_id: from, body: "x", created_at: at, read_at: "", reply_to: null, reactions: [] });
     const rows = layOut([m("a", "u2", "2026-12-08T12:00:00Z"), m("b", "u3", "2026-12-08T12:01:00Z"), m("c", "u3", "2026-12-08T12:02:00Z")]);
     expect(rows.map((r) => [r.first, r.last])).toEqual([[true, true], [true, false], [false, true]]);
+  });
+});
+
+describe("R-746: a task is one plain line", () => {
+  const t = { kind: "invoice" as const, title: "", client_name: "Mesa Outlet", due_day: "2026-12-12", status: "not_started" as const, mine: true };
+  it("says what is asked in a few words", () => {
+    expect(taskTitle(t)).toBe("Invoice for Mesa Outlet");
+    expect(taskTitle({ ...t, kind: "call", client_name: "Harbor Liquidators" })).toBe("Call Harbor Liquidators");
+    expect(taskTitle({ ...t, kind: "quote", client_name: "" })).toBe("Quote needed");
+    expect(taskTitle({ ...t, kind: "other", title: "Sweep bay 3" })).toBe("Sweep bay 3");
+  });
+  it("says who asked, by when and where it stands", () => {
+    expect(taskMeta(t, "Morgan", "2026-12-08")).toEqual({ words: "From Morgan, by Dec 12", late: false });
+    expect(taskMeta({ ...t, status: "started" }, "Morgan", "2026-12-14")).toEqual({ words: "From Morgan, was due Dec 12, started", late: true });
+    expect(taskMeta({ ...t, mine: false, due_day: "", status: "done" }, "Morgan", "2026-12-08")).toEqual({ words: "You asked, done", late: false });
   });
 });

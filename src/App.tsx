@@ -64,6 +64,7 @@ import { useNeedsYou } from "./components/NeedsYou";
 import { AUTO_THEME_EVENT, autoThemeOn, darkAt, saveAutoTheme } from "./lib/autoTheme";
 import { teamApi, useTeamMessages, useTeamTasks, useTeamUnread } from "./lib/teamApi";
 import { localDay } from "./lib/format";
+import { asideCount, useAside } from "./lib/needsAside";
 import { confetti } from "./lib/confetti";
 import {
   ALL_TABS, SHELL_LAYOUT_EVENT, hiddenSections, landingTab, layoutSections, readShellLayout, shellDrawsHeader, visibleTabs,
@@ -648,7 +649,9 @@ export default function App() {
   }, []);
   const bankNeeds = useNeedsYou(bankTick);
   const bankQuestions = me && (isAdmin(me) || can(me, "financials:view")) ? bankNeeds.items.length : 0;
-  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls, bankQuestions, tasks: teamTasks.length });
+  // R-749: what this person cleared off Needs you on this computer is left out of the bell.
+  const needsAside = useAside(me?.id ?? "");
+  const apTotal = Math.max(0, bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls, bankQuestions, tasks: teamTasks.length }) - asideCount(needsAside));
   const bellShown = canSeeTeamNotices(me) || logisticsOnly;
   const bellCount = logisticsOnly ? notices.logisticsCount : apTotal;
   const bellTab: Tab = logisticsOnly ? "logistics" : "approvals";

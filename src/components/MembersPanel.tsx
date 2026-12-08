@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Check, ChevronLeft, CornerUpLeft, FileText, Heart, Image as ImageIcon, Laugh, ListTodo, Play, Plus, SlidersHorizontal, ThumbsUp, Users, X } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, CornerUpLeft, FileText, Heart, Image as ImageIcon, Laugh, ListTodo, Play, SlidersHorizontal, ThumbsUp, Users, X } from "lucide-react";
 import { Section } from "./ui";
 import StatusPill from "./StatusPill";
 import { api, type Client, type Me } from "../lib/api";
@@ -10,11 +10,12 @@ import {
   type CardKind, type TaskKind, type TaskStatus, type TeamCard, type TeamFile, type TeamMember, type TeamMessage, type TeamRoom, type TeamTask,
 } from "../lib/teamApi";
 import {
-  CARD_WORDS, CHAT_FILE_ACCEPT, CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, TASK_KINDS, TASK_STATUS_WORDS, captionOf, cardCaption,
-  fileRefusal, firstName, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskDue, taskHasCustomer, taskLines, taskNoteLabel, timeLabel,
+  CARD_WORDS, CHAT_FILE_ACCEPT, CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, TASK_KINDS, captionOf, cardCaption,
+  fileRefusal, firstName, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskHasCustomer, taskLines, taskMeta, taskNoteLabel, taskTitle, timeLabel,
   type ChatTone, type Reaction,
 } from "../lib/teamChat";
 import { MEMBERS_OPEN_KEY, openCard, startTask, taskHand } from "../lib/teamOpen";
+import { useWide } from "../lib/useWide";
 
 // R-707: Settings, Members. Everyone in the organization with their photo, and a conversation with each of them.
 // Open to every member, a Logistics-only account included. Role and pay controls stay on the admin's Team screen.
@@ -52,6 +53,8 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
   const [room, setRoom] = useState<TeamRoom | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [open, setOpen] = useState<TeamMember | null>(null);
+  // R-746: on a wide window the people stay on the left and the conversation is beside them.
+  const wide = useWide();
 
   const load = useCallback(async () => {
     try {
@@ -75,13 +78,13 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
   useEffect(() => { load(); }, [load]);
   // The list follows new messages while it is showing.
   useEffect(() => {
-    if (open) return;
+    if (open && !wide) return;
     const t = window.setInterval(load, 30_000);
     window.addEventListener("focus", load);
     return () => { window.clearInterval(t); window.removeEventListener("focus", load); };
-  }, [open, load]);
+  }, [open, wide, load]);
 
-  if (open) return <Conversation who={open} me={me} onBack={() => { setOpen(null); load(); }} />;
+  if (open && !wide) return <Conversation who={open} me={me} onBack={() => { setOpen(null); load(); }} />;
 
   if (failed && !members) {
     return (
@@ -94,59 +97,56 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
   if (!members) return <Section><p className="text-[13px] text-muted m-0">Loading your team...</p></Section>;
 
   const others = members.filter((m) => !m.me);
-  return (
-    <Section>
-      <ChatSettings />
-      <div>
-        {room && others.length > 0 && (
-          <div role="button" tabIndex={0} onClick={() => setOpen(roomAsMember(room))}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(roomAsMember(room)); } }}
-            className="flex items-center gap-3 py-3 border-b border-line cursor-pointer hover:bg-surface-2 -mx-2 px-2 rounded-lg transition-colors duration-150">
-            <RoomAvatar size={40} />
-            <div className="min-w-0 flex-1">
-              <div className={`truncate text-[14px] ${room.unread > 0 ? "font-semibold text-ink" : "font-medium text-ink"}`}>{room.display_name}</div>
-              <div className="text-[12px] text-muted truncate">
-                {room.last
-                  ? `${room.last.from_me ? "You" : firstName(room.last.from_name) || "Someone"}: ${room.last.body.replace(/\s+/g, " ")}`
-                  : "The whole team in one conversation"}
-              </div>
-            </div>
-            <div className="flex flex-col items-end gap-1 flex-shrink-0">
-              {room.last && <span className="text-[12px] text-muted whitespace-nowrap">{whenLabel(room.last.created_at)}</span>}
-              {room.unread > 0 && <span className="ui-count calm" aria-label={`${room.unread} unread`}>{room.unread > 99 ? "99+" : room.unread}</span>}
-            </div>
-          </div>
-        )}
-        {members.map((m) => (
-          <div key={m.id}
-            role={m.me ? undefined : "button"}
-            tabIndex={m.me ? undefined : 0}
-            onClick={m.me ? undefined : () => setOpen(m)}
-            onKeyDown={m.me ? undefined : (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen(m); } }}
-            className={`flex items-center gap-3 py-3 border-b border-line last:border-0 ${m.me ? "" : "cursor-pointer hover:bg-surface-2 -mx-2 px-2 rounded-lg transition-colors duration-150"}`}>
-            <Avatar m={m} size={40} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className={`truncate text-[14px] ${m.unread > 0 ? "font-semibold text-ink" : "font-medium text-ink"}`}>{m.display_name}</span>
-                {m.me && <StatusPill tone="neutral">You</StatusPill>}
-              </div>
-              <div className="text-[12px] text-muted truncate">
-                {m.last
-                  ? `${m.last.from_me ? "You: " : ""}${m.last.body.replace(/\s+/g, " ")}`
-                  : roleLine(m) || (m.me ? "Your account" : "No messages yet")}
-              </div>
-            </div>
-            <div className="flex flex-col items-end gap-1 flex-shrink-0">
-              {m.last && <span className="text-[12px] text-muted whitespace-nowrap">{whenLabel(m.last.created_at)}</span>}
-              {m.unread > 0 && <span className="ui-count calm" aria-label={`${m.unread} unread`}>{m.unread > 99 ? "99+" : m.unread}</span>}
-            </div>
-          </div>
-        ))}
+  const person = (key: string, avatar: ReactNode, name: string, line: string, when: string, unread: number, onOpen: (() => void) | null, on: boolean, you = false) => (
+    <div key={key}
+      role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} aria-current={on ? "true" : undefined}
+      onClick={onOpen ?? undefined}
+      onKeyDown={onOpen ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } } : undefined}
+      className={`flex items-center gap-3 px-2.5 py-2.5 rounded-xl transition-colors duration-150 ${onOpen ? "cursor-pointer" : ""} ${on ? "bg-surface-2" : onOpen ? "hover:bg-surface-2" : ""}`}>
+      {avatar}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`truncate text-[14px] ${unread > 0 ? "font-semibold text-ink" : "font-medium text-ink"}`}>{name}</span>
+          {you && <StatusPill tone="neutral">You</StatusPill>}
+        </div>
+        <div className="text-[12px] text-muted truncate">{line}</div>
       </div>
-      {others.length === 0 && (
-        <p className="text-[13px] text-muted mt-3 mb-0">No one else is in your organization yet. An admin adds people under Team and pay, Invites.</p>
+      <div className="flex flex-col items-end gap-1 flex-shrink-0">
+        {when && <span className="text-[12px] text-muted whitespace-nowrap">{when}</span>}
+        {unread > 0 && <span className="ui-count calm" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</span>}
+      </div>
+    </div>
+  );
+  const people = (
+    <div className="flex flex-col gap-0.5">
+      {room && others.length > 0 && person(
+        "team", <RoomAvatar size={38} />, room.display_name,
+        room.last ? `${room.last.from_me ? "You" : firstName(room.last.from_name) || "Someone"}: ${room.last.body.replace(/\s+/g, " ")}` : "The whole team in one conversation",
+        room.last ? whenLabel(room.last.created_at) : "", open?.id === room.id ? 0 : room.unread, () => setOpen(roomAsMember(room)), open?.id === room.id,
       )}
-    </Section>
+      {members.map((x) => person(
+        x.id, <Avatar m={x} size={38} />, x.display_name,
+        x.last ? `${x.last.from_me ? "You: " : ""}${x.last.body.replace(/\s+/g, " ")}` : roleLine(x) || (x.me ? "Your account" : "No messages yet"),
+        x.last ? whenLabel(x.last.created_at) : "", open?.id === x.id ? 0 : x.unread, x.me ? null : () => setOpen(x), open?.id === x.id, x.me,
+      ))}
+      {others.length === 0 && (
+        <p className="text-[13px] text-muted mt-3 mb-0 px-2.5">No one else is in your organization yet. An admin adds people under Team and pay, Invites.</p>
+      )}
+    </div>
+  );
+  if (!wide) return <Section><ChatSettings />{people}</Section>;
+  return (
+    <div className="grid grid-cols-[minmax(240px,300px)_minmax(0,1fr)] border border-line rounded-2xl overflow-hidden bg-surface" style={{ height: "max(480px, calc(100vh - 150px))" }}>
+      <div className="border-r border-line p-2 overflow-y-auto flex flex-col min-h-0">
+        {people}
+        <div className="mt-auto pt-3 px-2.5"><ChatSettings /></div>
+      </div>
+      <div className="min-w-0 min-h-0">
+        {open
+          ? <Conversation key={open.id} who={open} me={me} wide onBack={() => { setOpen(null); load(); }} />
+          : <div className="h-full grid place-items-center text-[14px] text-muted px-6 text-center">Pick a person to see your conversation.</div>}
+      </div>
+    </div>
   );
 }
 
@@ -351,39 +351,30 @@ function RecordPicker({ me, onClose, onPick }: { me?: Me | null; onClose: () => 
   );
 }
 
-/** A task in a message: what it is, where it stands, and the button that starts the work. Both people see it. */
-function TaskCard({ t, body, onAct }: { t: TeamTask; body: string; onAct: (act: "start" | "open" | TaskStatus) => void }) {
-  const def = taskDef(t.kind), due = taskDue(t, localDay()), lines = taskLines(t, body);
-  const toStart = t.mine && t.status === "not_started";
+/** A task in the conversation: one line with a tick, who asked and by when, and the one link that starts the work. */
+function TaskRow({ t, body, from, onAct }: { t: TeamTask; body: string; from: string; onAct: (act: "start" | "open" | TaskStatus) => void }) {
+  const def = taskDef(t.kind), meta = taskMeta(t, from, localDay()), note = taskLines(t, body).note;
+  const done = t.status === "done";
+  const link = !t.mine || done || t.kind === "other" ? "" : t.status === "not_started" ? def.start : def.open;
   return (
-    <div className="chat-task">
-      <div className="flex items-center gap-1.5 text-[12px] text-muted"><ListTodo size={14} /> <span>{lines.head}</span></div>
-      {lines.name && <div className="text-[15px] font-medium text-ink mt-1 break-words">{lines.name}</div>}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5">
-        <StatusPill tone={t.status === "done" ? "success" : t.status === "started" ? "step" : "neutral"}>{TASK_STATUS_WORDS[t.status] ?? ""}</StatusPill>
-        {due.words && <span className={`text-[12px] ${due.late ? "text-danger-ink font-medium" : "text-muted"}`}>{due.words}</span>}
+    <div className="chat-line">
+      <button type="button" className={`chat-tick ${done ? "on" : ""}`} aria-label={done ? "Put back" : "Mark done"} title={done ? "Put back" : "Mark done"}
+        onClick={() => onAct(done ? "not_started" : "done")}>{done && <Check size={12} />}</button>
+      <div className="min-w-0 flex-1 basis-40">
+        <div className={`text-[14px] font-medium break-words ${done ? "text-muted line-through" : "text-ink"}`}>{taskTitle(t)}</div>
+        <div className={`text-[12px] break-words ${meta.late ? "text-danger-ink" : "text-muted"}`}>{meta.words}{note ? `. ${note}` : ""}</div>
       </div>
-      {lines.note && <div className="text-[13px] text-ink-2 mt-2 whitespace-pre-wrap break-words">{lines.note}</div>}
-      <div className="flex flex-wrap items-center gap-2 mt-3">
-        {t.status === "done"
-          ? <button type="button" className="ui-link muted" onClick={() => onAct("not_started")}>Put back</button>
-          : (<>
-            {toStart && <button type="button" className="ui-btn ui-btn-sm ui-btn-ink" onClick={() => onAct("start")}>{def.start}</button>}
-            {t.mine && t.status === "started" && def.open && <button type="button" className="ui-btn ui-btn-sm" onClick={() => onAct("open")}>{def.open}</button>}
-            <button type="button" className={`ui-btn ui-btn-sm ${toStart ? "" : "ui-btn-ink"}`} onClick={() => onAct("done")}>Mark done</button>
-          </>)}
-      </div>
+      {link && <button type="button" className="chat-link flex-shrink-0" onClick={() => onAct(t.status === "not_started" ? "start" : "open")}>{link}</button>}
     </div>
   );
 }
 
-function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; onBack: () => void }) {
+function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?: Me | null; onBack: () => void; wide?: boolean }) {
   const room = !!who.room;
   const [messages, setMessages] = useState<TeamMessage[] | null>(null);
   const [theyType, setTheyType] = useState(false);
   const [typingName, setTypingName] = useState("");
   // R-744 release 3: the add menu, the two panels it opens, and the record picked and not sent yet.
-  const [menu, setMenu] = useState(false);
   const [sheet, setSheet] = useState<"task" | "record" | null>(null);
   const [card, setCard] = useState<TeamCard | null>(null);
   const closeSheet = useCallback(() => setSheet(null), []);
@@ -541,11 +532,13 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
   // Who a message, a quote or a reaction is from: the other person in a one-to-one, the sender's name in the shared one.
   const nameOf = (x: { from_name?: string; name?: string }) => (room ? firstName(x.from_name ?? x.name) || "Someone" : first);
   return (
-    <div className={`chat chat-tone-${tone} max-w-[760px]`}>
-      <button type="button" onClick={onBack} className="ui-link muted mb-3">
-        <ChevronLeft size={14} /> Members
-      </button>
-      <div className="flex items-center gap-3 pb-3 border-b border-line">
+    <div className={`chat chat-tone-${tone} ${wide ? "h-full flex flex-col" : "max-w-[760px]"}`}>
+      {!wide && (
+        <button type="button" onClick={onBack} className="ui-link muted mb-3">
+          <ChevronLeft size={14} /> Members
+        </button>
+      )}
+      <div className={`flex items-center gap-3 pb-3 border-b border-line ${wide ? "px-5 pt-4" : ""}`}>
         {room ? <RoomAvatar size={44} /> : <Avatar m={who} size={44} />}
         <div className="min-w-0">
           <div className="text-[15px] font-medium text-ink truncate">{who.display_name}</div>
@@ -555,7 +548,7 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
 
       <div ref={list}
         onScroll={(e) => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
-        className="overflow-y-auto py-4" style={{ height: "max(320px, calc(100vh - 330px))" }}>
+        className={`overflow-y-auto py-4 ${wide ? "flex-1 min-h-0 px-5" : ""}`} style={wide ? undefined : { height: "max(320px, calc(100vh - 330px))" }}>
         {failed && !messages && (
           <div className="text-[13px] text-muted">
             {failed} <button type="button" onClick={load} className="ui-link">Try again</button>
@@ -568,12 +561,35 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
         {rows.map(({ m, day, first: head, last: tail }) => {
           const mine = myReaction(m);
           const fresh = !!known.current && !known.current.has(m.id);
+          // R-746: a task and a shared record are a plain line across the conversation, not a bubble.
+          if (m.task || m.card) {
+            const c = m.card, words = c ? cardCaption(m) : "";
+            return (
+              <div key={m.id} data-mid={m.id} className={`mt-3 ${fresh ? "chat-in" : ""}`}>
+                {day && <div className="text-center text-[12px] text-muted my-3">{day}</div>}
+                {m.task && <TaskRow t={m.task} body={m.body} from={nameOf(m)} onAct={(act) => actOnTask(m.task!, act)} />}
+                {c && (
+                  <button type="button" className="chat-line chat-line-btn" title={`Open this ${CARD_WORDS[c.kind]?.toLowerCase() ?? "record"}`}
+                    onClick={() => { setSendError(null); openCard(c, me).then((no) => { if (no) setSendError(no); }); }}>
+                    <span className="w-8 h-8 rounded-lg bg-surface-2 text-ink grid place-items-center flex-shrink-0"><FileText size={15} /></span>
+                    <span className="min-w-0 flex-1 basis-40">
+                      <span className="block text-[14px] font-medium text-ink break-words">{c.title}</span>
+                      <span className="block text-[12px] text-muted break-words">
+                        {[CARD_WORDS[c.kind] ?? "Record", c.sub].filter(Boolean).join(", ")}{words ? `. ${m.from_me ? "You" : nameOf(m)}: ${words}` : ""}
+                      </span>
+                    </span>
+                  </button>
+                )}
+                <div className="text-[11px] text-muted mt-1">{timeLabel(m.created_at)}</div>
+              </div>
+            );
+          }
           return (
             <div key={m.id} data-mid={m.id} className={`chat-row ${m.from_me ? "me" : "them"} ${head ? "mt-3" : "mt-0.5"} ${fresh ? "chat-in" : ""}`}>
               {day && <div className="text-center text-[12px] text-muted my-3">{day}</div>}
               {room && !m.from_me && head && <div className="text-[12px] text-muted ml-3 mb-0.5">{nameOf(m)}</div>}
               <div className={`flex items-center gap-1.5 ${m.from_me ? "flex-row-reverse" : ""}`}>
-                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""} ${m.file ? "has-media" : ""} ${m.task || m.card ? "has-card" : ""}`}>
+                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""} ${m.file ? "has-media" : ""}`}>
                   {m.reply_to && (
                     <button type="button" onClick={() => jumpTo(m.reply_to!.id)} className="chat-quote" title="Show the message this answers">
                       <span className="font-medium">{m.reply_to.from_me ? "You" : nameOf(m.reply_to)}</span>
@@ -581,18 +597,7 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
                     </button>
                   )}
                   {m.file && <ChatMedia file={m.file} onOpen={() => setViewing(m.file!)} />}
-                  {m.task && <TaskCard t={m.task} body={m.body} onAct={(act) => actOnTask(m.task!, act)} />}
-                  {m.card && (
-                    <button type="button" className="chat-card" title={`Open this ${CARD_WORDS[m.card.kind]?.toLowerCase() ?? "record"}`}
-                      onClick={() => { setSendError(null); openCard(m.card!, me).then((no) => { if (no) setSendError(no); }); }}>
-                      <span className="text-[12px] text-muted">{CARD_WORDS[m.card.kind] ?? "Record"}</span>
-                      <span className="text-[14px] font-medium text-ink break-words">{m.card.title}</span>
-                      {m.card.sub && <span className="text-[12px] text-muted break-words">{m.card.sub}</span>}
-                    </button>
-                  )}
-                  {m.task ? null
-                    : m.card ? (cardCaption(m) && <span className="chat-cap">{cardCaption(m)}</span>)
-                    : m.file ? (captionOf(m) && <span className="chat-cap">{captionOf(m)}</span>) : m.body}
+                  {m.file ? (captionOf(m) && <span className="chat-cap">{captionOf(m)}</span>) : m.body}
                 </div>
                 <div className="chat-acts" role="group" aria-label="Message actions">
                   <button type="button" title="Reply" aria-label="Reply" onClick={() => { setReplyTo(m); box.current?.focus(); }}><CornerUpLeft size={14} /></button>
@@ -629,7 +634,7 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
         )}
       </div>
 
-      <div className="border-t border-line pt-3">
+      <div className={`border-t border-line pt-3 ${wide ? "px-5 pb-4" : ""}`}>
         {replyTo && (
           <div className="flex items-center gap-2 mb-2 text-[12px] text-muted">
             <CornerUpLeft size={13} className="flex-shrink-0" />
@@ -657,26 +662,20 @@ function Conversation({ who, me, onBack }: { who: TeamMember; me?: Me | null; on
             {!sending && <button type="button" className="ui-link muted flex-shrink-0" aria-label="Take it off" onClick={() => setCard(null)}><X size={13} /></button>}
           </div>
         )}
-        {menu && (
-          <div className="chat-menu mb-2" role="menu">
-            <button type="button" role="menuitem" onClick={() => { setMenu(false); picker.current?.click(); }}><ImageIcon size={16} /> <span>Picture or video</span></button>
-            {!room && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSheet("task"); }}><ListTodo size={16} /> <span>Task</span></button>}
-            <button type="button" role="menuitem" onClick={() => { setMenu(false); setSheet("record"); }}><FileText size={16} /> <span>Record</span></button>
-          </div>
-        )}
+        {/* R-747: what a message can carry is always in sight, never behind a menu. */}
+        <div className="chat-menu mb-2">
+          <button type="button" disabled={sending} onClick={() => picker.current?.click()}><ImageIcon size={15} /> <span>Picture or video</span></button>
+          {!room && <button type="button" disabled={sending} onClick={() => setSheet("task")}><ListTodo size={15} /> <span>Task</span></button>}
+          <button type="button" disabled={sending} onClick={() => setSheet("record")}><FileText size={15} /> <span>Record</span></button>
+        </div>
         <div className="flex items-end gap-2">
           <input ref={picker} type="file" accept={CHAT_FILE_ACCEPT} className="hidden"
             onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
-          <button type="button" onClick={() => setMenu((o) => !o)} disabled={sending} aria-expanded={menu}
-            aria-label={room ? "Add a picture or a record" : "Add a picture, a task or a record"} title={room ? "Add a picture or a record" : "Add a picture, a task or a record"}
-            className={`chat-attach flex-shrink-0 ${menu ? "on" : ""}`}>
-            <Plus size={18} />
-          </button>
           <textarea ref={box} value={text} rows={Math.min(5, Math.max(1, text.split("\n").length))}
             onChange={(e) => typed(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
-              if (e.key === "Escape") { if (menu) setMenu(false); else if (replyTo) setReplyTo(null); }
+              if (e.key === "Escape" && replyTo) setReplyTo(null);
             }}
             placeholder={`Message ${who.display_name}`}
             aria-label={`Message ${who.display_name}`}

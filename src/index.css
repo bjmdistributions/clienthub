@@ -1272,6 +1272,9 @@ b, strong, h1, h2, h3, h4, h5, h6 { font-weight: 500; }
 .ui-btn-sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .ui-btn-ink { background: rgb(var(--c-accent-fill, var(--c-accent))); border-color: rgb(var(--c-accent-fill, var(--c-accent))); color: rgb(var(--c-on-accent)); }
 .ui-btn-ink:hover:not(:disabled) { background: rgb(var(--c-accent-fill-hover, var(--c-accent-hover))); border-color: rgb(var(--c-accent-fill-hover, var(--c-accent-hover))); }
+/* R-749: the one action on a row of a long list. Ink, so a page of them is calm. */
+.ui-btn-dark { background: rgb(var(--c-ink)); border-color: rgb(var(--c-ink)); color: rgb(var(--c-surface)); }
+.ui-btn-dark:hover:not(:disabled) { background: rgb(var(--c-ink)); opacity: 0.86; }
 .ui-btn-soft { border-color: transparent; background: rgb(var(--c-surface-3)); }
 .ui-btn-soft:hover:not(:disabled) { background: rgb(var(--c-surface-3)); filter: brightness(1.12); }
 .ui-btn-danger { color: rgb(var(--c-danger-ink)); border-color: rgb(var(--c-danger) / 0.4); }
@@ -1499,6 +1502,7 @@ b, strong, h1, h2, h3, h4, h5, h6 { font-weight: 500; }
 
 /* R-744: the team conversation. Your own bubbles take the colour you picked (graphite unless you chose another);
    theirs stay grey. The tail is the one squared corner on the last bubble of a run. */
+.chat { --chat-me: #0040dd; --chat-me-ink: #ffffff; }
 .chat-tone-graphite { --chat-me: rgb(var(--c-ink)); --chat-me-ink: rgb(var(--c-surface)); }
 .chat-tone-blue { --chat-me: #0040dd; --chat-me-ink: #ffffff; }
 .chat-tone-purple { --chat-me: #8944ab; --chat-me-ink: #ffffff; }
@@ -1536,10 +1540,11 @@ button.chat-react { cursor: pointer; padding: 0; }
 @media (prefers-reduced-motion: reduce) { .chat-in, .chat-flash, .chat-typing i { animation: none; } }
 
 /* R-744 release 2: a picture or a video on a message. */
-.chat-bubble.has-media { padding: 4px; width: 268px; max-width: 100%; }
+.chat-bubble.has-media { padding: 4px; width: min(440px, 100%); max-width: min(82%, 440px); }
 .chat-bubble.has-media .chat-quote { margin: 4px 8px 6px; width: auto; }
 .chat-media { display: block; width: 100%; padding: 0; border: 0; border-radius: 14px; overflow: hidden; background: none; color: inherit; font: inherit; cursor: pointer; }
-.chat-media img, .chat-media-wait { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 14px; background: rgb(var(--c-surface-2)); }
+.chat-media img { display: block; width: 100%; height: auto; max-height: 560px; object-fit: cover; border-radius: 14px; background: rgb(var(--c-surface-2)); }
+.chat-media-wait { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 14px; background: rgb(var(--c-surface-2)); }
 .chat-media-wait { display: grid; place-items: center; padding: 0 12px; font-size: 12px; color: rgb(var(--c-muted)); }
 .chat-video { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 14px; background: rgb(0 0 0 / 0.14); font-size: 14px; text-align: left; }
 .chat-cap { display: block; padding: 6px 8px 4px; white-space: pre-wrap; }
@@ -1555,13 +1560,14 @@ button.chat-react { cursor: pointer; padding: 0; }
 
 /* R-744 release 3: a task or a shared record on a message, and the menu the plus button opens. The card is its own
    surface inside the bubble, so it reads the same on your colour and on theirs. */
-.chat-bubble.has-card { padding: 4px; width: 300px; max-width: 100%; white-space: normal; }
-.chat-bubble.has-card .chat-quote { margin: 4px 8px 6px; width: auto; }
-.chat-task, .chat-card { display: block; width: 100%; padding: 10px 12px; border: 0; border-radius: 14px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; text-align: left; }
-.chat-card { display: flex; flex-direction: column; gap: 2px; cursor: pointer; transition: opacity 130ms ease; }
-.chat-card:hover { opacity: 0.86; }
-.chat-menu { display: flex; flex-wrap: wrap; gap: 6px; animation: chat-in .13s var(--ease) both; }
-.chat-menu button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border: 1px solid rgb(var(--c-line-3)); border-radius: 999px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; font-size: 13px; cursor: pointer; }
+.chat-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; padding: 11px 2px; border: 0; border-top: 1px solid rgb(var(--c-line-2)); border-bottom: 1px solid rgb(var(--c-line-2)); background: transparent; color: inherit; font: inherit; text-align: left; }
+.chat-line-btn { cursor: pointer; transition: background-color .13s var(--ease); }
+.chat-line-btn:hover { background: rgb(var(--c-surface-2)); }
+.chat-tick { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 1.5px solid rgb(var(--c-muted)); border-radius: 999px; background: transparent; color: rgb(var(--c-surface)); cursor: pointer; flex-shrink: 0; transition: background-color .13s var(--ease), border-color .13s var(--ease); }
+.chat-tick.on { background: rgb(var(--c-success)); border-color: rgb(var(--c-success)); }
+.chat-link { border: 0; padding: 0; background: transparent; color: var(--chat-me); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.chat-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.chat-menu { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-menu button { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border: 1px solid rgb(var(--c-line-3)); border-radius: 999px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; font-size: 13px; cursor: pointer; }
 .chat-menu button:hover { background: rgb(var(--c-surface-2)); }
-.chat-attach.on { transform: rotate(45deg); }
-@media (prefers-reduced-motion: reduce) { .chat-menu { animation: none; } }
+.chat-menu button:disabled { opacity: 0.45; cursor: default; }

@@ -2,9 +2,11 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import { listen } from "@tauri-apps/api/event";
 import { api, isUnavailable, type ApprovalRequest, type CallRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
 import { billsApi, type BillOut, type PickTxn } from "../lib/billsApi";
-import { countOf, doneRows, headOf, rowsOn, tabOf, taskRow, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
+import { countOf, doneRows, rowsOn, tabOf, taskRow, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
 import { refreshTeamUnread, teamApi, useTeamTasks, type TeamTask } from "../lib/teamApi";
-import { openConversationWith } from "../lib/teamOpen";
+import { openConversationWith, startTask, taskHand } from "../lib/teamOpen";
+import { taskDef } from "../lib/teamChat";
+import { keepLiveAside, putAside, putBackAside, useAside } from "../lib/needsAside";
 import NeedsYou, { useNeedsYou, type Need } from "./NeedsYou";
 import { lotPriceBlock } from "../lib/price";
 import { fmtAmount } from "../lib/format";
@@ -528,20 +530,6 @@ function WaitingLots({ onClose, onChanged }: { onClose: () => void; onChanged: (
   );
 }
 
-/** Whether the window is wide enough for the list and the picked item side by side. */
-function useWide(): boolean {
-  const q = "(min-width: 1024px)";
-  const [wide, setWide] = useState(() => (typeof window === "undefined" || !window.matchMedia ? true : window.matchMedia(q).matches));
-  useEffect(() => {
-    if (!window.matchMedia) return;
-    const m = window.matchMedia(q);
-    const on = () => setWide(m.matches);
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, []);
-  return wide;
-}
-
 /** The facts of an item, one under the other: a quiet name and its value. Empty ones are left out. */
 function Facts({ rows }: { rows: [string, string | null | undefined][] }) {
   const shown = rows.filter(([, v]) => v != null && String(v).trim() !== "");
@@ -639,7 +627,9 @@ const ABOUT: Partial<Record<InboxKind, string>> = {
   supplier_profile: "A supplier sent their details.",
 };
 
-type DoneTab = "todo" | "news" | "done";
+type DoneTab = "todo" | "done";
+/** Kinds whose request is a decision: clearing one only puts it aside here, it is never answered by clearing. */
+const DECISION_KINDS = ["client_delete", "lot_feed_new", "lot_feed_repeat"];
 
 export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: NoticeState }) {
   // R-460: someone who only sees deals or the books has no customers or requests to review, only the
@@ -664,7 +654,8 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   // R-741: one inbox. The tab, the picked row, and the questions about the bank feed that Financials also lists.
   const [tab, setTab] = useState<DoneTab>("todo");
   const [sel, setSel] = useState<string | null>(null);
-  const wide = useWide();
+  const myId = me?.id ?? "";
+  const aside = useAside(myId);
   const [bankTick, setBankTick] = useState(0);
   const bank = useNeedsYou(bankTick);
   const [billAmounts, setBillAmounts] = useState<Record<string, number>>({});
@@ -740,9 +731,13 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
         if (r.n) {
           if (isUnavailable(await api.ackLeadNotification(r.n.id))) throw new Error("unavailable");
           notices?.drop(r.n.id);
-        } else if (r.a) {
+        } else if (r.a && !DECISION_KINDS.includes(r.a.kind)) {
           await api.resolveApprovalRequest(r.a.id, true);
           setItems((l) => l.filter((x) => x.id !== r.a!.id));
+        } else {
+          // R-749: a row that still asks for a decision is put aside on this computer. Nothing is answered.
+          const w = wordsOf(r, today);
+          putAside(myId, r.key, { n: r.count ?? 1, title: w.title, line: w.line, at: new Date().toISOString() });
         }
       } catch { notSaved(); }
       stopLeaving(r.key);
@@ -856,14 +851,15 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
   const retry = (g: NoticeGroup) => { if (g === "customers" || g === "requests") load(); else notices?.refresh(); };
   const ready = !loading && (!notices || notices.loaded);
 
-  const list = tab === "news" ? news : todo;
-  // On a wide window the first row is open until another is picked; on a narrow one the list shows alone.
-  const shown: Item | null = tab === "done" ? null : list.find((r) => r.key === sel) ?? (wide ? list[0] ?? null : null);
-
-  const clearButton = (r: Item) => {
-    const words = tabOf(r, today) === "news" ? "Clear" : "Not needed";
-    return <button onClick={() => startClear(r)} title={`${words}. You can undo it for a few seconds.`} className="ui-btn ml-auto">{words}</button>;
-  };
+  // R-749: one list in three groups. What was put aside here is left out, and forgotten once its thing is settled.
+  const allKeys = useMemo(() => new Set([...todo, ...news].map((r) => r.key)), [todo, news]);
+  useEffect(() => { if (ready && failedGroups.length === 0 && myId) keepLiveAside(myId, allKeys); }, [ready, failedGroups.length, myId, allKeys]);
+  const todoShown = todo.filter((r) => !aside[r.key]);
+  const newsShown = news.filter((r) => !aside[r.key]);
+  const late = todoShown.filter((r) => r.urgency === "overdue");
+  const waiting = todoShown.filter((r) => r.urgency !== "overdue");
+  // R-749: Clear is on the row itself, so the opened part of a row no longer carries its own.
+  const clearButton = (_r: Item): ReactNode => null;
 
   // The right-hand side: what the picked row is, and its own action, so it is finished here.
   const body = (r: Item) => {
@@ -996,49 +992,110 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     </>);
   };
 
-  const listRow = (r: Item) => {
+  const runTask = async (t: TeamTask) => {
+    const hand = taskHand(t, me);
+    if (typeof hand === "string" && hand) { toast(hand, "error"); return; }
+    if (t.status === "not_started") { try { await teamApi.moveTask(t.id, "started"); refreshTeamUnread(); } catch { /* the screen still opens */ } }
+    startTask(t, me);
+  };
+  // The one thing a row's button does. With `run` it does it at once; without, the row opens in place with its controls.
+  const actOf = (r: Item): { words: string; run?: () => void } | null => {
+    if (r.task) {
+      const t = r.task, d = taskDef(t.kind);
+      if (t.kind === "other") return { words: "Open the conversation", run: () => openConversationWith(t.from_id) };
+      return { words: t.status === "not_started" ? d.start : d.open, run: () => { runTask(t); } };
+    }
+    if (r.call) return { words: "Book the call" };
+    if (r.c) return { words: "Review", run: () => setReviewClient(r.c!) };
+    if (r.need) return { words: "Answer" };
+    if (r.kind === "lots") return { words: "Review" };
+    if (r.kind === "renewals") return { words: "Open Renewals", run: () => window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "renewals" })) };
+    if (r.a?.kind === "lot_feed_new") return { words: "Review", run: () => setFeedReview(r.a!) };
+    if (r.a?.kind === "client_delete" || r.a?.kind === "lot_feed_repeat") return { words: "Decide" };
+    if (r.a || !r.n) return null;
+    const n = r.n, target = noticeTarget(n), canOpen = canOpenTarget(target, me);
+    if ((r.kind === "bill_due" || r.kind === "bill_overdue") && target?.to === "bill" && target.id && canOpen) return { words: "Mark paid" };
+    if (r.group === "leads") return { words: "See details" };
+    if (r.kind !== "bill_paid" && target && canOpen) return { words: OPEN_WORDS[target.to], run: () => openNotice(n) };
+    return null;
+  };
+
+  const row = (r: Item) => {
     const w = wordsOf(r, today);
-    const on = shown?.key === r.key;
+    const a = actOf(r);
+    const open = sel === r.key;
     const gone = !!leaving[r.key];
     return (
-      <button key={r.key} onClick={() => setSel(r.key)} aria-current={on ? "true" : undefined}
-        className={`block w-full text-left px-3 py-3 transition-colors ${on ? "bg-surface-2" : "hover:bg-surface-2"}`}>
-        <div className="flex items-baseline justify-between gap-3">
-          <span className={`min-w-0 truncate text-[14px] font-medium ${gone ? "text-muted" : "text-ink"}`}>{w.title}</span>
-          {w.meta && !gone && (
-            <span className={`flex-shrink-0 text-[13px] tabular-nums ${w.hot ? "text-danger-ink font-medium" : r.amount ? "text-ink font-medium" : "text-muted"}`}>{w.meta}</span>
-          )}
+      <div key={r.key} className="border-t border-line-2">
+        <div className="py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="min-w-[200px] flex-1 basis-40">
+            <div className={`text-[14px] font-medium break-words ${gone ? "text-muted" : "text-ink"}`}>{w.title}</div>
+            <div className={`text-[13px] break-words ${w.hot && !gone ? "text-danger-ink" : "text-muted"}`}>{gone ? "Cleared. It leaves the list in a few seconds." : w.line}</div>
+          </div>
+          {w.meta && !gone && <span className={`flex-shrink-0 text-[14px] tabular-nums ${r.amount ? "text-ink font-medium" : "text-muted"}`}>{w.meta}</span>}
+          {gone ? (
+            <button onClick={() => undoClear(r.key)} className={`${BTN_LINE} flex-shrink-0`}>Undo</button>
+          ) : (<>
+            {a && (
+              <button onClick={a.run ?? (() => setSel(open ? null : r.key))} aria-expanded={a.run ? undefined : open} className={`ui-btn ui-btn-dark flex-shrink-0`}>
+                {!a.run && open ? "Close" : a.words}
+              </button>
+            )}
+            <button onClick={() => { if (open) setSel(null); startClear(r); }} title="Clear it off this list. You can undo it for a few seconds." className={`${BTN_LINE} flex-shrink-0`}>Clear</button>
+          </>)}
         </div>
-        <div className={`mt-0.5 text-[13px] truncate ${gone ? "text-muted" : w.hot ? "text-danger-ink" : "text-muted"}`}>
-          {gone ? (tabOf(r, today) === "news" ? "Cleared" : "Marked not needed") : w.line}
-        </div>
-      </button>
+        {open && !gone && a && !a.run && <div className="pb-6 max-w-3xl">{body(r)}</div>}
+      </div>
     );
   };
+  const group = (name: string, rows: Item[], empty: string, clearAll = false) => (
+    <section className="mt-7 first:mt-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
+        <h3 className="text-[15px] font-medium text-ink m-0 flex-1 basis-40">{name} <span className="text-muted font-normal">{countOf(rows)}</span></h3>
+        {clearAll && rows.filter((r) => !leaving[r.key]).length > 1 && (
+          <button onClick={() => rows.forEach((r) => { if (!leaving[r.key]) startClear(r); })} className="ui-link muted">Clear all {rows.length}</button>
+        )}
+      </div>
+      {rows.length === 0 ? <div className="border-t border-line-2 py-3 text-[14px] text-muted">{empty}</div> : rows.map(row)}
+    </section>
+  );
+  const asideKeys = Object.keys(aside).sort((x, y) => aside[y].at.localeCompare(aside[x].at));
 
   const opt = (t: DoneTab, words: string) => (
     <button onClick={() => { setTab(t); setSel(null); }} className={`ui-opt ${tab === t ? "on" : ""}`}>{words}</button>
   );
-  const todoCount = countOf(todo);
+  const todoCount = countOf(todoShown);
 
   return (
-    <div className="max-w-6xl">
+    <div className="max-w-4xl">
       <PageActions>
         {opt("todo", todoCount > 0 ? `To do ${todoCount}` : "To do")}
-        {opt("news", news.length > 0 ? `News ${news.length}` : "News")}
-        {opt("done", "Done")}
+        {opt("done", "Cleared")}
       </PageActions>
 
       {tab === "done" ? (
         <div className="max-w-3xl">
-          <p className="text-[14px] text-muted mb-4">What left your list, newest first. Something you put aside can go back.</p>
+          <p className="text-[14px] text-muted mb-4">What left your list, newest first. Something you cleared can go back.</p>
+          {asideKeys.length > 0 && (
+            <div className="divide-y divide-line-2 mb-2">
+              {asideKeys.map((k) => (
+                <div key={k} className="px-1 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="min-w-[200px] flex-1 basis-40">
+                    <div className="text-[14px] font-medium text-ink break-words">{aside[k].title}</div>
+                    <div className="text-[13px] text-muted break-words">{[aside[k].line, "Cleared by you, still waiting", aside[k].at ? shortDate(localDay(new Date(aside[k].at))) : ""].filter(Boolean).join(" · ")}</div>
+                  </div>
+                  <button onClick={() => { putBackAside(myId, k); toast("Back on your list"); }} className={`${BTN_LINE} flex-shrink-0`}>Put back</button>
+                </div>
+              ))}
+            </div>
+          )}
           {doneFailed && <div className="text-[14px] text-danger-ink mb-3">The history could not be read. <button onClick={loadDone} className="underline underline-offset-2">Try again</button></div>}
           {done === null ? (
             <div className="py-14 text-center text-[14px] text-muted">Loading…</div>
-          ) : done.length === 0 && (resolvedList ?? []).length === 0 ? (
+          ) : done.length === 0 && (resolvedList ?? []).length === 0 && asideKeys.length === 0 ? (
             <div className="py-14 flex flex-col items-center">
               <Inbox size={18} className="text-faint mb-3" />
-              <div className="text-[14px] text-muted">Nothing has left your list yet</div>
+              <div className="text-[14px] text-muted">Nothing cleared yet</div>
             </div>
           ) : (
             <div className="divide-y divide-line-2">
@@ -1075,26 +1132,9 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
               <button onClick={() => retry(g)} className={BTN_LINE}>Try again</button>
             </div>
           ))}
-          {list.length === 0 ? (
-            <div className="py-14 flex flex-col items-center">
-              <Inbox size={18} className="text-faint mb-3" />
-              <div className="text-[14px] text-muted">{tab === "news" ? "No news" : "Nothing needs you"}</div>
-            </div>
-          ) : (
-            <div className="lg:grid lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
-              <div className={`divide-y divide-line-2 lg:border-r lg:border-line ${shown && !wide ? "hidden" : ""}`}>
-                {list.map(listRow)}
-              </div>
-              {shown && (
-                <div className="lg:pl-7 lg:py-1 min-w-0">
-                  {!wide && <button onClick={() => setSel(null)} className={`${BTN_LINE} mb-4`}>Back to the list</button>}
-                  <div className="text-[13px] text-muted">{headOf(shown, today)}</div>
-                  <h3 className="text-[18px] font-medium text-ink break-words mt-0.5 mb-4">{wordsOf(shown, today).title}</h3>
-                  {body(shown)}
-                </div>
-              )}
-            </div>
-          )}
+          {late.length > 0 && group(late.every((r) => !!r.dueDay) ? "Late" : "Urgent", late, "")}
+          {group("To do", waiting, late.length > 0 ? "Nothing else is waiting on you." : "Nothing is waiting on you.")}
+          {group("News", newsShown, "No news.", true)}
         </div>
       )}
 
