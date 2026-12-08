@@ -1,26 +1,27 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isUnavailable, type ApprovalRequest, type CallRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
+import { billsApi, type BillOut, type PickTxn } from "../lib/billsApi";
+import { countOf, doneRows, headOf, rowsOn, tabOf, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
+import NeedsYou, { useNeedsYou, type Need } from "./NeedsYou";
 import { lotPriceBlock } from "../lib/price";
 import { fmtAmount } from "../lib/format";
 import PendingReviewModal from "./PendingReviewModal";
-import { Inbox, X, Store, Reply } from "lucide-react";
+import { Inbox, X, Reply } from "lucide-react";
 import StatusPill from "./StatusPill";
 import { openLoadInLogistics } from "./LogisticsPayCarriers";
 import { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import {
-  BILL_OPEN_KEY, CALL_OPEN_KEY, GROUP_LABEL, SECTION_LABEL, SECTION_ORDER, callRow, canOpenTarget, canSeeGroup, compareRows, customerRow, moneyTone, noticeRow, noticeTarget, requestRow, sectionOf, whenWearsUrgency, whenWords,
-  type NoticeGroup, type NoticeRow, type NoticeTarget, type Urgency,
+  BILL_OPEN_KEY, CALL_OPEN_KEY, GROUP_LABEL, callRow, canOpenTarget, canSeeGroup, customerRow, noticeRow, noticeTarget, requestRow,
+  type NoticeGroup, type NoticeTarget,
 } from "../lib/notices";
 import type { NoticeState } from "../lib/useNotices";
-import { isAdmin } from "../lib/permissions";
+import { can, isAdmin } from "../lib/permissions";
 import { localDay } from "../lib/format";
 import { renewalLine } from "../lib/renewals";
 import { Button, PageActions } from "./ui";
 import { PendingCallRow } from "./BookedCallsModal";
 import { toast } from "./Toast";
-
-const kindLabel = (k: string) => (k === "client_delete" ? "Delete client" : k);
 
 function sourceLabel(m: Record<string, any> | null | undefined): string {
   const s = String(m?.source || "");
@@ -28,43 +29,6 @@ function sourceLabel(m: Record<string, any> | null | undefined): string {
   if (s === "intake") return "Web form";
   if (s === "form") return "Ecliptr form";
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
-}
-
-function ApprovalDetail({ a, onClose, onResolved }: { a: ApprovalRequest; onClose: () => void; onResolved: () => void }) {
-  const [client, setClient] = useState<Client | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!a.entity_id) return;
-    api.getClient(a.entity_id).then((c) => setClient(c)).catch(() => {});
-  }, [a.entity_id]);
-
-  const decide = async (approve: boolean) => {
-    setBusy(true);
-    await api.resolveApprovalRequest(a.id, approve).catch(() => {});
-    setBusy(false); onResolved();
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
-      <div className="bg-surface border border-line rounded-2xl w-full max-w-md p-5 max-h-[88vh] overflow-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between mb-1">
-          <h3 className="text-[16px] font-medium text-ink">{kindLabel(a.kind)}</h3>
-          <button onClick={onClose} aria-label="Close" className="ui-ib"><X size={16} /></button>
-        </div>
-        <div className="ui-note mb-4">
-          {a.requested_by_name ? `Requested by ${a.requested_by_name}, ` : ""}{new Date(a.created_at).toLocaleString()}
-        </div>
-        <div className="text-[14px] text-ink mb-4 bg-surface-2 rounded-lg p-3">
-          Approving will <b>permanently delete</b> {client?.name || a.summary}.
-        </div>
-        <div className="flex gap-2">
-          <Button variant="ink" className="flex-1" disabled={busy} onClick={() => decide(true)}>Approve deletion</Button>
-          <Button disabled={busy} onClick={() => decide(false)}>Reject</Button>
-        </div>
-      </div>
-    </div>
-  );
 }
 
 // R-642: Reply opens the lead in Suppliers > Website leads, where it reads like an email and the reply goes from
@@ -99,23 +63,10 @@ function openTarget(t: NoticeTarget) {
   setTimeout(() => window.dispatchEvent(new CustomEvent("bills-open")), 100);
 }
 
-// R-477: one row shape for everything on this screen. Its urgency shows in the colour of the label
-// (red overdue, amber needs you, grey for your information). A coloured dot ahead of a label is a
-// standing veto in the design rules, so the colour rides the words instead.
-const URGENCY_TEXT: Record<Urgency, string> = { overdue: "text-danger-ink", needs: "text-warning-ink", info: "text-muted" };
-// R-571: a money row's label is green for money in and plain ink for a charge; an urgent row sits on its colour's ground.
-const labelText = (r: NoticeRow): string => {
-  const m = moneyTone(r);
-  return m === "in" ? "text-success-ink" : m === "out" ? "text-ink" : URGENCY_TEXT[r.urgency];
-};
 const BTN_SOLID = "ui-btn ui-btn-ink";
 const BTN_LINE = "ui-btn";
-// The buttons keep one width inside a group, so the "when" column lines up whichever buttons a row has.
-// One width for every group (the widest, Approve and Reject), so the when column is one straight line down the screen.
-const BUTTONS_W: Record<NoticeGroup, string> = { bills: "w-[190px]", logistics: "w-[190px]", bank: "w-[190px]", leads: "w-[190px]", customers: "w-[190px]", requests: "w-[190px]", calls: "w-[190px]" };
-
 /** A row plus whatever it was made from, so its buttons know what to act on. */
-type Item = NoticeRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest; call?: CallRequest };
+type Item = InboxRow & { n?: LeadNotification; c?: Client; a?: ApprovalRequest; call?: CallRequest; need?: Need };
 
 const fieldLabel = (k: string) => { const s = k.replace(/[_-]/g, " "); return s.charAt(0).toUpperCase() + s.slice(1); };
 
@@ -575,44 +526,164 @@ function WaitingLots({ onClose, onChanged }: { onClose: () => void; onChanged: (
   );
 }
 
+/** Whether the window is wide enough for the list and the picked item side by side. */
+function useWide(): boolean {
+  const q = "(min-width: 1024px)";
+  const [wide, setWide] = useState(() => (typeof window === "undefined" || !window.matchMedia ? true : window.matchMedia(q).matches));
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const m = window.matchMedia(q);
+    const on = () => setWide(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
+
+/** The facts of an item, one under the other: a quiet name and its value. Empty ones are left out. */
+function Facts({ rows }: { rows: [string, string | null | undefined][] }) {
+  const shown = rows.filter(([, v]) => v != null && String(v).trim() !== "");
+  if (shown.length === 0) return null;
+  return (
+    <dl className="grid grid-cols-[104px_minmax(0,1fr)] gap-x-4 gap-y-2 text-[14px]">
+      {shown.map(([k, v]) => (
+        <Fragment key={k}>
+          <dt className="text-muted">{k}</dt>
+          <dd className="text-ink break-words whitespace-pre-wrap">{v}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+const shortDate = (d: string) =>
+  /^\d{4}-\d\d-\d\d/.test(d) ? new Date(d.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }) : d;
+
+/** R-741: a bill, answered where it is shown. The bank payments that could be this bill are listed, and one press
+ *  says which paid it. The bill then leaves the list by itself, as a paid bill always has. */
+function BillPane({ billId, dueDay, onPaid, onOpen, children }: { billId: string; dueDay: string; onPaid: () => void; onOpen: () => void; children?: ReactNode }) {
+  const [bill, setBill] = useState<BillOut | null>(null);
+  const [txns, setTxns] = useState<PickTxn[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    let dead = false;
+    setBill(null); setTxns(null); setFailed(false);
+    billsApi.get(billId).then((r) => { if (!dead) setBill(r.bill); }).catch(() => { if (!dead) setFailed(true); });
+    billsApi.candidates(billId).then((r) => { if (!dead) setTxns(r); }).catch(() => { if (!dead) setTxns([]); });
+    return () => { dead = true; };
+  }, [billId]);
+  const paid = async (t: PickTxn) => {
+    setBusy(t.id);
+    try {
+      await billsApi.link(billId, t.id);
+      toast("Marked paid", "success");
+      onPaid();
+    } catch (e: unknown) {
+      toast(typeof e === "string" ? e : (e as Error)?.message || "That did not save. Try again in a moment.", "error");
+    } finally { setBusy(""); }
+  };
+  const open = (txns ?? []).filter((t) => !t.linked_to).slice(0, 5);
+  return (
+    <div>
+      {failed ? (
+        <div className="text-[14px] text-danger-ink">This bill could not be read. Open it on Bills.</div>
+      ) : (
+        <Facts rows={[
+          ["Amount", bill ? (bill.amount > 0 ? fmtAmount(bill.amount) : "Varies") : ""],
+          ["Due", dueDay ? shortDate(dueDay) : ""],
+          ["Paid by", bill?.method ? String(bill.method).replace(/_/g, " ") : ""],
+          ["Website", bill?.website || ""],
+          ["Notes", bill?.notes || ""],
+        ]} />
+      )}
+      <div className="mt-5">
+        <div className="text-[14px] font-medium text-ink">Has it been paid?</div>
+        {txns === null ? (
+          <div className="text-[13px] text-muted mt-1">Looking in your bank…</div>
+        ) : open.length === 0 ? (
+          <div className="text-[13px] text-muted mt-1">No payment like it has reached your bank yet. When one does, this bill is marked paid by itself.</div>
+        ) : (
+          <div className="mt-1 divide-y divide-line-2">
+            {open.map((t) => (
+              <div key={t.id} className="py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <span className="w-16 flex-shrink-0 text-[13px] text-ink-2 tabular-nums">{shortDate(t.posted_at)}</span>
+                <span className="min-w-[160px] flex-1 basis-40 text-[14px] text-ink break-words">{t.payee || t.memo || "No description"}</span>
+                <span className="flex-shrink-0 text-[14px] text-ink tabular-nums">{fmtAmount(Math.abs(t.amount))}</span>
+                <Button size="sm" variant="ink" disabled={busy !== ""} onClick={() => paid(t)}>{busy === t.id ? "Saving" : "This paid it"}</Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="mt-5 flex flex-wrap items-center gap-2"><button onClick={onOpen} className={BTN_LINE}>Open the bill</button>{children}</div>
+    </div>
+  );
+}
+
+const OPEN_WORDS: Record<NoticeTarget["to"], string> = { load: "Open the load", logistics: "Open Logistics", bill: "Open Bills", bank: "Open Financials", deal: "Open the deal", call: "Open the call" };
+/** One plain sentence about a notice that is answered on another screen. */
+const ABOUT: Partial<Record<InboxKind, string>> = {
+  bill_found: "A payment in your bank repeats like a bill. Bills asks whether it is one.",
+  bill_paid: "This bill was paid. Nothing to do.",
+  carrier_due: "This carrier is waiting to be paid. The load's Pay step has the paperwork.",
+  carrier_overdue: "This carrier is past due. The load's Pay step has the paperwork.",
+  logistics_pay_due: "What is to pay today is listed on Bills: the pay, the carriers and the bills.",
+  logistics_quote: "A quote came back on this load. Look at it and book it or pass.",
+  logistics_bol: "A BOL was uploaded to this load. Nothing is owed for it.",
+  bank_txn: "It is in Financials, waiting to be booked.",
+  deal_complete: "This deal is complete.",
+  unsubscribe: "They no longer get your emails. Nothing to do.",
+  supplier_profile: "A supplier sent their details.",
+};
+
+type DoneTab = "todo" | "news" | "done";
+
 export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: NoticeState }) {
   // R-460: someone who only sees deals or the books has no customers or requests to review, only the
   // logistics and bill notices below. The admin calls are never made for them.
   const admin = isAdmin(me);
+  const books = admin || can(me, "financials:view");
   const [items, setItems] = useState<ApprovalRequest[]>([]);
   const [pending, setPending] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
-  // R-477: a read that fails says so in its own group; it never reads as "Nothing waiting on you".
+  // R-477: a read that fails says so above the list; it never reads as "Nothing needs you".
   const [requestsFailed, setRequestsFailed] = useState(false);
   const [customersFailed, setCustomersFailed] = useState(false);
-  const [selected, setSelected] = useState<ApprovalRequest | null>(null);
   const [reviewClient, setReviewClient] = useState<Client | null>(null);
   const [feedReview, setFeedReview] = useState<ApprovalRequest | null>(null);
   // R-679: the list of every waiting lot.
   const [allLots, setAllLots] = useState(false);
   // R-676: lots answered or skipped while looking through them, so the next one is a new one.
   const feedDone = useRef<Set<string>>(new Set());
-  const [opened, setOpened] = useState<string | null>(null);
   // R-727: the call requests still waiting for an answer, read from the calls themselves. null: not read, or the read
   // failed, and then their notices stand in for them.
   const [calls, setCalls] = useState<CallRequest[] | null>(null);
+  // R-741: one inbox. The tab, the picked row, and the questions about the bank feed that Financials also lists.
+  const [tab, setTab] = useState<DoneTab>("todo");
+  const [sel, setSel] = useState<string | null>(null);
+  const wide = useWide();
+  const [bankTick, setBankTick] = useState(0);
+  const bank = useNeedsYou(bankTick);
+  const [billAmounts, setBillAmounts] = useState<Record<string, number>>({});
 
-  // Archive toggle — swaps the whole page to resolved (approved/rejected)
-  // requests, read-only. Server-backed (Pass 2); loaded once, on first switch.
-  const [archived, setArchived] = useState(false);
+  // Done: what left the list, read when the tab is opened.
+  const [done, setDone] = useState<DoneRow[] | null>(null);
+  const [doneFailed, setDoneFailed] = useState(false);
   const [resolvedList, setResolvedList] = useState<Client[] | null>(null);
-  const [resolvedUnavailable, setResolvedUnavailable] = useState(false);
-  const [loadingResolved, setLoadingResolved] = useState(false);
 
   // The server's notices (bills, logistics, supplier leads) arrive through `notices`, read once by the app's
   // hook; only the pending customers and the approval requests are read here.
-  const load = useCallback(() =>
-    !admin ? Promise.resolve().then(() => setLoading(false)) :
-    Promise.all([
-      api.listApprovalRequests().then((r) => { setItems(r); setRequestsFailed(false); }).catch(() => setRequestsFailed(true)),
-      api.getPendingApprovals().then((r) => { setPending(r); setCustomersFailed(false); }).catch(() => setCustomersFailed(true)),
-      api.listCallRequests(false).then((r) => setCalls(isUnavailable(r) ? null : r.filter((c) => c.status === "pending"))).catch(() => setCalls(null)),
-    ]).finally(() => setLoading(false)), [admin]);
+  const load = useCallback(() => {
+    setBankTick((t) => t + 1);
+    if (books) billsApi.list().then((r) => setBillAmounts(Object.fromEntries(r.bills.map((b) => [b.id, b.amount])))).catch(() => {});
+    return !admin ? Promise.resolve().then(() => setLoading(false)) :
+      Promise.all([
+        api.listApprovalRequests().then((r) => { setItems(r); setRequestsFailed(false); }).catch(() => setRequestsFailed(true)),
+        api.getPendingApprovals().then((r) => { setPending(r); setCustomersFailed(false); }).catch(() => setCustomersFailed(true)),
+        api.listCallRequests(false).then((r) => setCalls(isUnavailable(r) ? null : r.filter((c) => c.status === "pending"))).catch(() => setCalls(null)),
+      ]).finally(() => setLoading(false));
+  }, [admin, books]);
   // R-477: read again when something is settled anywhere (this screen, another, another device), and once
   // a minute like the notices do.
   useEffect(() => {
@@ -625,14 +696,15 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     return () => { dead = true; un.forEach((u) => u()); window.removeEventListener("approvals-changed", load); window.clearInterval(t); };
   }, [load]);
 
-  useEffect(() => {
-    if (!archived || resolvedList !== null) return;
-    setLoadingResolved(true);
-    api.listResolvedApprovalRequests().then((r) => {
-      if (isUnavailable(r)) { setResolvedUnavailable(true); setResolvedList([]); }
-      else setResolvedList(r);
-    }).finally(() => setLoadingResolved(false));
-  }, [archived, resolvedList]);
+  const today = localDay();
+  const loadDone = useCallback(() => {
+    api.listLeadNotifications(undefined, "acknowledged", 150).then((r) => {
+      if (isUnavailable(r)) { setDoneFailed(true); setDone([]); return; }
+      setDoneFailed(false); setDone(doneRows(r, today));
+    }).catch(() => { setDoneFailed(true); setDone([]); });
+    if (admin) api.listResolvedApprovalRequests().then((r) => setResolvedList(isUnavailable(r) ? [] : r)).catch(() => setResolvedList([]));
+  }, [admin, today]);
+  useEffect(() => { if (tab === "done") loadDone(); }, [tab, loadDone]);
 
   const changed = () => window.dispatchEvent(new CustomEvent("approvals-changed"));
   // R-676: every lot the upload address is holding, oldest first, and the next one not yet looked at.
@@ -640,7 +712,6 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     .sort((x, y) => String(x.created_at).localeCompare(String(y.created_at))), [items]);
   const lotsLeft = (after: string) => lotsWaiting.filter((x) => x.id !== after && !feedDone.current.has(x.id));
   const nextLot = (after: string) => { feedDone.current.add(after); setFeedReview(lotsLeft(after)[0] ?? null); };
-  const resolved = () => { setSelected(null); changed(); };
   // R-727: an answer that did not reach the server says so; the row is still there to try again.
   const notSaved = () => toast("That did not save. Try again in a moment.", "error");
   const quick = async (id: string, approve: boolean) => {
@@ -687,13 +758,12 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     const waiting = waitingClear.current;
     return () => { for (const key of [...waiting.keys()]) sendClear(key); };
   }, []);
-  // R-727: Open goes to what the row is about and leaves the row where it is. It used to clear the row first, so a
-  // bill or a call request he only looked at was gone from the list and the bell.
+  // R-727: Open goes to what the row is about and leaves the row where it is.
   const openNotice = (n: LeadNotification) => {
     const t = noticeTarget(n);
     if (t) openTarget(t);
   };
-  // R-727: a call request is answered on its row.
+  // R-727: a call request is answered where it is shown.
   const acceptCall = async (id: string, scheduledAt: string, sendEmail: boolean) => {
     if (isUnavailable(await api.confirmCallRequest(id, scheduledAt, sendEmail))) toast("The call was not booked. Try again in a moment.", "error");
     else toast("Call booked");
@@ -708,16 +778,23 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     if (isUnavailable(await api.markCallUrgent(c.id, !c.urgent))) notSaved();
     changed();
   };
+  const putBack = async (d: DoneRow) => {
+    let ok = true;
+    try { ok = !isUnavailable(await api.unackLeadNotification(d.id)); } catch { ok = false; }
+    if (!ok) { toast("That was not put back. Try again in a moment.", "error"); return; }
+    setDone((l) => (l ?? []).filter((x) => x.id !== d.id));
+    toast("Back on your list");
+    notices?.refresh();
+    changed();
+  };
 
-  // Stale storefront listings (renew or mark sold) are one line that opens the Renewals screen (R-466).
+  // Stale storefront listings (renew or mark sold) are one row that opens the Renewals screen (R-466).
   const staleListings = requestsFailed ? [] : items.filter((a) => a.kind === "listing_stale");
 
-  // R-477: every source becomes the same kind of row, then the rows are grouped and put most urgent first.
   const noticesFailed = !!notices?.failed;
-  const today = localDay();
-  // R-727: one list in three parts, always in this order. Now: waiting costs you (money in today, an overdue bill or
-  // carrier, the pay day, an urgent call). Today: waiting on your answer. For the record: news that asks nothing.
-  const { parts, failedGroups } = useMemo(() => {
+  // R-741: every source becomes the same kind of row. To do holds what asks something of you, News what only tells
+  // you something.
+  const { todo, news, failedGroups } = useMemo(() => {
     const rows: Item[] = [];
     // A waiting call is listed from the call, so its notice is left out whenever the calls could be read.
     const callsKnown = admin && calls !== null;
@@ -725,200 +802,276 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
       for (const n of [...notices.team, ...notices.leads]) {
         if (callsKnown && (n.kind === "call_request" || n.kind === "call_urgent")) continue;
         const r = noticeRow(n);
-        if (r) rows.push({ ...r, n });
+        if (!r) continue;
+        const t = noticeTarget(n);
+        const amount = t?.to === "bill" && t.id ? billAmounts[t.id] : undefined;
+        rows.push({ ...r, n, amount });
       }
     }
     if (callsKnown) for (const c of calls!) rows.push({ ...callRow(c), call: c });
     if (!customersFailed) for (const c of pending) rows.push({ ...customerRow(c), c });
-    if (!requestsFailed) for (const a of items) { const r = requestRow(a); if (r) rows.push({ ...r, a }); }
+    if (!requestsFailed) {
+      for (const a of items) {
+        if (a.kind === "lot_feed_new" && lotsWaiting.length > 1) continue;
+        const r = requestRow(a);
+        if (r) rows.push({ ...r, a });
+      }
+      // Several waiting lots are one row; each still counts.
+      if (lotsWaiting.length > 1) {
+        rows.push({
+          key: "lots", group: "requests", kind: "lots", label: "New lots", urgency: "needs", dueDay: "",
+          subject: `${lotsWaiting.length} new lots`, createdAt: lotsWaiting[lotsWaiting.length - 1].created_at || "", count: lotsWaiting.length,
+        });
+      }
+      if (staleListings.length > 0) {
+        rows.push({ key: "renewals", group: "requests", kind: "renewals", label: "Listings to renew", urgency: "needs", dueDay: "", subject: renewalLine(staleListings.length), createdAt: "" });
+      }
+    }
+    if (books) {
+      for (const need of bank.items) {
+        const first = need.lines[0];
+        rows.push({
+          key: `bank:${need.key}`, group: "bank", kind: "bank_question", label: need.question, urgency: "needs", dueDay: "",
+          subject: first?.description || "", createdAt: first?.date || "", amount: first?.amount, need,
+        });
+      }
+    }
     const failedGroups: NoticeGroup[] = [
       ...(noticesFailed ? (["bills", "logistics", "leads", ...(callsKnown ? [] : (["calls"] as const))] as const).filter((g) => canSeeGroup(g, me)) : []),
       ...(customersFailed ? (["customers"] as const) : []),
       ...(requestsFailed ? (["requests"] as const) : []),
     ];
-    const parts = SECTION_ORDER
-      .map((section) => ({ section, rows: rows.filter((r) => sectionOf(r, today) === section).sort(compareRows) }))
-      .filter((p) => p.rows.length > 0);
-    return { parts, failedGroups };
-  }, [notices, noticesFailed, pending, items, calls, admin, customersFailed, requestsFailed, me, today]);
+    return { todo: rowsOn(rows, "todo", today), news: rowsOn(rows, "news", today), failedGroups };
+  }, [notices, noticesFailed, pending, items, calls, admin, books, customersFailed, requestsFailed, me, today, bank.items, billAmounts, lotsWaiting, staleListings.length]);
   const retry = (g: NoticeGroup) => { if (g === "customers" || g === "requests") load(); else notices?.refresh(); };
   const ready = !loading && (!notices || notices.loaded);
 
-  const buttons = (r: Item) => {
-    // A row that asks something of you is put aside with Not needed; one that is only news is cleared.
-    const clear = () => {
-      const words = sectionOf(r, today) === "record" ? "Clear" : "Not needed";
-      return <button onClick={() => startClear(r)} title={`${words}. You can undo it for a few seconds.`} className="ui-btn">{words}</button>;
-    };
-    if (r.c) return <button onClick={() => setReviewClient(r.c!)} className={BTN_SOLID}>Review</button>;
+  const list = tab === "news" ? news : todo;
+  // On a wide window the first row is open until another is picked; on a narrow one the list shows alone.
+  const shown: Item | null = tab === "done" ? null : list.find((r) => r.key === sel) ?? (wide ? list[0] ?? null : null);
+
+  const clearButton = (r: Item) => {
+    const words = tabOf(r, today) === "news" ? "Clear" : "Not needed";
+    return <button onClick={() => startClear(r)} title={`${words}. You can undo it for a few seconds.`} className="ui-btn ml-auto">{words}</button>;
+  };
+
+  // The right-hand side: what the picked row is, and its own action, so it is finished here.
+  const body = (r: Item) => {
+    if (leaving[r.key]) {
+      return (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-[14px] text-muted">{tabOf(r, today) === "news" ? "Cleared." : "Marked not needed."} It leaves the list in a few seconds.</span>
+          <button onClick={() => undoClear(r.key)} className={BTN_LINE}>Undo</button>
+        </div>
+      );
+    }
+    if (r.call) {
+      const c = r.call;
+      return (<>
+        <Facts rows={[["Phone", c.phone], ["Email", c.email], ["Company", c.company], ["Best time", c.best_time], ["Asked", c.questions]]} />
+        <div className="mt-5"><PendingCallRow bare actionsOnly call={c} highlight={false} onAccept={acceptCall} onDecline={declineCall} onUrgent={urgentCall} /></div>
+      </>);
+    }
+    if (r.c) {
+      const c = r.c;
+      const address = [c.street_address, c.city, c.state, c.zip_code].filter(Boolean).join(", ");
+      return (<>
+        <Facts rows={[["Email", c.email], ["Phone", c.phone], ["Company", c.company], ["Address", address], ["Came from", sourceLabel(c.metadata)]]} />
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => setReviewClient(c)} className={BTN_SOLID}>Review and approve</button>
+        </div>
+      </>);
+    }
+    if (r.need) {
+      const one = {
+        ...bank,
+        pairs: bank.pairs.filter((p) => `p:${p.keep.id}:${p.extra.id}` === r.need!.key),
+        retracted: bank.retracted.filter((x) => `r:${x.id}` === r.need!.key),
+        declined: bank.declined.filter((x) => `d:${x.id}` === r.need!.key),
+        items: [r.need],
+      };
+      return <NeedsYou bare inline data={one} onChanged={changed} />;
+    }
+    if (r.kind === "lots") {
+      return (<>
+        <p className="text-[14px] text-ink">Nothing is in your inventory or on your website until you add it.</p>
+        <div className="mt-3 divide-y divide-line-2">
+          {lotsWaiting.slice(0, 6).map((a) => (
+            <div key={a.id} className="py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="min-w-[160px] flex-1 basis-40 text-[14px] text-ink break-words">{requestRow(a)?.subject || "New upload"}</span>
+              <button onClick={() => { feedDone.current = new Set(); setFeedReview(a); }} className={BTN_LINE}>Review</button>
+            </div>
+          ))}
+        </div>
+        {lotsWaiting.length > 6 && <div className="text-[13px] text-muted mt-2">And {lotsWaiting.length - 6} more.</div>}
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => setAllLots(true)} className={BTN_SOLID}>See all {lotsWaiting.length}</button>
+          <button onClick={() => { feedDone.current = new Set(); setFeedReview(lotsWaiting[0]); }} className={BTN_LINE}>Look through them one by one</button>
+        </div>
+      </>);
+    }
+    if (r.kind === "renewals") {
+      return (<>
+        <p className="text-[14px] text-ink">These listings have been on your storefront past their time. Renew each one or mark it sold.</p>
+        <div className="mt-5"><button onClick={() => window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "renewals" }))} className={BTN_SOLID}>Open Renewals</button></div>
+      </>);
+    }
     if (r.a?.kind === "client_delete") {
       return (<>
-        <button onClick={() => quick(r.a!.id, true)} className={BTN_SOLID}>Approve</button>
-        <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>Reject</button>
+        <p className="text-[14px] text-ink">
+          {r.a.requested_by_name ? `${r.a.requested_by_name} asked to delete this customer. ` : ""}Approving deletes {r.subject || "them"} for good.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => quick(r.a!.id, true)} className={BTN_SOLID}>Approve deletion</button>
+          <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>Reject</button>
+        </div>
       </>);
     }
     // R-675: a new lot from the upload address is looked at before it is added.
     if (r.a?.kind === "lot_feed_new") {
       return (<>
-        <button onClick={() => setFeedReview(r.a!)} className={BTN_SOLID}>Review</button>
-        <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>Discard</button>
+        <p className="text-[14px] text-ink">Nothing is in your inventory or on your website until you add it.</p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => setFeedReview(r.a!)} className={BTN_SOLID}>Review</button>
+          <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>Discard</button>
+        </div>
       </>);
     }
-    // R-559: the server adds the lot, or renews it with its new price, once the answer reaches it.
+    // R-559: the server renews the lot with its new price once the answer reaches it.
     if (r.a?.kind === "lot_feed_repeat") {
-      const repeat = r.a.kind === "lot_feed_repeat";
       return (<>
-        <button onClick={() => quick(r.a!.id, true)} className={BTN_SOLID}>{repeat ? "Reset time" : "Add"}</button>
-        <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>{repeat ? "Remove duplicate" : "Discard"}</button>
+        <p className="text-[14px] text-ink">This lot is already listed. Reset its time and keep the new price, or remove the copy that just came in.</p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button onClick={() => quick(r.a!.id, true)} className={BTN_SOLID}>Reset time</button>
+          <button onClick={() => quick(r.a!.id, false)} className={BTN_LINE}>Remove duplicate</button>
+        </div>
       </>);
     }
-    if (r.a) return clear();
+    if (r.a) return (<><p className="text-[14px] text-ink">{ABOUT[r.kind] ?? r.a.summary}</p><div className="mt-5 flex">{clearButton(r)}</div></>);
     const n = r.n!;
+    const target = noticeTarget(n);
+    const canOpen = canOpenTarget(target, me);
+    if ((r.kind === "bill_due" || r.kind === "bill_overdue") && target?.to === "bill" && target.id && canOpen) {
+      return (<>
+        <BillPane billId={target.id} dueDay={r.dueDay} onPaid={() => { notices?.refresh(); changed(); }} onOpen={() => openNotice(n)}>{clearButton(r)}</BillPane>
+      </>);
+    }
     if (r.group === "leads") {
       return (<>
-        <button onClick={() => setOpened((k) => (k === r.key ? null : r.key))} aria-expanded={opened === r.key} className={`${BTN_SOLID} min-w-[72px]`}>
-          {opened === r.key ? "Close" : "Open"}
-        </button>
-        {clear()}
+        <LeadDetails n={n} />
+        <div className="mt-2 flex">{clearButton(r)}</div>
       </>);
     }
+    const about = ABOUT[r.kind] ?? "";
+    const extra = n.body && n.body.trim() !== r.subject.trim() ? n.body.trim() : "";
     return (<>
-      {r.kind !== "bill_paid" && canOpenTarget(noticeTarget(n), me) && <button onClick={() => openNotice(n)} className={BTN_SOLID}>Open</button>}
-      {clear()}
+      {extra && <p className="text-[14px] text-ink break-words">{extra}</p>}
+      {about && <p className={`text-[14px] text-ink-2 ${extra ? "mt-2" : ""}`}>{about}</p>}
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        {r.kind !== "bill_paid" && target && canOpen && <button onClick={() => openNotice(n)} className={BTN_SOLID}>{OPEN_WORDS[target.to]}</button>}
+        {clearButton(r)}
+      </div>
     </>);
   };
 
-  const rowView = (r: Item) => leaving[r.key] ? (
-    <div key={r.key} className="px-2 py-3.5 flex items-center gap-3.5">
-      <span className="min-w-0 flex-1 text-[14px] text-muted truncate">{r.label}: {r.subject}</span>
-      <span className="flex-shrink-0 text-[13px] text-muted">{sectionOf(r, today) === "record" ? "Cleared" : "Marked not needed"}</span>
-      <button onClick={() => undoClear(r.key)} className={`${BTN_LINE} flex-shrink-0`}>Undo</button>
-    </div>
-  ) : r.call ? (
-    // R-727: who is asking, how to reach them and what they asked, with Accept and Decline on the row.
-    <div key={r.key} className="px-2 py-3.5 flex flex-wrap items-start gap-x-3.5 gap-y-2">
-      <span className={`w-[116px] flex-shrink-0 text-[14px] font-medium ${labelText(r)}`}>{r.label}</span>
-      <div className="min-w-[260px] flex-1">
-        <PendingCallRow bare call={r.call} highlight={false} onAccept={acceptCall} onDecline={declineCall} onUrgent={urgentCall} />
-      </div>
-    </div>
-  ) : (
-    <div key={r.key}>
-      <div className="px-2 py-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-2">
-        <span className={`w-[116px] flex-shrink-0 text-[14px] font-medium ${labelText(r)}`}>{r.label}</span>
-        {/* The subject wraps to a second line before it is cut, so a load number at its end stays in view. */}
-        {r.a?.kind === "client_delete" ? (
-          <button onClick={() => setSelected(r.a!)} title="Review this request"
-            className="min-w-[120px] flex-1 text-left text-[14px] leading-snug text-ink hover:underline underline-offset-2">
-            <span className="line-clamp-2 break-words">{r.subject}</span>
-          </button>
-        ) : (
-          <span className="min-w-[120px] flex-1 text-[14px] leading-snug text-ink line-clamp-2 break-words" title={r.subject}>{r.subject}</span>
-        )}
-        {/* An overdue row's when wears the label's colour, so "3 days overdue" is as plain as "Bill overdue". */}
-        <span className={`w-[108px] flex-shrink-0 text-[13px] ${whenWearsUrgency(r) ? URGENCY_TEXT[r.urgency] : "text-muted"}`}>{whenWords(r, today)}</span>
-        <div className={`flex items-center justify-end gap-2 flex-shrink-0 ml-auto ${BUTTONS_W[r.group]}`}>{buttons(r)}</div>
-      </div>
-      {r.n && opened === r.key && <LeadDetails n={r.n} />}
-    </div>
+  const listRow = (r: Item) => {
+    const w = wordsOf(r, today);
+    const on = shown?.key === r.key;
+    const gone = !!leaving[r.key];
+    return (
+      <button key={r.key} onClick={() => setSel(r.key)} aria-current={on ? "true" : undefined}
+        className={`block w-full text-left px-3 py-3 transition-colors ${on ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+        <div className="flex items-baseline justify-between gap-3">
+          <span className={`min-w-0 truncate text-[14px] font-medium ${gone ? "text-muted" : "text-ink"}`}>{w.title}</span>
+          {w.meta && !gone && (
+            <span className={`flex-shrink-0 text-[13px] tabular-nums ${w.hot ? "text-danger-ink font-medium" : r.amount ? "text-ink font-medium" : "text-muted"}`}>{w.meta}</span>
+          )}
+        </div>
+        <div className={`mt-0.5 text-[13px] truncate ${gone ? "text-muted" : w.hot ? "text-danger-ink" : "text-muted"}`}>
+          {gone ? (tabOf(r, today) === "news" ? "Cleared" : "Marked not needed") : w.line}
+        </div>
+      </button>
+    );
+  };
+
+  const opt = (t: DoneTab, words: string) => (
+    <button onClick={() => { setTab(t); setSel(null); }} className={`ui-opt ${tab === t ? "on" : ""}`}>{words}</button>
   );
+  const todoCount = countOf(todo);
 
   return (
-    <div className="max-w-4xl">
-      {admin && (
-        <PageActions>
-          <button onClick={() => setArchived(false)} className={`ui-opt ${!archived ? "on" : ""}`}>Pending</button>
-          <button onClick={() => setArchived(true)} className={`ui-opt ${archived ? "on" : ""}`}>Archive</button>
-        </PageActions>
-      )}
-      <p className="text-[14px] text-muted mb-5">Everything that needs you, in one list. A row stays until its job is done; opening it never clears it.</p>
+    <div className="max-w-6xl">
+      <PageActions>
+        {opt("todo", todoCount > 0 ? `To do ${todoCount}` : "To do")}
+        {opt("news", news.length > 0 ? `News ${news.length}` : "News")}
+        {opt("done", "Done")}
+      </PageActions>
 
-      {archived && admin ? (
-        resolvedUnavailable ? (
-          <div className="py-14 flex flex-col items-center">
-            <div className="text-[14px] text-muted">Unavailable</div>
-          </div>
-        ) : loadingResolved ? (
-          <div className="py-14 flex flex-col items-center">
-            <div className="text-[14px] text-muted">Loading...</div>
-          </div>
-        ) : (resolvedList ?? []).length === 0 ? (
-          <div className="py-14 flex flex-col items-center">
-            <Inbox size={18} className="text-faint mb-3" />
-            <div className="text-[14px] text-muted">No resolved requests yet</div>
-          </div>
-        ) : (
-          <div>
-            {(resolvedList ?? []).map((c) => {
-              const src = sourceLabel(c.metadata);
-              const approved = c.approval_status === "approved";
-              const initials = (c.name || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase() || "?";
-              return (
-                <div key={c.id} className="flex items-center gap-3 px-2 py-3 shadow-[inset_0_1px_0_rgb(var(--c-line))]">
-                  <span className="w-9 h-9 rounded-full bg-surface-3 text-ink-2 flex items-center justify-center text-[12px] font-medium flex-shrink-0">{initials}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[14px] font-medium text-ink truncate">{c.name}</span>
-                      {src && <StatusPill tone="neutral">{src}</StatusPill>}
-                    </div>
-                    <div className="text-[13px] text-muted truncate">{[c.email, c.company].filter(Boolean).join(" · ") || "-"}</div>
+      {tab === "done" ? (
+        <div className="max-w-3xl">
+          <p className="text-[14px] text-muted mb-4">What left your list, newest first. Something you put aside can go back.</p>
+          {doneFailed && <div className="text-[14px] text-danger-ink mb-3">The history could not be read. <button onClick={loadDone} className="underline underline-offset-2">Try again</button></div>}
+          {done === null ? (
+            <div className="py-14 text-center text-[14px] text-muted">Loading…</div>
+          ) : done.length === 0 && (resolvedList ?? []).length === 0 ? (
+            <div className="py-14 flex flex-col items-center">
+              <Inbox size={18} className="text-faint mb-3" />
+              <div className="text-[14px] text-muted">Nothing has left your list yet</div>
+            </div>
+          ) : (
+            <div className="divide-y divide-line-2">
+              {done.map((d) => (
+                <div key={d.id} className="px-1 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="min-w-[200px] flex-1 basis-40">
+                    <div className="text-[14px] font-medium text-ink break-words">{d.title}</div>
+                    <div className="text-[13px] text-muted break-words">{[d.line, d.how, d.at ? shortDate(localDay(new Date(d.at))) : ""].filter(Boolean).join(" · ")}</div>
                   </div>
-                  <StatusPill tone={approved ? "success" : "danger"}>{approved ? "Approved" : "Rejected"}</StatusPill>
+                  {d.canPutBack && <button onClick={() => putBack(d)} className={`${BTN_LINE} flex-shrink-0`}>Put back</button>}
                 </div>
-              );
-            })}
-          </div>
-        )
-      ) : !ready ? null : parts.length === 0 && failedGroups.length === 0 && staleListings.length === 0 ? (
-        <div className="py-14 flex flex-col items-center">
-          <Inbox size={18} className="text-faint mb-3" />
-          <div className="text-[14px] text-muted">Nothing waiting on you</div>
-        </div>
-      ) : (
-        <div>
-          {lotsWaiting.length > 0 && (
-            <div className="pb-4">
-              <div className="flex flex-wrap gap-2">
-                <button onClick={() => setAllLots(true)} className={BTN_SOLID}>
-                  See all {lotsWaiting.length} new {lotsWaiting.length === 1 ? "lot" : "lots"}
-                </button>
-                <button onClick={() => { feedDone.current = new Set(); setFeedReview(lotsWaiting[0]); }} className={BTN_LINE}>
-                  Look through them one by one
-                </button>
-              </div>
+              ))}
+              {(resolvedList ?? []).map((c) => {
+                const approved = c.approval_status === "approved";
+                return (
+                  <div key={`c:${c.id}`} className="px-1 py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <div className="min-w-[200px] flex-1 basis-40">
+                      <div className="text-[14px] font-medium text-ink break-words">{c.name}</div>
+                      <div className="text-[13px] text-muted break-words">{["Customer", c.email, c.company].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    <StatusPill tone={approved ? "success" : "danger"}>{approved ? "Approved" : "Rejected"}</StatusPill>
+                  </div>
+                );
+              })}
             </div>
           )}
+        </div>
+      ) : !ready ? null : (
+        <div>
           {/* A read that failed says so above the list, so a short list is never taken for a clear one. */}
           {failedGroups.map((g) => (
-            <div key={g} className="px-2 py-3.5 flex items-center justify-between gap-4">
-              <span className="text-[14px] text-danger-ink">Could not load {GROUP_LABEL[g].toLowerCase()}, so this list may be missing some.</span>
+            <div key={g} className="py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <span className="min-w-0 flex-1 basis-40 text-[14px] text-danger-ink">Could not load {GROUP_LABEL[g].toLowerCase()}, so this list may be missing some.</span>
               <button onClick={() => retry(g)} className={BTN_LINE}>Try again</button>
             </div>
           ))}
-          {parts.map((p) => (
-            <section key={p.section}>
-              <div className="hsep" />
-              <div className="flex items-center gap-2 pt-5 pb-2">
-                <h3 className="text-[16px] font-medium text-ink">{SECTION_LABEL[p.section]}</h3>
-                <StatusPill tone={p.section === "now" ? "danger" : "neutral"}>{p.rows.length}</StatusPill>
+          {list.length === 0 ? (
+            <div className="py-14 flex flex-col items-center">
+              <Inbox size={18} className="text-faint mb-3" />
+              <div className="text-[14px] text-muted">{tab === "news" ? "No news" : "Nothing needs you"}</div>
+            </div>
+          ) : (
+            <div className="lg:grid lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
+              <div className={`divide-y divide-line-2 lg:border-r lg:border-line ${shown && !wide ? "hidden" : ""}`}>
+                {list.map(listRow)}
               </div>
-              <div className="pb-5">
-                {p.rows.map((r) => rowView(r))}
-              </div>
-            </section>
-          ))}
-
-          {/* R-466: the stale storefront listings are one line here; the Renewals screen lists them. */}
-          {staleListings.length > 0 && (
-            <section>
-              <div className="hsep" />
-              <div className="px-2 py-4 flex items-center gap-3">
-                <Store size={16} className="text-muted flex-shrink-0" />
-                <span className="text-[14px] font-medium text-ink min-w-0 flex-1 truncate">{renewalLine(staleListings.length)}</span>
-                <button onClick={() => window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "renewals" }))}
-                  className={`${BTN_LINE} flex-shrink-0`}>Open</button>
-              </div>
-            </section>
+              {shown && (
+                <div className="lg:pl-7 lg:py-1 min-w-0">
+                  {!wide && <button onClick={() => setSel(null)} className={`${BTN_LINE} mb-4`}>Back to the list</button>}
+                  <div className="text-[13px] text-muted">{headOf(shown, today)}</div>
+                  <h3 className="text-[18px] font-medium text-ink break-words mt-0.5 mb-4">{wordsOf(shown, today).title}</h3>
+                  {body(shown)}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -928,7 +1081,6 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
           onClose={() => setReviewClient(null)}
           onResolved={() => { setReviewClient(null); changed(); }} />
       )}
-      {selected && <ApprovalDetail a={selected} onClose={() => setSelected(null)} onResolved={resolved} />}
       {allLots && <WaitingLots onClose={() => setAllLots(false)} onChanged={changed} />}
       {feedReview && (
         <FeedReview key={feedReview.id} a={feedReview} left={lotsLeft(feedReview.id).length} onClose={() => setFeedReview(null)}

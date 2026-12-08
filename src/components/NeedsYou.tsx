@@ -163,10 +163,12 @@ export function needsOnAccount(data: ReturnType<typeof useNeedsYou>, label: stri
   return { pairs, retracted, declined, items: needsYou(pairs, retracted, declined), reload: data.reload };
 }
 
-export default function NeedsYou({ data, onChanged, inline }: {
+export default function NeedsYou({ data, onChanged, inline, bare }: {
   data: ReturnType<typeof useNeedsYou>; onChanged: () => void;
   /** R-688: under an account's row on Accounts: no heading and no empty state, just the questions. */
   inline?: boolean;
+  /** R-741: no outline or padding around a question, for the Needs you screen, which lays it out itself. */
+  bare?: boolean;
 }) {
   const { pairs, retracted, declined, items, reload } = data;
   const me = useSessionMe();
@@ -293,7 +295,7 @@ export default function NeedsYou({ data, onChanged, inline }: {
         const f = follow[n.key];
         const answers = f?.answers ?? n.answers;
         return (
-          <div key={n.key} className="rounded-xl ring-1 ring-line bg-surface p-4 min-w-0">
+          <div key={n.key} className={bare ? "min-w-0" : "rounded-xl ring-1 ring-line bg-surface p-4 min-w-0"}>
             <div className="text-[14px] font-medium text-ink">{n.question}</div>
             <div className="text-[12.5px] text-muted mt-0.5">{n.detail}</div>
             <div className="mt-3 rounded-lg bg-surface-2 px-3 divide-y divide-line-2">

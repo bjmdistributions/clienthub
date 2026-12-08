@@ -5328,8 +5328,10 @@ export const api = {
   archiveCallRequest: (id: string) => safe(invoke<void>("archive_call_request", { id })),
   /** R-594: mark a call urgent or not; answers the updated call. */
   markCallUrgent: (id: string, urgent: boolean) => safe(invoke<CallRequest>("call_mark_urgent", { id, urgent })),
-  listLeadNotifications: (kind?: string, status?: string) =>
-    safe(invoke<LeadNotification[]>("list_lead_notifications", { kind, status })),
+  listLeadNotifications: (kind?: string, status?: string, limit?: number) =>
+    safe(invoke<LeadNotification[]>("list_lead_notifications", { kind, status, limit })),
+  /** R-741: Put back a notice a person cleared. */
+  unackLeadNotification: (id: string) => safe(invoke<void>("unack_lead_notification", { id })),
   ackLeadNotification: (id: string) => safe(invoke<void>("ack_lead_notification", { id })),
   /** R-460: one operating-system notification. The caller decides what is new and whether they are switched on. */
   showDesktopNotification: (title: string, body: string, chime = false) => safe(invoke<void>("show_desktop_notification", { title, body, chime })),

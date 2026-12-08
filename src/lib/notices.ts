@@ -109,7 +109,9 @@ export function noticeTarget(n: Pick<LeadNotification, "kind" | "payload_json"> 
     case "bill_due":
     case "bill_overdue":
     case "bill_paid": {
-      const bill = idIn(p, "bill_id");
+      // R-741: a notice whose payload names no bill still names it in its entity key (`bill:<id>:<day>:due`).
+      const key = (n.entity_id || "").split(":");
+      const bill = idIn(p, "bill_id") || (key[0] === "bill" && key.length >= 3 ? key[1] : "");
       return bill ? { to: "bill", id: bill } : { to: "bill" };
     }
     // R-681: a payment that looks like a bill is asked about on Bills, in Is this a bill?
@@ -573,13 +575,15 @@ export function bellCountOf(a: {
   /** R-727: how many call requests still wait for an answer, read from the calls themselves. When it is known the
    *  calls are counted from it and their notices are not, so a cleared notice cannot hide a waiting call. */
   pendingCalls?: number | null;
+  /** R-741: the questions about the bank feed still waiting for an answer. They are on Needs you, so they count. */
+  bankQuestions?: number;
 }, today: string = localDay()): number {
   const callsKnown = typeof a.pendingCalls === "number";
   const isCall = (k: string) => k === "call_request" || k === "call_urgent";
   const waiting = a.notices.filter((n) => n.status !== "acknowledged" && !(callsKnown && isCall(n.kind))
     && (n.kind === "supply_lead" || n.kind === "call_request" || isNeedsYouKind(n.kind) || (n.kind === "bank_txn" && noticeTier(n, today) === "urgent"))).length;
   const deletions = a.requests.filter((r) => r.kind === "client_delete" || isFeedKind(r.kind)).length;
-  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting + (callsKnown ? (a.pendingCalls as number) : 0);
+  return a.pendingCustomers + deletions + (a.requests.some(isRenewal) ? 1 : 0) + waiting + (callsKnown ? (a.pendingCalls as number) : 0) + Math.max(0, a.bankQuestions ?? 0);
 }
 
 /** R-571: the bell is red while anything urgent is waiting, and a calm grey when what waits can wait. */

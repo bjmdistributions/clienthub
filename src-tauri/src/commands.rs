@@ -11443,11 +11443,13 @@ pub async fn archive_call_request(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn list_lead_notifications(kind: Option<String>, status: Option<String>) -> Result<Vec<LeadNotification>, String> {
+pub async fn list_lead_notifications(kind: Option<String>, status: Option<String>, limit: Option<u32>) -> Result<Vec<LeadNotification>, String> {
     let (base, token) = leads_server()?;
     let mut q: Vec<(&str, String)> = Vec::new();
     if let Some(k) = kind.filter(|s| !s.is_empty()) { q.push(("kind", k)); }
     if let Some(s) = status.filter(|s| !s.is_empty()) { q.push(("status", s)); }
+    // R-741: the Done list asks for the newest few, most recently cleared first.
+    if let Some(n) = limit { q.push(("limit", n.to_string())); }
     let resp = inbox_http()?
         .get(format!("{base}/api/notifications"))
         .query(&q)
@@ -11457,6 +11459,20 @@ pub async fn list_lead_notifications(kind: Option<String>, status: Option<String
         return Err(format!("Couldn't load notifications ({}).", resp.status()));
     }
     resp.json::<Vec<LeadNotification>>().await.map_err(|e| e.to_string())
+}
+
+/// R-741: Put back. A notice a person cleared goes back on Needs you.
+#[tauri::command]
+pub async fn unack_lead_notification(id: String) -> Result<(), String> {
+    let (base, token) = leads_server()?;
+    let resp = inbox_http()?
+        .post(format!("{base}/api/notifications/{id}/unack"))
+        .bearer_auth(&token)
+        .send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Couldn't put that back ({}).", resp.status()));
+    }
+    Ok(())
 }
 
 #[tauri::command]

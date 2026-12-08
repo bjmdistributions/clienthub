@@ -1151,6 +1151,7 @@ fn main() {
             call_mark_urgent,
             list_lead_notifications,
             ack_lead_notification,
+            unack_lead_notification,
             show_desktop_notification,
             play_money_chime,
             list_lead_clicks,

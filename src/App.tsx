@@ -60,6 +60,7 @@ import { bellCountOf, bellTitle, bellUrgentOf, canSeeTeamNotices, desktopNotices
 import { confirmLeaveUnsaved } from "./lib/unsavedWork";
 import { tabSwitchAction, tabToShow } from "./lib/tabSwitch";
 import { useNotices } from "./lib/useNotices";
+import { useNeedsYou } from "./components/NeedsYou";
 import { AUTO_THEME_EVENT, autoThemeOn, darkAt, saveAutoTheme } from "./lib/autoTheme";
 import { teamApi, useTeamMessages, useTeamUnread } from "./lib/teamApi";
 import { confetti } from "./lib/confetti";
@@ -631,7 +632,18 @@ export default function App() {
   }, [me?.id]);
   // Everything waiting in the Needs you screen, and what the bell shows: for a Logistics-only account
   // that is the loads to quote or book, and the bell opens Logistics.
-  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls });
+  // R-741: the questions about the bank feed are on Needs you, so they count on the bell. Read again when
+  // something is answered anywhere, and every five minutes.
+  const [bankTick, setBankTick] = useState(0);
+  useEffect(() => {
+    const again = () => setBankTick((t) => t + 1);
+    window.addEventListener("approvals-changed", again);
+    const t = window.setInterval(again, 300_000);
+    return () => { window.removeEventListener("approvals-changed", again); window.clearInterval(t); };
+  }, []);
+  const bankNeeds = useNeedsYou(bankTick);
+  const bankQuestions = me && (isAdmin(me) || can(me, "financials:view")) ? bankNeeds.items.length : 0;
+  const apTotal = bellCountOf({ pendingCustomers: apQueue.pending, requests: apQueue.requests, notices: [...notices.team, ...notices.leads], pendingCalls: apQueue.calls, bankQuestions });
   const bellShown = canSeeTeamNotices(me) || logisticsOnly;
   const bellCount = logisticsOnly ? notices.logisticsCount : apTotal;
   const bellTab: Tab = logisticsOnly ? "logistics" : "approvals";
