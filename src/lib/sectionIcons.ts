@@ -1,6 +1,6 @@
 import {
   Boxes, Briefcase, Building2, Calendar, ChartColumn, ClipboardList, DollarSign, Ellipsis, Factory, FileText, Folder,
-  Handshake, House, Mail, MapPin, Megaphone, Package, Phone, Receipt, Repeat, ShoppingCart, SlidersHorizontal, Star,
+  Handshake, House, Mail, MapPin, Megaphone, MessagesSquare, Package, Phone, Receipt, Repeat, ShoppingCart, SlidersHorizontal, Star,
   Store, Tag, Truck, Users, Warehouse, Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -18,6 +18,7 @@ export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   insights: ChartColumn,
   more: Ellipsis,
   settings: SlidersHorizontal,
+  members: MessagesSquare,
 };
 
 /** R-684: the icons a section you made can take, by the name stored in the layout. */

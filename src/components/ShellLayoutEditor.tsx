@@ -277,7 +277,7 @@ export default function ShellLayoutEditor({ title }: { title: ReactNode }) {
   };
 
   // The movable band is everything above More; the stored order lists just those and the rest keep their place.
-  const movable = sections.filter((s) => s.id !== "settings" && s.id !== "more");
+  const movable = sections.filter((s) => s.id !== "settings" && s.id !== "members" && s.id !== "more");
   const sectionDrop = drag?.kind === "section" && drag.to ? drag.to.index : null;
   let m = 0;
 

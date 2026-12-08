@@ -12,10 +12,10 @@ export type TabId =
   | "quotes" | "releaseletter" | "clientreceipt" | "purchaseorder" | "newsletter" | "analytics"
   | "brief" | "automation" | "globe" | "notes" | "documents" | "approvals" | "portals" | "checkup"
   | "archive" | "sheetcopy" | "financials" | "bills" | "logistics" | "bols" | "platform" | "datasafety"
-  | "settings";
+  | "settings" | "members";
 
 // R-648: Purchases is no longer a section. Every purchase order is a load in Warehouse > Loads; a saved layout naming it drops it.
-export type SectionId = "home" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings";
+export type SectionId = "home" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings" | "members";
 
 export interface TabDef { id: TabId; label: string }
 export interface SectionDef {
@@ -79,6 +79,9 @@ export const SECTIONS: SectionDef[] = [
     { id: "datasafety", label: "Data safety" },
   ] },
   { id: "settings", label: "Settings", tabs: [{ id: "settings", label: "Settings" }] },
+  // R-743: Members left Settings and is the last thing on the sidebar (Jack: "make members the very last thing in
+  // navbar so it can be easier to communicate with them").
+  { id: "members", label: "Members", tabs: [{ id: "members", label: "Members" }] },
 ];
 
 /** Every screen id with its label, in section order (the split picker and the All screens menu). */
@@ -144,10 +147,10 @@ export interface ShellLayout {
 }
 
 /** Sections that always stay on the sidebar: Home is where the app lands, Settings is where you put the rest back. */
-export const ALWAYS_SHOWN: SectionId[] = ["home", "settings"];
+export const ALWAYS_SHOWN: SectionId[] = ["home", "settings", "members"];
 /** R-684: screens that never leave their section, and the sections no screen moves into, for the same reason. */
-export const FIXED_TABS: string[] = ["dashboard", "settings"];
-export const CLOSED_SECTIONS: string[] = ["home", "settings"];
+export const FIXED_TABS: string[] = ["dashboard", "settings", "members"];
+export const CLOSED_SECTIONS: string[] = ["home", "settings", "members"];
 /** Longest name a section can be given; the open sidebar is 216px wide. */
 export const SECTION_NAME_MAX = 24;
 
@@ -234,7 +237,7 @@ export function moveTab(layout: ShellLayout, tabId: string, to: string, index: n
 
 /** The sections that move: everything above More (More and Settings keep the bottom). */
 function movableIds(layout: ShellLayout): string[] {
-  return layoutSections(layout).map((s) => s.id).filter((id) => id !== "more" && id !== "settings");
+  return layoutSections(layout).map((s) => s.id).filter((id) => id !== "more" && id !== "settings" && id !== "members");
 }
 
 /** R-684: move a section to `index` among the other movable sections. */

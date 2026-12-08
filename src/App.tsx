@@ -81,6 +81,7 @@ import { PageSlotContext } from "./components/ui/PageHeader";
 const GlobeView     = lazy(() => import("./components/GlobeView"));
 const AnalyticsView = lazy(() => import("./components/AnalyticsView"));
 const SettingsView  = lazy(() => import("./components/SettingsView"));
+const MembersPanel  = lazy(() => import("./components/MembersPanel"));
 const DashboardView = lazy(() => import("./components/DashboardView"));
 // R-449: Bills draws its Spending and True profit charts with recharts, so it stays out of the entry chunk.
 const BillsView     = lazy(() => import("./components/BillsView"));
@@ -115,6 +116,8 @@ const paneFallback = (
 );
 
 type Tab = TabId;
+/** Settings and Members keep the foot of the sidebar, open or closed (R-743). */
+const FOOT = ["settings", "members"];
 
 /** Ids a persisted string can still carry from before the R-231 rename
  *  ("deals"→"completed", "health"→"tiers", "email"→"newsletter"). Consulted only
@@ -694,7 +697,7 @@ export default function App() {
   const logisticsLanded = useRef(false);
   useEffect(() => {
     if (!logisticsOnly) { logisticsLanded.current = false; return; }
-    const allowed = isLogisticsOnlyTab(tab) || (tab === "settings" && logisticsLanded.current);
+    const allowed = isLogisticsOnlyTab(tab) || ((tab === "settings" || tab === "members") && logisticsLanded.current);
     logisticsLanded.current = true;
     if (!allowed) { setTabState("logistics"); setPageKey((k) => k + 1); }
     if (splitTab) setSplit(null);
@@ -903,7 +906,7 @@ export default function App() {
   const visible = (id: Tab): boolean =>
     // R-400: a Logistics-only account sees its own screen and Settings (appearance and
     // profile only, see SettingsView). Everyone else sees Logistics when they may see deals.
-    logisticsOnly ? (isLogisticsOnlyTab(id) || id === "settings")
+    logisticsOnly ? (isLogisticsOnlyTab(id) || id === "settings" || id === "members")
     : id === "logistics" || id === "bols" ? canViewLogistics(me) // R-459: our own BOLs ride the same switch as the loads
     : id === "platform" ? (superadmin || localSuper)
     : id === "datasafety" ? (superadmin || localSuper) // secret integrity console
@@ -967,8 +970,8 @@ export default function App() {
     if (id === "approvals") return apTotal > 0 ? { n: apTotal, tone: bellUrgent ? "urgent" : "calm" } : null;
     if (id === "newsletter") return draftCount > 0 ? { n: draftCount, tone: "draft" } : null;
     if (id === "bills") return billsOverdue > 0 ? { n: billsOverdue, tone: "urgent" } : null;
-    // R-707: unread messages from other members (Settings, Members).
-    if (id === "settings") return teamUnread > 0 ? { n: teamUnread, tone: "calm" } : null;
+    // R-707: unread messages from other members. R-743: on Members, the last thing on the sidebar.
+    if (id === "members") return teamUnread > 0 ? { n: teamUnread, tone: "calm" } : null;
     return null;
   };
   /** A section row carries the sum of its screens' counts; red text while any of them is urgent. */
@@ -1068,11 +1071,11 @@ export default function App() {
    *  the ones around it. A section's screens are in the tab bar above the page and in All screens. */
   const railPlan = (() => {
     const sectionId: string | null =
-      currentSection && currentSection.id !== "settings" && sectionShown(currentSection) ? currentSection.id : null;
+      currentSection && !FOOT.includes(currentSection.id) && sectionShown(currentSection) ? currentSection.id : null;
 
     type Row = { section: SectionDef; rank: number; at: number; h: number };
     const rows: Row[] = [];
-    sections.filter((s) => s.id !== "settings").forEach((section, at) => {
+    sections.filter((s) => !FOOT.includes(s.id)).forEach((section, at) => {
       if (!sectionShown(section)) return;
       const isSection = section.id === sectionId;
       // A section kept off the sidebar gets no rail row either, unless you are standing in it.
@@ -1168,6 +1171,7 @@ export default function App() {
         {t === "brief"      && <BriefView me={me} currentUser={me ? { name: me.display_name, role: me.is_admin ? "owner" : "sales_rep" } : null} />}
         {t === "newsletter" && <EmailView />}
         {t === "settings"   && <SettingsView me={me} />}
+        {t === "members"    && <MembersPanel />}
         {t === "platform"   && <PlatformView />}
         {t === "datasafety" && <DataSafetyView />}
       </Suspense>
@@ -1262,7 +1266,7 @@ export default function App() {
     );
   };
 
-  const settingsSection = sections.find((s) => s.id === "settings")!;
+  const footSections = sections.filter((s) => FOOT.includes(s.id));
 
   return (
     <div className="flex h-screen bg-side text-ink">
@@ -1316,7 +1320,7 @@ export default function App() {
               {railAction("__all", "All screens", Ellipsis, (e) => openFlyout("__all", e), flyout?.id === "__all")}
             </>
           ) : (
-            sections.filter((s) => s.id !== "more" && s.id !== "settings" && !hidden.has(s.id) && sectionShown(s)).map(navItem)
+            sections.filter((s) => s.id !== "more" && !FOOT.includes(s.id) && !hidden.has(s.id) && sectionShown(s)).map(navItem)
           )}
         </nav>
 
@@ -1325,8 +1329,8 @@ export default function App() {
             screens, which lists every screen this role can reach. */}
         <div className="flex-shrink-0 pt-2 space-y-0.5">
           {navCollapsed
-            ? (sectionShown(settingsSection) ? railRow(settingsSection.id, settingsSection.label, sectionIcon(settingsSection), currentSection?.id === "settings", null, () => openSection(settingsSection)) : null)
-            : sections.filter((s) => (s.id === "more" || s.id === "settings") && !hidden.has(s.id) && sectionShown(s)).map(navItem)}
+            ? footSections.filter(sectionShown).map((s) => railRow(s.id, s.label, sectionIcon(s), currentSection?.id === s.id, sectionCount(s), () => openSection(s)))
+            : sections.filter((s) => (s.id === "more" || FOOT.includes(s.id)) && !hidden.has(s.id) && sectionShown(s)).map(navItem)}
         </div>
 
         {/* Status footer. Collapsed this is a compact strip: bell, dark mode, split view and sign out live
@@ -1510,7 +1514,7 @@ export default function App() {
                               {s.label}
                             </button>
                           )}
-                        {s.id !== "settings" && (
+                        {!FOOT.includes(s.id) && (
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); toggleRailPin(s.id); }}
