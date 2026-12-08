@@ -1534,3 +1534,21 @@ button.chat-react { cursor: pointer; padding: 0; }
 .chat-typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes chat-dot { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .chat-in, .chat-flash, .chat-typing i { animation: none; } }
+
+/* R-744 release 2: a picture or a video on a message. */
+.chat-bubble.has-media { padding: 4px; width: 268px; max-width: 100%; }
+.chat-bubble.has-media .chat-quote { margin: 4px 8px 6px; width: auto; }
+.chat-media { display: block; width: 100%; padding: 0; border: 0; border-radius: 14px; overflow: hidden; background: none; color: inherit; font: inherit; cursor: pointer; }
+.chat-media img, .chat-media-wait { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 14px; background: rgb(var(--c-surface-2)); }
+.chat-media-wait { display: grid; place-items: center; padding: 0 12px; font-size: 12px; color: rgb(var(--c-muted)); }
+.chat-video { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 14px; background: rgb(0 0 0 / 0.14); font-size: 14px; text-align: left; }
+.chat-cap { display: block; padding: 6px 8px 4px; white-space: pre-wrap; }
+.chat-attach { display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 999px; background: rgb(var(--c-surface-2)); color: rgb(var(--c-ink)); cursor: pointer; transition: transform 130ms ease, opacity 130ms ease; }
+.chat-attach:disabled { opacity: 0.4; cursor: default; }
+.chat-attach:not(:disabled):active { transform: scale(0.92); }
+.chat-view { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 56px 24px 24px; background: rgb(0 0 0 / 0.9); animation: chat-view-in 130ms ease; }
+@keyframes chat-view-in { from { opacity: 0; } }
+.chat-view img, .chat-view video { max-width: 100%; max-height: calc(100vh - 80px); object-fit: contain; border-radius: 6px; }
+.chat-view-x { position: absolute; top: 12px; right: 16px; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 999px; background: rgb(255 255 255 / 0.14); color: rgb(245 245 247); cursor: pointer; }
+.chat-view-wait { color: rgb(245 245 247); font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .chat-view { animation: none; } }

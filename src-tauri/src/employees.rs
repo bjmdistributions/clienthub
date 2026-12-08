@@ -644,6 +644,66 @@ pub async fn team_request(method: String, path: String, body: Option<Value>) -> 
     Ok(value)
 }
 
+/// What the server said when it refused, or the plain sentence for the status.
+fn team_refusal(status: u16, bytes: &[u8]) -> String {
+    let said = serde_json::from_slice::<Value>(bytes).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()));
+    said.unwrap_or_else(|| match status {
+        401 => "Sign in again to see your team.".to_string(),
+        403 => "Your account does not have permission for that.".to_string(),
+        413 => "That file is too big to send.".to_string(),
+        _ => "The server could not do that. Try again in a moment.".to_string(),
+    })
+}
+
+fn team_unreachable(e: anyhow::Error) -> String {
+    let s = e.to_string();
+    if s.starts_with("Sign in") { s } else { "Could not reach the server. Check your connection and try again.".to_string() }
+}
+
+/// An id as the server's URLs carry it.
+fn team_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// R-744, release 2: send a picture or a video in a team message. The bytes arrive as the raw body of the call (so a
+/// video is not turned into text on the way), the person, the words and the message it answers in its headers; the
+/// words are base64, as the server takes them. The server reads what the file is from its bytes.
+#[tauri::command]
+pub async fn team_send_file(request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    let head = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let (to, caption, reply) = (head("x-team-to"), head("x-team-caption"), head("x-team-reply"));
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("That file could not be read.".into()) };
+    if !team_id(&to) {
+        return Err("That person is not on your team.".into());
+    }
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    if !caption.is_empty() {
+        headers.push(("x-team-caption", caption));
+    }
+    if team_id(&reply) {
+        headers.push(("x-team-reply", reply));
+    }
+    let (status, out) = crate::netsync::server_bytes("POST", &format!("/api/team/files/{to}"), &headers, Some(bytes.clone())).await.map_err(team_unreachable)?;
+    if !(200..300).contains(&status) {
+        return Err(team_refusal(status, &out));
+    }
+    serde_json::from_slice(&out).map_err(|_| "The server could not do that. Try again in a moment.".to_string())
+}
+
+/// R-744, release 2: the bytes of a picture or video on a team message, which the server gives only to the two
+/// people of that message.
+#[tauri::command]
+pub async fn team_file(id: String) -> Result<tauri::ipc::Response, String> {
+    if !team_id(&id) {
+        return Err("That file could not be found.".into());
+    }
+    let (status, out) = crate::netsync::server_bytes("GET", &format!("/api/team/file/{id}"), &[], None).await.map_err(team_unreachable)?;
+    if !(200..300).contains(&status) {
+        return Err(team_refusal(status, &out));
+    }
+    Ok(tauri::ipc::Response::new(out))
+}
+
 // ──────────────────────── Team management (admin) ────────────────────────
 
 /// `pickers` is for the screens that choose a person to pay or assign (rep pickers, payout

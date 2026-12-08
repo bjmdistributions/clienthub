@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronLeft, CornerUpLeft, Heart, Laugh, SlidersHorizontal, ThumbsUp, X } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, CornerUpLeft, Heart, Laugh, Play, Plus, SlidersHorizontal, ThumbsUp, X } from "lucide-react";
 import { Section } from "./ui";
 import StatusPill from "./StatusPill";
 import { api } from "../lib/api";
-import { refreshTeamUnread, teamApi, whenLabel, type TeamMember, type TeamMessage } from "../lib/teamApi";
+import { refreshTeamUnread, teamApi, teamFileUrl, whenLabel, type TeamFile, type TeamMember, type TeamMessage } from "../lib/teamApi";
 import {
-  CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, layOut, myReaction, readChatTone, seenLine, timeLabel,
+  CHAT_FILE_ACCEPT, CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, captionOf, fileRefusal, layOut, myReaction, readChatTone,
+  seenLine, sizeLabel, timeLabel,
   type ChatTone, type Reaction,
 } from "../lib/teamChat";
 
@@ -111,6 +112,51 @@ const THREAD_POLL_MS = 3_000;
 /** While you type, the other person is told at most this often. */
 const TYPING_EVERY_MS = 3_000;
 
+/** The picture on a message, or the tile that plays its video. A click opens it over the page. */
+function ChatMedia({ file, onOpen }: { file: TeamFile; onOpen: () => void }) {
+  const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (file.kind !== "image") return;
+    let dead = false;
+    teamFileUrl(file).then((u) => { if (!dead) setUrl(u); }).catch(() => { if (!dead) setFailed(true); });
+    return () => { dead = true; };
+  }, [file]);
+  if (file.kind === "video") {
+    return (
+      <button type="button" className="chat-media chat-video" onClick={onOpen} aria-label="Play the video">
+        <Play size={18} /> <span>Video, {sizeLabel(file.size)}</span>
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="chat-media" onClick={onOpen} aria-label="Open the picture">
+      {url ? <img src={url} alt="Picture" /> : <span className="chat-media-wait">{failed ? "The picture could not be loaded" : ""}</span>}
+    </button>
+  );
+}
+
+/** The picture or video over the whole page. Close, Escape or a click beside it puts it away. */
+function ChatViewer({ file, onClose }: { file: TeamFile; onClose: () => void }) {
+  const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let dead = false;
+    teamFileUrl(file).then((u) => { if (!dead) setUrl(u); }).catch(() => { if (!dead) setFailed(true); });
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", key);
+    return () => { dead = true; window.removeEventListener("keydown", key); };
+  }, [file, onClose]);
+  const what = file.kind === "video" ? "video" : "picture";
+  return (
+    <div className="chat-view" role="dialog" aria-label={file.kind === "video" ? "Video" : "Picture"} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <button type="button" className="chat-view-x" onClick={onClose} aria-label="Close" title="Close"><X size={18} /></button>
+      {!url && <div className="chat-view-wait">{failed ? `The ${what} could not be opened. Try again.` : `Getting the ${what}`}</div>}
+      {url && (file.kind === "video" ? <video src={url} controls autoPlay /> : <img src={url} alt="Picture" />)}
+    </div>
+  );
+}
+
 function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) {
   const [messages, setMessages] = useState<TeamMessage[] | null>(null);
   const [theyType, setTheyType] = useState(false);
@@ -120,6 +166,11 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [tone] = useState(() => readChatTone(storage()));
+  // The picture or video picked and not sent yet, and the one open over the page.
+  const [attach, setAttach] = useState<{ file: File; url: string } | null>(null);
+  const [viewing, setViewing] = useState<TeamFile | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const closeViewer = useCallback(() => setViewing(null), []);
   const list = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -167,13 +218,31 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
     teamApi.typing(who.id, true).catch(() => {});
   };
 
+  const dropAttach = () => {
+    setAttach((a) => { if (a?.url) URL.revokeObjectURL(a.url); return null; });
+  };
+  const pick = (f: File | undefined) => {
+    if (!f) return;
+    const no = fileRefusal(f);
+    if (no) { setSendError(no); return; }
+    setSendError(null);
+    setAttach((a) => {
+      if (a?.url) URL.revokeObjectURL(a.url);
+      return { file: f, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "" };
+    });
+    box.current?.focus();
+  };
+
   const send = async () => {
     const body = text.trim();
-    if (!body || sending) return;
+    if ((!body && !attach) || sending) return;
     setSending(true);
     setSendError(null);
     try {
-      const m = await teamApi.send(who.id, body, replyTo?.id);
+      const m = attach
+        ? await teamApi.sendFile(who.id, attach.file, body, replyTo?.id)
+        : await teamApi.send(who.id, body, replyTo?.id);
+      if (attach) dropAttach();
       setText("");
       setReplyTo(null);
       lastTyping.current = 0;
@@ -245,14 +314,15 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
             <div key={m.id} data-mid={m.id} className={`chat-row ${m.from_me ? "me" : "them"} ${head ? "mt-3" : "mt-0.5"} ${fresh ? "chat-in" : ""}`}>
               {day && <div className="text-center text-[12px] text-muted my-3">{day}</div>}
               <div className={`flex items-center gap-1.5 ${m.from_me ? "flex-row-reverse" : ""}`}>
-                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""}`}>
+                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""} ${m.file ? "has-media" : ""}`}>
                   {m.reply_to && (
                     <button type="button" onClick={() => jumpTo(m.reply_to!.id)} className="chat-quote" title="Show the message this answers">
                       <span className="font-medium">{m.reply_to.from_me ? "You" : first}</span>
                       <span className="truncate">{m.reply_to.body.replace(/\s+/g, " ")}</span>
                     </button>
                   )}
-                  {m.body}
+                  {m.file && <ChatMedia file={m.file} onOpen={() => setViewing(m.file!)} />}
+                  {m.file ? (captionOf(m) && <span className="chat-cap">{captionOf(m)}</span>) : m.body}
                 </div>
                 <div className="chat-acts" role="group" aria-label="Message actions">
                   <button type="button" title="Reply" aria-label="Reply" onClick={() => { setReplyTo(m); box.current?.focus(); }}><CornerUpLeft size={14} /></button>
@@ -297,7 +367,24 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
             <button type="button" className="ui-link muted flex-shrink-0" aria-label="Stop replying" onClick={() => setReplyTo(null)}><X size={13} /></button>
           </div>
         )}
+        {attach && (
+          <div className="flex items-center gap-2 mb-2 text-[12px] text-muted">
+            {attach.url
+              ? <img src={attach.url} alt="" className="w-11 h-11 rounded-lg object-cover flex-shrink-0" />
+              : <span className="w-11 h-11 rounded-lg bg-surface-2 text-ink flex items-center justify-center flex-shrink-0"><Play size={16} /></span>}
+            <span className="min-w-0 flex-1 basis-40">
+              {attach.url ? "Picture" : "Video"}, {sizeLabel(attach.file.size)}. {sending ? "Sending..." : "Add words or press Send."}
+            </span>
+            {!sending && <button type="button" className="ui-link muted flex-shrink-0" aria-label="Take it off" onClick={dropAttach}><X size={13} /></button>}
+          </div>
+        )}
         <div className="flex items-end gap-2">
+          <input ref={picker} type="file" accept={CHAT_FILE_ACCEPT} className="hidden"
+            onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+          <button type="button" onClick={() => picker.current?.click()} disabled={sending} aria-label="Add a picture or video" title="Add a picture or video"
+            className="chat-attach flex-shrink-0">
+            <Plus size={18} />
+          </button>
           <textarea ref={box} value={text} rows={Math.min(5, Math.max(1, text.split("\n").length))}
             onChange={(e) => typed(e.target.value)}
             onKeyDown={(e) => {
@@ -308,7 +395,7 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
             aria-label={`Message ${who.display_name}`}
             maxLength={2000}
             className="flex-1 resize-none border border-line rounded-2xl px-3.5 py-2 text-[14px] bg-surface text-ink focus:outline-none focus:border-accent" />
-          <button type="button" onClick={send} disabled={!text.trim() || sending} aria-label="Send" title="Send"
+          <button type="button" onClick={send} disabled={(!text.trim() && !attach) || sending} aria-label="Send" title="Send"
             className="chat-send flex-shrink-0">
             <ArrowUp size={16} />
           </button>
@@ -317,6 +404,7 @@ function Conversation({ who, onBack }: { who: TeamMember; onBack: () => void }) 
           ? <p className="text-[12px] text-danger-ink mt-1.5 mb-0">{sendError}</p>
           : <p className="text-[12px] text-muted mt-1.5 mb-0">Enter sends. Shift and Enter starts a new line.</p>}
       </div>
+      {viewing && <ChatViewer file={viewing} onClose={closeViewer} />}
     </div>
   );
 }

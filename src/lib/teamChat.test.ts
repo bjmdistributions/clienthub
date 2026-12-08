@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamMessage } from "./teamApi";
-import { dayLabel, layOut, myReaction, readChatTone, seenLine } from "./teamChat";
+import { captionOf, dayLabel, fileRefusal, layOut, myReaction, readChatTone, seenLine, sizeLabel } from "./teamChat";
 
 const msg = (id: string, from_me: boolean, at: string, extra: Partial<TeamMessage> = {}): TeamMessage =>
   ({ id, from_me, body: id, created_at: at, read_at: "", reply_to: null, reactions: [], ...extra });
@@ -44,5 +44,26 @@ describe("team chat layout", () => {
     expect(readChatTone({ getItem: () => "blue" })).toBe("blue");
     expect(readChatTone({ getItem: () => "neon" })).toBe("graphite");
     expect(readChatTone(null)).toBe("graphite");
+  });
+});
+
+describe("a picture or a video on a message", () => {
+  it("writes sizes the way a person reads them", () => {
+    expect(sizeLabel(412_000)).toBe("402 KB");
+    expect(sizeLabel(1.4 * 1048576)).toBe("1.4 MB");
+    expect(sizeLabel(14.2 * 1048576)).toBe("14 MB");
+    expect(sizeLabel(10)).toBe("1 KB");
+  });
+  it("shows the file alone when the message has no words of its own", () => {
+    expect(captionOf({ body: "Picture", file: { kind: "image" } })).toBe("");
+    expect(captionOf({ body: "Video", file: { kind: "video" } })).toBe("");
+    expect(captionOf({ body: "Two came in wet", file: { kind: "image" } })).toBe("Two came in wet");
+    expect(captionOf({ body: "Picture", file: null })).toBe("Picture");
+  });
+  it("refuses what cannot be sent, in plain words", () => {
+    expect(fileRefusal({ type: "image/png", size: 1000 })).toBe("");
+    expect(fileRefusal({ type: "video/mp4", size: 51 * 1048576 })).toMatch(/over 50 MB/);
+    expect(fileRefusal({ type: "image/jpeg", size: 13 * 1048576 })).toMatch(/over 12 MB/);
+    expect(fileRefusal({ type: "application/pdf", size: 1000 })).toBe("Send a picture or a video.");
   });
 });

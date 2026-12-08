@@ -370,6 +370,43 @@ pub async fn server_request(method: &str, path: &str, body: Option<serde_json::V
     }
 }
 
+/// R-744: the same signed-in request with raw bytes each way, for the picture or video on a team message. A video
+/// is tens of megabytes, so this one waits five minutes where the others wait thirty seconds.
+pub async fn server_bytes(method: &str, path: &str, headers: &[(&str, String)], body: Option<Vec<u8>>) -> Result<(u16, Vec<u8>)> {
+    let cfg = config().context("Sign in to your workspace first.")?;
+    let base = cfg.url.trim_end_matches('/').to_string();
+    let method = reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes()).context("unknown method")?;
+    let mut token = cfg.token;
+    let mut refreshed = false;
+    loop {
+        let mut req = http().request(method.clone(), format!("{}{}", base, path)).bearer_auth(&token).timeout(Duration::from_secs(300));
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        if let Some(b) = &body {
+            req = req.header("Content-Type", "application/octet-stream").body(b.clone());
+        }
+        let resp = req.send().await.context("request failed")?;
+        let status = resp.status().as_u16();
+        if status == 401 && !refreshed {
+            refreshed = true;
+            match refresh_token(&base, &token).await {
+                Ok(t) => {
+                    token = t;
+                    continue;
+                }
+                Err(RefreshFail::Transient(e)) => return Err(e.context("Could not reach the server.")),
+                Err(RefreshFail::Refused) => tracing::warn!("netsync request: the server refused to refresh the session"),
+            }
+        }
+        if status == 401 {
+            note_auth_lost();
+        }
+        let bytes = resp.bytes().await.context("request failed")?.to_vec();
+        return Ok((status, bytes));
+    }
+}
+
 /// How long after the last server-confirmed pull/push this device still counts as
 /// live. Three poll ticks — long enough to ride out one missed tick or a blip,
 /// short enough that a device that genuinely stopped talking stops reading green.

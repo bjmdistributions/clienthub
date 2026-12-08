@@ -20,6 +20,9 @@ const threads: Record<string, A[]> = {
     { id: "m2", from_me: false, body: "Both are towels, bottom row.", created_at: ago(39), read_at: ago(39) },
     { id: "m3", from_me: true, body: "Photograph both and I will claim them.", created_at: ago(30), read_at: ago(29), reply_to: "m1" },
     { id: "m4", from_me: true, body: "Then count the rest against the manifest before anything goes on the floor, the last load from them was short by a full pallet and nobody noticed for a week.", created_at: ago(29), read_at: ago(12) },
+    { id: "m5", from_me: false, body: "Picture", created_at: ago(10), read_at: ago(9), file: { id: "f1", kind: "image", mime: "image/svg+xml", size: 412000 } },
+    { id: "m6", from_me: false, body: "The second one, water line is a foot up.", created_at: ago(9), read_at: ago(9), file: { id: "f2", kind: "image", mime: "image/svg+xml", size: 388000 } },
+    { id: "m7", from_me: true, body: "Video", created_at: ago(5), read_at: "", file: { id: "f3", kind: "video", mime: "video/mp4", size: 14.2 * 1048576 } },
   ],
   u3: [{ id: "m9", from_me: false, body: "Pickup moved to Friday morning.", created_at: ago(60 * 26), read_at: ago(60 * 25) }],
 };
@@ -33,8 +36,26 @@ const shaped = (id: string): A[] => (threads[id] || []).map((m) => {
   return { ...m, reply_to: q ? { id: q.id, body: q.body, from_me: q.from_me } : null, reactions: reactions[m.id] || [] };
 });
 
-(window as unknown as { __FIXTURE: (cmd: string, args: A) => unknown }).__FIXTURE = (cmd, args) => {
+// Pictures sent from this page, and two drawn ones for the messages that arrive with it.
+const sent: Record<string, ArrayBuffer> = {};
+const drawn = (hue: number) => new TextEncoder().encode(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="hsl(${hue} 30% 62%)"/><rect x="120" y="260" width="560" height="240" fill="hsl(${hue} 25% 42%)"/><rect x="120" y="150" width="560" height="110" fill="hsl(${hue} 20% 80%)"/><text x="400" y="560" font-family="sans-serif" font-size="28" text-anchor="middle" fill="white">Invented picture</text></svg>`,
+).buffer;
+
+(window as unknown as { __FIXTURE: (cmd: string, args: A, opts?: A) => unknown; __lastUpload?: A }).__FIXTURE = (cmd, args, opts) => {
   if (cmd === "employee_me") return ME;
+  if (cmd === "team_file") return sent[args.id] || drawn(args.id === "f1" ? 28 : 205);
+  if (cmd === "team_send_file") {
+    const h = opts?.headers || {}, to = h["x-team-to"], bytes = args as unknown as Uint8Array;
+    const video = !(bytes[0] === 0x89 || bytes[0] === 0xff || bytes[0] === 0x47 || bytes[0] === 0x52);
+    const id = "f" + Math.random().toString(36).slice(2);
+    sent[id] = bytes.slice().buffer;
+    const words = h["x-team-caption"] ? new TextDecoder().decode(Uint8Array.from(atob(h["x-team-caption"]), (c) => c.charCodeAt(0))) : "";
+    const m = { id: "m" + id, from_me: true, body: words || (video ? "Video" : "Picture"), created_at: new Date().toISOString(), read_at: "", reply_to: h["x-team-reply"] || "", file: { id, kind: video ? "video" : "image", mime: video ? "video/mp4" : "image/png", size: bytes.length } };
+    (threads[to] = threads[to] || []).push(m);
+    (window as unknown as { __lastUpload?: A }).__lastUpload = { headers: h, size: bytes.length };
+    return shaped(to).find((x) => x.id === m.id);
+  }
   if (cmd !== "team_request") return null;
   const p: string = args.path;
   if (p === "/api/team/members") {

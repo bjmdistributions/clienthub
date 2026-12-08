@@ -12,7 +12,7 @@
     -->
     <script>
       window.__TAURI_INTERNALS__ = {
-        invoke: (cmd, args) => Promise.resolve(window.__FIXTURE ? window.__FIXTURE(cmd, args) : null),
+        invoke: (cmd, args, opts) => Promise.resolve(window.__FIXTURE ? window.__FIXTURE(cmd, args, opts) : null),
         transformCallback: (cb) => { window.__cb = cb; return 1; },
         convertFileSrc: (p) => p,
         metadata: {

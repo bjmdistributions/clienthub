@@ -34,6 +34,15 @@ export interface TeamMessage {
   reply_to: { id: string; body: string; from_me: boolean } | null;
   /** R-744: at most one reaction from each of the two people. */
   reactions: { by_me: boolean; reaction: string }[];
+  /** R-744 release 2: the picture or video the message carries, or null. */
+  file?: TeamFile | null;
+}
+
+export interface TeamFile {
+  id: string;
+  kind: "image" | "video";
+  mime: string;
+  size: number;
 }
 
 export interface TeamUnread {
@@ -52,6 +61,11 @@ export const teamApi = {
   thread: (id: string) => teamRequest<{ messages: TeamMessage[]; typing?: boolean }>("GET", `/api/team/messages/${encodeURIComponent(id)}`),
   send: (id: string, text: string, replyTo?: string) =>
     teamRequest<TeamMessage>("POST", `/api/team/messages/${encodeURIComponent(id)}`, replyTo ? { text, reply_to: replyTo } : { text }),
+  /** R-744 release 2: send a picture or a video, with words or without. The bytes go as the raw body of the call. */
+  sendFile: async (id: string, file: Blob, caption: string, replyTo?: string) =>
+    invoke<TeamMessage>("team_send_file", new Uint8Array(await file.arrayBuffer()), {
+      headers: { "x-team-to": id, ...(caption ? { "x-team-caption": base64Words(caption) } : {}), ...(replyTo ? { "x-team-reply": replyTo } : {}) },
+    }),
   /** R-744: tell the other person you are typing (or stopped). Nothing is stored. */
   typing: (id: string, on: boolean) => teamRequest<{ ok: boolean }>("POST", `/api/team/typing/${encodeURIComponent(id)}`, { on }),
   /** R-744: put your reaction on a message, or take it off with "". */
@@ -62,6 +76,26 @@ export const teamApi = {
   milestone: () => teamRequest<{ milestone: number | null }>("GET", "/api/team/milestone"),
   milestoneSeen: (n: number) => teamRequest<{ ok: boolean }>("POST", "/api/team/milestone/seen", { milestone: n }),
 };
+
+/** Words as base64, so any language fits in a header. */
+export function base64Words(s: string): string {
+  let bin = "";
+  new TextEncoder().encode(s).forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin);
+}
+
+// A file is asked for once and kept for as long as the app is open: the bytes come through the signed-in door, not
+// from an address the page could put in an <img> by itself.
+const fileUrls = new Map<string, Promise<string>>();
+export function teamFileUrl(file: TeamFile): Promise<string> {
+  let p = fileUrls.get(file.id);
+  if (!p) {
+    p = invoke<ArrayBuffer>("team_file", { id: file.id }).then((bytes) => URL.createObjectURL(new Blob([bytes], { type: file.mime })));
+    p.catch(() => fileUrls.delete(file.id));
+    fileUrls.set(file.id, p);
+  }
+  return p;
+}
 
 // ── The unread count, shared by the sidebar and Settings ─────────────────────
 let unreadCount = 0;

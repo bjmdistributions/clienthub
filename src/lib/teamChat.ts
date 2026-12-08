@@ -68,3 +68,30 @@ export function seenLine(messages: readonly TeamMessage[]): string {
 
 /** The reaction this person put on a message, or "". */
 export const myReaction = (m: TeamMessage): string => m.reactions?.find((r) => r.by_me)?.reaction ?? "";
+
+// ── R-744 release 2: a picture or a video on a message ───────────────────────
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+export const MAX_PICTURE_BYTES = 12 * 1024 * 1024;
+/** What the picker offers. The server reads the type again from the bytes. */
+export const CHAT_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm";
+
+/** "412 KB", "1.4 MB", "14 MB". */
+export function sizeLabel(bytes: number): string {
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** A message with a file and no words of its own says only "Picture" or "Video"; the bubble then shows the file alone. */
+export function captionOf(m: { body: string; file?: { kind: string } | null }): string {
+  if (!m.file) return m.body;
+  return m.body === "Picture" || m.body === "Video" ? "" : m.body;
+}
+
+/** Why a picked file cannot be sent, or "" when it can. */
+export function fileRefusal(f: { type: string; size: number }): string {
+  const video = f.type.startsWith("video/");
+  if (!video && !f.type.startsWith("image/")) return "Send a picture or a video.";
+  if (video && f.size > MAX_VIDEO_BYTES) return "That video is over 50 MB. Send a shorter one.";
+  if (!video && f.size > MAX_PICTURE_BYTES) return "That picture is over 12 MB.";
+  return "";
+}
