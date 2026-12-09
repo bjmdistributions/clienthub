@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Circle, Copy, X, Plus, Trash2, ExternalLink, Lock, FileText, Download, Upload, Send } from "lucide-react";
+import { ArrowLeft, Check, Circle, Copy, X, Plus, Trash2, ExternalLink, Lock, FileText, Download, Upload, Send, Link2, Unlink } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   api, type FreightBooking, type FreightBookingPatch, type FreightFile, type FreightFileKind, type FreightInvoiceLine,
@@ -38,6 +38,7 @@ import { PaidButtons, PaidSummary, usePaidControls, type PayTarget } from "./Log
 import { LoadTracker } from "./LoadTracker";
 import { Tabs } from "./ui";
 import NumberInput from "./NumberInput";
+import LinkDealSheet, { dealLinkLabel } from "./LinkDealSheet";
 import PdfPages from "./PdfPages";
 import { toast } from "./Toast";
 
@@ -751,6 +752,10 @@ export default function LogisticsBookingForm({
   const [invoiceSheet, setInvoiceSheet] = useState(false);
   const [onInvoice, setOnInvoice] = useState<FreightInvoiceLine | null>(null);
   const [choosing, setChoosing] = useState(false);
+  // R-756: the deal picker for a load made with New load, and the call that puts it on (or takes it off) a deal.
+  const [linkingDeal, setLinkingDeal] = useState(false);
+  const [dealBusy, setDealBusy] = useState(false);
+  const [dealError, setDealError] = useState("");
   // R-502: the sheet that asks for the pickup and delivery days when a status needs them.
   const [dayAsk, setDayAsk] = useState<{ to: FreightStatus; pickup: boolean; delivery: boolean } | null>(null);
   // R-506: the person said yes to moving a quote-stage load past the quote stage with part of the booking gate skipped.
@@ -1017,6 +1022,26 @@ export default function LogisticsBookingForm({
       onClose();
     } catch (e) { toast(String(e), "error"); }
   };
+
+  /** R-756: put the load on a deal, or take it off ("" ). What is typed and not saved stays in the form. */
+  const setDeal = async (dealId: string, said: string) => {
+    setDealBusy(true);
+    setDealError("");
+    try {
+      takeServerCopy(await api.logistics.linkDeal(booking.id, dealId));
+      setLinkingDeal(false);
+      toast(said);
+      onChanged();
+    } catch (e) {
+      if (dealId) setDealError(String(e)); else toast(String(e), "error");
+    } finally { setDealBusy(false); }
+  };
+  const unlinkDeal = () => {
+    if (!confirm("Take this load off its deal? It keeps its quote, carrier and days, and leaves the deal's Deal Flow. You can link it to a deal again.")) return;
+    void setDeal("", "Taken off the deal");
+  };
+  const canLinkDeal = dealEdit && !!booking.standalone && booking.status !== "cancelled";
+  const canUnlinkDeal = dealEdit && !!booking.deal && booking.shipping_charge === "own" && !booking.quote_invoiced_at && booking.status !== "cancelled";
 
   /** R-551: a truck that brings a buy in opens the buy (Deal Flow, Inventory) where a deal's load opens its deal. */
   const openBuy = () => { if (booking.buy) leaveFor(() => { openBuyInDealFlow(booking.buy!.id); onClose(); }); };
@@ -1799,6 +1824,14 @@ export default function LogisticsBookingForm({
                     className="ui-btn ui-btn-sm border-transparent text-muted">
                     <ExternalLink size={14} /> {buying ? "Open the buy" : "Open the deal"}
                   </button>}
+                  {canLinkDeal && <button type="button" onClick={() => { setDealError(""); setLinkingDeal(true); }}
+                    className="ui-btn ui-btn-sm border-transparent text-muted">
+                    <Link2 size={14} /> Link to a deal
+                  </button>}
+                  {canUnlinkDeal && <button type="button" onClick={unlinkDeal} disabled={dealBusy}
+                    className="ui-btn ui-btn-sm border-transparent text-muted">
+                    <Unlink size={14} /> Take it off this deal
+                  </button>}
                   <button type="button" onClick={remove}
                     className="ui-btn ui-btn-sm border-transparent text-muted hover:!text-danger-ink">
                     <Trash2 size={14} /> Remove booking
@@ -1826,6 +1859,10 @@ export default function LogisticsBookingForm({
           onClose={() => setDayAsk(null)}
           onDone={(days) => { setDayAsk(null); setDraft((d) => ({ ...d, ...pickStatusFields(actualsOf(d), dayAsk.to), ...days })); }}
         />
+      )}
+      {linkingDeal && (
+        <LinkDealSheet busy={dealBusy} error={dealError} onClose={() => setLinkingDeal(false)}
+          onPick={(d) => void setDeal(d.id, `Linked to ${dealLinkLabel(d)}`)} />
       )}
       {invoiceSheet && (
         <InvoiceLineSheet

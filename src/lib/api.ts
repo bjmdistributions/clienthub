@@ -5080,6 +5080,9 @@ export const api = {
     /** R-648: a load already set up with no deal behind it brings this buy in ("" takes it off again). */
     linkBuy: (id: string, buyId: string) =>
       logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/buy`, { buy_id: buyId }),
+    /** R-756: a load made with New load goes onto this deal and shows on its Deal Flow ("" takes it off again). */
+    linkDeal: (id: string, dealFlowId: string) =>
+      logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/deal`, { deal_flow_id: dealFlowId }),
     /** R-584: New load, a quote for a load with no deal behind it. Needs deal edit access and the org's setting on. */
     createLoad: (fields: FreightBookingPatch, opts?: { fromDraft?: boolean; draftSlot?: string }) =>
       logisticsRequest<FreightBooking>("POST", "/api/logistics/bookings", {
