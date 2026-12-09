@@ -9,13 +9,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FileSpreadsheet, X } from "lucide-react";
-import { api, type CountAllot, type CountPalletSum, type CountPlan, type CountProductsAnswer, type CountReadAnswer, type CountTarget } from "../lib/api";
+import { api, type CountAgainstLine, type CountAllot, type CountMode, type CountPalletSum, type CountPlan, type CountProductsAnswer, type CountReadAnswer, type CountTarget } from "../lib/api";
 import { perUnit } from "../lib/buyLoads";
 import { canSeePayments } from "../lib/dealPayments";
 import { fmtAmount } from "../lib/format";
 import { useSessionMe } from "../lib/useSessionMe";
 import { rowsFromText } from "../lib/warehouse";
 import StatusPill from "./StatusPill";
+import { Seg } from "./WarehouseProduct";
 import { toast } from "./Toast";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
@@ -24,6 +25,24 @@ const INLINE_INPUT = WH_INPUT.replace("w-full ", "");
 const SHEET_EXTS = ["xlsx", "xlsm", "xls", "ods", "csv", "tsv", "txt"];
 
 type Load = { id: string; name: string };
+
+// R-751: what the sheet does to a count already on the load. Asked only when the load holds a count.
+const MODES: { key: CountMode; label: string }[] = [
+  { key: "replace", label: "Replace the count" },
+  { key: "add", label: "Add to the count" },
+  { key: "adjust", label: "Adjust what the sheet names" },
+];
+const MODE_SAYS: Record<CountMode, string> = {
+  replace: "The sheet becomes the count. What was counted before and is not on the sheet comes off the load.",
+  add: "The sheet is more stock for this load. Its boxes go on after the ones already counted.",
+  adjust: "Only the boxes the sheet names change to the sheet's count. Everything else stays as it was counted.",
+};
+/** A line's count after the sheet, against what the order expected. */
+function againstOrder(l: CountAgainstLine): { text: string; off: boolean } {
+  if (!l.expected) return { text: l.after ? "Not on the order" : "", off: l.after > 0 };
+  if (l.after === l.expected) return { text: "Matches", off: false };
+  return l.after < l.expected ? { text: `${n0(l.expected - l.after)} short`, off: true } : { text: `${n0(l.after - l.expected)} over`, off: true };
+}
 
 export default function CountImport({ loadId, start, onClose, onSaved }: {
   loadId: string;
@@ -111,9 +130,10 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
   const [read, setRead] = useState<CountReadAnswer | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<CountMode>("adjust");
   const take = async (r: string[][], label: string) => {
     setBusy(true);
-    try { setRead(await api.countRead(loadId, r)); setRows(r); setName(label); }
+    try { setRead(await api.countRead(loadId, r, undefined, mode)); setRows(r); setName(label); }
     catch (e) { toast(String(e), "error"); }
     finally { setBusy(false); }
   };
@@ -129,18 +149,26 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
     if (!rows || !read) return;
     const allot = read.allot.map((x) => (x.part === a.part && x.pallet === a.pallet ? a : x));
     setRead({ ...read, allot });
-    try { setRead(await api.countRead(loadId, rows, allot)); }
+    try { setRead(await api.countRead(loadId, rows, allot, mode)); }
+    catch (e) { toast(String(e), "error"); }
+  };
+  // R-751: the choice changed: read again, so the count after and what comes off are the rules' own figures.
+  const chooseMode = async (m: CountMode) => {
+    setMode(m);
+    if (!rows || !read) return;
+    try { setRead(await api.countRead(loadId, rows, read.allot, m)); }
     catch (e) { toast(String(e), "error"); }
   };
   const save = async () => {
     if (!rows || !read) return;
     setBusy(true);
     try {
-      const a = await api.countBoxes(loadId, rows, read.allot);
+      const a = await api.countBoxes(loadId, rows, read.allot, mode);
       const boxes = a.made + a.changed + a.same;
       toast(`${n0(boxes)} ${boxes === 1 ? "box" : "boxes"} on ${a.loads.length === 1 ? "the load" : `${a.loads.length} loads`}`
         + `${a.pallets_made ? `, ${a.pallets_made} ${a.pallets_made === 1 ? "pallet" : "pallets"} added` : ""}`
-        + `${a.moved ? `, ${a.moved} brought in before moved onto the ${a.moved === 1 ? "pallet" : "pallets"} you chose` : ""}.`);
+        + `${a.moved ? `, ${a.moved} brought in before moved onto the ${a.moved === 1 ? "pallet" : "pallets"} you chose` : ""}`
+        + `${a.removed ? `, ${a.removed} counted before taken off` : ""}.`);
       onSaved(a.loads);
     } catch (e) { toast(String(e), "error"); }
     finally { setBusy(false); }
@@ -148,6 +176,8 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
   const r = read?.read;
   const parts = r ? Math.max(1, ...r.pallets.map((p) => p.part || 1)) : 1;
   const going = read ? read.allot.filter((a) => a.load_id).length : 0;
+  const against = read?.against ?? [];
+  const hadCount = against.some((g) => g.lines.some((l) => l.before > 0));
   return (
     <>
       <div className="px-5 py-4 overflow-y-auto">
@@ -186,6 +216,17 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
               </p>
             )}
             {read.clash && <p className="text-[12.5px] text-warning-ink mt-2">{read.clash}</p>}
+            {hadCount && (
+              <div className="mt-3">
+                <div className="text-[12.5px] font-semibold text-ink pb-1.5">This load already has a count. What should the sheet do to it?</div>
+                <Seg value={mode} onChange={(k) => { void chooseMode(k as CountMode); }} options={MODES} />
+                <p className="text-[12.5px] text-ink-2 mt-1.5">
+                  {MODE_SAYS[mode]}
+                  {read.removes > 0 && ` ${n0(read.removes)} ${read.removes === 1 ? "box" : "boxes"} counted before ${read.removes === 1 ? "comes" : "come"} off.`}
+                  {read.kept > 0 && ` ${n0(read.kept)} ${read.kept === 1 ? "stays" : "stay"} because an invoice took units from ${read.kept === 1 ? "it" : "them"}.`}
+                </p>
+              </div>
+            )}
             {r.boxes.length === 0 && <p className="text-[13px] text-ink mt-3">Nothing on this sheet reads as a box with a count. Check that each pallet row starts with Pallet and a number.</p>}
             {Array.from({ length: parts }, (_, i) => i + 1).map((part) => (
               <div key={part} className="mt-3">
@@ -196,6 +237,46 @@ function SheetStep({ loadId, onCancel, onSaved }: { loadId: string; onCancel: ()
                       a={read.allot.find((a) => a.part === (p.part || 1) && a.pallet === p.pallet)} />
                   ))}
                 </div>
+              </div>
+            ))}
+            {against.filter((g) => g.lines.length > 0).map((g) => (
+              <div key={g.id} className="mt-4 overflow-x-auto">
+                <div className="text-[12.5px] font-semibold text-ink pb-1">{against.length > 1 ? `${g.name}: the count against the order` : "The count against the order"}</div>
+                <table className="w-full text-[12.5px]">
+                  <thead>
+                    <tr className="text-left text-muted border-y border-line">
+                      <th className="font-medium py-1.5 pr-3">Product</th>
+                      <th className="font-medium py-1.5 px-2 text-right">Order expected</th>
+                      <th className="font-medium py-1.5 px-2 text-right">Counted before</th>
+                      <th className="font-medium py-1.5 px-2 text-right">On this sheet</th>
+                      <th className="font-medium py-1.5 px-2 text-right">Count after</th>
+                      <th className="font-medium py-1.5 pl-2">Against the order</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {g.lines.map((l, i) => {
+                      const a = againstOrder(l);
+                      return (
+                        <tr key={i} className="border-b border-line">
+                          <td className="py-1.5 pr-3 text-ink">{l.what}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums text-ink-2">{l.expected ? n0(l.expected) : ""}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums text-ink-2">{n0(l.before)}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums text-ink-2">{l.sheet ? n0(l.sheet) : ""}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-ink">{n0(l.after)}</td>
+                          <td className={`py-1.5 pl-2 whitespace-nowrap ${a.off ? "text-warning-ink" : "text-muted"}`}>{a.text}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr>
+                      <td className="py-1.5 pr-3 font-semibold text-ink">All of it</td>
+                      <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-ink">{n0(g.lines.reduce((s, l) => s + l.expected, 0))}</td>
+                      <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-ink">{n0(g.lines.reduce((s, l) => s + l.before, 0))}</td>
+                      <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-ink">{n0(g.lines.reduce((s, l) => s + l.sheet, 0))}</td>
+                      <td className="py-1.5 px-2 text-right tabular-nums font-semibold text-ink">{n0(g.lines.reduce((s, l) => s + l.after, 0))}</td>
+                      <td />
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             ))}
             {r.warnings.length > 0 && (

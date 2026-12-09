@@ -27,10 +27,12 @@ import { SaleGrab, boxesOfLoad } from "./WhereToGrab";
 
 type Run = (key: string, f: () => Promise<BuyDetail | void>) => Promise<void>;
 
-export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRemoved, onShowPallets, onAddManifest, onCountBoxes }: {
+export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRemoved, onShowPallets, onSendPallets, onAddManifest, onCountBoxes }: {
   buyId: string; onChanged?: () => void; onOpenWarehouse?: (d: BuyDetail) => void; onRemoved: () => void;
   /** R-648: show this load's pallets on the map (Warehouse > Map). */
   onShowPallets?: (loadId: string) => void;
+  /** R-752: put the load's pallets that wait off the map onto the floor, and show them there. */
+  onSendPallets?: (loadId: string) => void;
   /** R-648: import this load's manifest box by box, from inside the Warehouse (else it goes there). */
   onAddManifest?: (b: { id: string; name: string }) => void;
   /** R-711: count this load's pallets box by box from its order (the delivery holding its pallets). */
@@ -136,7 +138,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
       {numbers && <Payments d={d} busy={busy} run={run} />}
       <BuyShipping d={d} numbers={numbers} onChanged={load} />
 
-      <Pallets key={palletsKey} buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onCount={onCountBoxes} onBoxed={setBoxed} onChanged={() => { void load().then(() => onChanged?.()); }} />
+      <Pallets key={palletsKey} buyId={b.id} name={b.name} canEdit={canEdit} onShow={onShowPallets} onSend={onSendPallets} onCount={onCountBoxes} onBoxed={setBoxed} onChanged={() => { void load().then(() => onChanged?.()); }} />
 
       {b.on_the_way ? (
         // R-648: boxes are never needed. Importing a manifest box by box stays one quiet line away.
@@ -207,7 +209,9 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
 
 /** R-648: the pallets the load stands on (made by Receive a load, a delivery that holds only them), shown on the map; or,
  *  when it has none, Put it on pallets, asked the same way. */
-function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed, onChanged }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void;
+function Pallets({ buyId, name, canEdit, onShow, onSend, onCount, onBoxed, onChanged }: { buyId: string; name: string; canEdit: boolean; onShow?: (loadId: string) => void;
+  /** R-752: send the pallets that wait off the map to the floor. */
+  onSend?: (loadId: string) => void;
   /** R-711: open the pallets to count them box by box; and what their boxes hold, told to the page. */
   onCount?: (loadId: string) => void; onBoxed?: (units: number) => void;
   /** R-719: a count brought in set the load's count: read the load again. */
@@ -219,10 +223,17 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed, onChanged }: 
   const [busy, setBusy] = useState(false);
   // R-714: bring in a count sheet, or put what the boxes hold in Inventory.
   const [importing, setImporting] = useState<"sheet" | "products" | null>(null);
+  // R-752: how many of the load's pallets wait off the map.
+  const [offMap, setOffMap] = useState(0);
   const read = useCallback(async () => {
     try {
       const mine = (await api.listWarehouseLoads(true)).find((l) => l.buy_id === buyId && !l.archived);
       setHeld(mine ? await api.getWarehouseLoad(mine.id) : null);
+      if (mine) {
+        const f = await api.listWarehouseFloors();
+        const live = f.floors.filter((x) => !x.archived).map((x) => x.id);
+        setOffMap(f.pallets.filter((p) => p.load_id === mine.id && !live.includes(p.floor_id)).length);
+      } else setOffMap(0);
     } catch { setHeld(null); }
   }, [buyId]);
   useEffect(() => { read(); }, [read]);
@@ -255,6 +266,7 @@ function Pallets({ buyId, name, canEdit, onShow, onCount, onBoxed, onChanged }: 
             {onCount && <button type="button" onClick={() => onCount(held.load.id)} className={WH_BTN_SECONDARY} title="Say how many boxes are on each pallet and what is in each box, from the order's lines">Count box by box</button>}
             {canEdit && <button type="button" onClick={() => setImporting("sheet")} className={WH_BTN_SECONDARY} title="Put a pallet count you kept on a spreadsheet on this load's boxes">Bring in a count</button>}
             {canEdit && boxedUnits > 0 && <button type="button" onClick={() => setImporting("products")} className={WH_BTN_SECONDARY} title="Put what the boxes hold in Inventory, the same product with its sizes and colours together">Put in Inventory</button>}
+            {onSend && canEdit && offMap > 0 && <button type="button" onClick={() => onSend(held.load.id)} className={WH_BTN_PRIMARY} title="Puts every pallet of this load that is not on the map onto the floor, with its boxes, ready to drag where it stands">Send {offMap === 1 ? "the pallet" : `the ${offMap} pallets`} to the floor</button>}
             {onShow && <button type="button" onClick={() => onShow(held.load.id)} className={WH_BTN_SECONDARY}>Show on the map</button>}
           </div>
         )}

@@ -523,6 +523,99 @@ pub fn plan_boxes(boxes: &[CountBox], lines: &[LineRef]) -> BoxPlan {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// R-751: what a sheet does to the count already on the load
+
+/// Only the boxes the sheet names take the sheet's count; the rest stay. What a sheet did before the choice existed.
+pub const ADJUST: &str = "adjust";
+/// The sheet becomes the count: what was counted before and the sheet does not name comes off the load.
+pub const REPLACE: &str = "replace";
+/// The sheet is more stock: its boxes go on after the boxes already there.
+pub const ADD: &str = "add";
+
+/// The choice as sent. Missing or unknown is ADJUST, so a client that sends none does what it always did.
+pub fn clean_mode(s: Option<&str>) -> &'static str {
+    match s.map(str::trim) {
+        Some(REPLACE) => REPLACE,
+        Some(ADD) => ADD,
+        _ => ADJUST,
+    }
+}
+
+/// A box or a loose row on the load, as the choice needs it. `held`: an invoice took units from it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OnLoad {
+    pub pallet: i64,
+    pub number: i64,
+    pub loose: bool,
+    pub held: bool,
+    /// (line, how many).
+    pub contents: Vec<(String, i64)>,
+}
+
+/// ADD: each box of the sheet takes the next number free on its pallet, in the sheet's order, so no box already there
+/// is written over.
+pub fn number_after(boxes: &mut [PlannedBox], on: &[OnLoad]) {
+    let mut last: BTreeMap<i64, i64> = BTreeMap::new();
+    for o in on.iter().filter(|o| !o.loose) {
+        let e = last.entry(o.pallet).or_insert(0);
+        *e = (*e).max(o.number);
+    }
+    for b in boxes.iter_mut() {
+        let e = last.entry(b.pallet).or_insert(0);
+        *e += 1;
+        b.number = *e;
+    }
+}
+
+/// REPLACE: the rows of `on` (by index) that come off the load: every one holding something that the sheet does not
+/// name. A row an invoice took from stays, so what was sold stays sold. No other choice takes anything off.
+pub fn left_out(mode: &str, boxes: &[PlannedBox], on: &[OnLoad]) -> Vec<usize> {
+    if mode != REPLACE {
+        return Vec::new();
+    }
+    on.iter()
+        .enumerate()
+        .filter(|(_, o)| !o.held && !o.contents.is_empty() && (o.loose || !boxes.iter().any(|b| b.pallet == o.pallet && b.number == o.number)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// One line's units: counted before, on the sheet, and after the sheet is saved.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct LineCount {
+    pub line_id: String,
+    pub before: i64,
+    pub sheet: i64,
+    pub after: i64,
+}
+
+/// Every line the load or the sheet counts, with its units before, on the sheet and after. `gone` are the rows of `on`
+/// that come off (left out by REPLACE, or moved onto the pallet the sheet chose). A box the sheet names takes the
+/// sheet's count; every other row that stays keeps its own.
+pub fn line_counts(boxes: &[PlannedBox], on: &[OnLoad], gone: &[usize]) -> Vec<LineCount> {
+    fn at<'a>(by: &'a mut BTreeMap<String, LineCount>, id: &str) -> &'a mut LineCount {
+        by.entry(id.to_string()).or_insert_with(|| LineCount { line_id: id.to_string(), ..Default::default() })
+    }
+    let mut by: BTreeMap<String, LineCount> = BTreeMap::new();
+    for (i, o) in on.iter().enumerate() {
+        let named = !o.loose && boxes.iter().any(|b| b.pallet == o.pallet && b.number == o.number);
+        for (line, qty) in &o.contents {
+            let c = at(&mut by, line);
+            c.before += qty;
+            if !named && !gone.contains(&i) {
+                c.after += qty;
+            }
+        }
+    }
+    for b in boxes {
+        let c = at(&mut by, &b.line_id);
+        c.sheet += b.qty;
+        c.after += b.qty;
+    }
+    by.into_values().collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Sizes and colours
 
 /// Sizes known by name, lower case, with how they are shown. Longer names first.
@@ -1556,5 +1649,66 @@ Pallet 2	6 E"));
         let s = stock(&[b("SM-1", ""), b("SM-1", "media/deliveries/L1/x-aa.jpg"), b("SM-2", "media/deliveries/L1/x-bb.jpg")], &[], vec![]);
         assert_eq!(s.products[0].variants[0].sku, "SM-1, SM-2");
         assert_eq!(s.products[0].photo, "media/deliveries/L1/x-aa.jpg");
+    }
+}
+
+#[cfg(test)]
+mod r751 {
+    use super::*;
+
+    fn pb(pallet: i64, number: i64, line: &str, qty: i64) -> PlannedBox {
+        PlannedBox { pallet, number, line_id: line.into(), qty }
+    }
+    fn on(pallet: i64, number: i64, line: &str, qty: i64) -> OnLoad {
+        OnLoad { pallet, number, loose: false, held: false, contents: vec![(line.into(), qty)] }
+    }
+    fn of(v: &[LineCount], line: &str) -> (i64, i64, i64) {
+        v.iter().find(|c| c.line_id == line).map(|c| (c.before, c.sheet, c.after)).unwrap()
+    }
+
+    #[test]
+    fn a_missing_choice_is_adjust() {
+        assert_eq!(clean_mode(None), ADJUST);
+        assert_eq!(clean_mode(Some("nonsense")), ADJUST);
+        assert_eq!(clean_mode(Some(" replace ")), REPLACE);
+        assert_eq!(clean_mode(Some("add")), ADD);
+    }
+
+    #[test]
+    fn adjust_changes_only_the_boxes_the_sheet_names() {
+        let have = vec![on(1, 1, "king", 20), on(1, 2, "queen", 30), on(2, 1, "pillow", 6)];
+        let sheet = vec![pb(1, 1, "king", 38)];
+        assert!(left_out(ADJUST, &sheet, &have).is_empty());
+        let c = line_counts(&sheet, &have, &[]);
+        assert_eq!(of(&c, "king"), (20, 38, 38));
+        assert_eq!(of(&c, "queen"), (30, 0, 30));
+        assert_eq!(of(&c, "pillow"), (6, 0, 6));
+    }
+
+    #[test]
+    fn replace_takes_off_what_the_sheet_does_not_name_but_never_a_box_sold_from() {
+        let mut have = vec![on(1, 1, "king", 20), on(1, 2, "queen", 30), on(2, 1, "pillow", 6)];
+        have[2].held = true;
+        have.push(OnLoad { pallet: 1, number: 0, loose: true, held: false, contents: vec![("towel".into(), 4)] });
+        have.push(OnLoad { pallet: 3, number: 1, ..Default::default() });
+        let sheet = vec![pb(1, 1, "king", 38)];
+        let gone = left_out(REPLACE, &sheet, &have);
+        assert_eq!(gone, vec![1, 3], "the queen box and the loose towels go; the named box, the sold-from box and the empty box stay");
+        let c = line_counts(&sheet, &have, &gone);
+        assert_eq!(of(&c, "king"), (20, 38, 38));
+        assert_eq!(of(&c, "queen"), (30, 0, 0));
+        assert_eq!(of(&c, "pillow"), (6, 0, 6));
+        assert_eq!(of(&c, "towel"), (4, 0, 0));
+    }
+
+    #[test]
+    fn add_puts_the_sheets_boxes_after_the_ones_there() {
+        let have = vec![on(1, 1, "king", 20), on(1, 4, "queen", 30)];
+        let mut sheet = vec![pb(1, 1, "king", 38), pb(1, 2, "king", 2), pb(2, 1, "queen", 5)];
+        number_after(&mut sheet, &have);
+        assert_eq!(sheet.iter().map(|b| (b.pallet, b.number)).collect::<Vec<_>>(), vec![(1, 5), (1, 6), (2, 1)]);
+        let c = line_counts(&sheet, &have, &left_out(ADD, &sheet, &have));
+        assert_eq!(of(&c, "king"), (20, 40, 60));
+        assert_eq!(of(&c, "queen"), (30, 5, 35));
     }
 }

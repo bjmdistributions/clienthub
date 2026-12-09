@@ -38,7 +38,8 @@ export interface FloorPallet {
   /** R-554: boxes with at least one pair in them, and how the boxes stack (rows of per_layer; 0 when not said). */
   filled: number; layers: number; per_layer: number;
 }
-export interface FloorList { floors: Floor[]; pallets: FloorPallet[] }
+/** `removed` (R-753): the boxes and loose rows a delete just took off, which its Undo sends back. */
+export interface FloorList { floors: Floor[]; pallets: FloorPallet[]; removed?: string[] }
 /** Where a new pallet is to stand (start_load_pallet's `place`). */
 export interface PalletSpot { floor_id: string; x: number; y: number; turned?: boolean }
 
@@ -128,7 +129,8 @@ export function ft(v: number): string {
 export const standsOn = (p: FloorPallet, live: Floor[]) => !!p.floor_id && live.some((f) => f.id === p.floor_id);
 
 /** What the screens ask for across Warehouse views (WarehouseView hands them on). */
-export type FloorRequest = { kind: "show" | "place"; palletId: string };
+/** R-752: `send` puts every pallet of a load that waits off the map onto the floor, then shows them. */
+export type FloorRequest = { kind: "show" | "place"; palletId: string } | { kind: "send"; loadId: string };
 /** Open a delivery on a pallet, optionally straight into the box editor (kind), and come back to the floor plan when `back` is a pallet id. */
 export type DeliveryOpen = { loadId: string; pallet: number; kind?: "box" | "loose"; back?: string;
   /** R-554: open this box in the editor (filling a box counted on from the floor plan). */

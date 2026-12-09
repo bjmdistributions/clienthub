@@ -11,7 +11,7 @@
 // and fills them one by one; the 3D view (WarehouseFloor3D.tsx) shows every pallet with its boxes.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArchiveRestore, Eraser, Plus, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { ArchiveRestore, Eraser, Plus, Redo2, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "../lib/api";
 import { parseAmount } from "../lib/format";
 import { byStyle, lineTitle, type LoadDetail, type LoadLine, type LoadSummary, type WhCase } from "../lib/deliveries";
@@ -168,7 +168,17 @@ type Drag =
   | { kind: "pallet"; id: string; dx: number; dy: number; moved: boolean; pos: Rect; from: { x: number; y: number } }
   | { kind: "tray"; id: string; moved: boolean; pos: Rect | null; from: { x: number; y: number }; at: { x: number; y: number } }
   | { kind: "room"; id: string; dx: number; dy: number; moved: boolean; pos: Rect; from: { x: number; y: number } }
-  | { kind: "corner"; id: string; pos: Rect };
+  | { kind: "corner"; id: string; pos: Rect }
+  // R-753: a drag across empty floor selects every pallet it touches. Not moved, it is a click on the floor.
+  | { kind: "box"; from: { x: number; y: number }; a: { x: number; y: number }; b: { x: number; y: number }; moved: boolean };
+
+/** R-754: one thing done on the map that Undo takes back and Redo does again. A step that answers with the floor
+ *  plan shows it; one that answers nothing has the plan read again. */
+type Step = { what: string; back: () => Promise<FloorList | void>; again: () => Promise<FloorList | void> };
+type Stood = { floor_id: string; x: number; y: number; turned: boolean };
+const OFF_PLAN: Stood = { floor_id: "", x: 0, y: 0, turned: false };
+/** The key the undo shortcut uses on this computer, for the words on screen. */
+const MOD = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Command" : "Ctrl";
 
 export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery }: {
   /** Another view asked to show a pallet on its building, or to place it (the Deliveries pallet lines). */
@@ -201,6 +211,13 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   // R-648: Clear inventory, asked once before it runs.
   const [clearAsk, setClearAsk] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
+  // R-753 / R-754: several pallets selected at once, the delete being confirmed, and what Undo and Redo hold.
+  const [picked, setPicked] = useState<string[]>([]);
+  const [delAsk, setDelAsk] = useState(false);
+  const [delBusy, setDelBusy] = useState(false);
+  const hist = useRef<{ undo: Step[]; redo: Step[] }>({ undo: [], redo: [] });
+  const stepBusy = useRef(false);
+  const [, setHistTick] = useState(0);
   const putDetail = useCallback((d: LoadDetail) => setDetails((m) => ({ ...m, [d.load.id]: { ...d, load: { ...d.load, lines: d.load.lines ?? m[d.load.id]?.load.lines } } })), []);
   const dragRef = useRef<Drag | null>(null);
   const dirty = useRef(false);
@@ -213,6 +230,32 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       .then(([d, l]) => { setData(d); setLoads(l); })
       .catch((e) => { toast(`Couldn't load the floor plan: ${e}`, "error"); setData((p) => p ?? { floors: [], pallets: [] }); }), []);
   useEffect(() => { void refresh(); }, [refresh]);
+  // R-754: remember a step for Undo; a new step ends what Redo held.
+  const did = (st: Step) => {
+    const h = hist.current;
+    h.undo.push(st);
+    if (h.undo.length > 50) h.undo.shift();
+    h.redo = [];
+    setHistTick((n) => n + 1);
+  };
+  const travel = async (dir: "undo" | "redo") => {
+    if (stepBusy.current) return;
+    const h = hist.current;
+    const st = (dir === "undo" ? h.undo : h.redo).pop();
+    if (!st) { toast(dir === "undo" ? "Nothing to undo." : "Nothing to redo."); return; }
+    stepBusy.current = true;
+    try {
+      const d = await (dir === "undo" ? st.back() : st.again());
+      if (d) setData(d); else await refresh();
+      (dir === "undo" ? h.redo : h.undo).push(st);
+      setPicked([]); setSelId(null); setSpot(null); setPlacing(null);
+      toast(dir === "undo" ? `Undone: ${st.what}.` : `Done again: ${st.what}.`);
+    } catch (e) { toast(String(e), "error"); void refresh(); }
+    finally { stepBusy.current = false; setHistTick((n) => n + 1); }
+  };
+  const putBack = async (p: FloorPallet, to: Stood) => {
+    await api.saveLoadPallet(p.load_id, p.number, to.floor_id ? { floorId: to.floor_id, x: to.x, y: to.y, turned: to.turned } : { floorId: "" });
+  };
   // Live: a pallet moved on the phone (or another desktop) lands here as soon as it syncs, never mid-drag or mid-edit.
   useEffect(() => {
     let un: (() => void) | undefined;
@@ -257,6 +300,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   // Another view asked for a pallet: show it on its building, or get ready to place it.
   useEffect(() => {
     if (!request || !data) return;
+    if (request.kind === "send") { onRequestUsed(); void sendToFloor(request.loadId); return; }
     const p = data.pallets.find((x) => x.id === request.palletId);
     onRequestUsed();
     if (!p) { toast("That pallet is no longer there.", "error"); return; }
@@ -266,7 +310,19 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, data]);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !dragRef.current) { setPlacing(null); setSpot(null); setRow(null); } };
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !dragRef.current) { setPlacing(null); setSpot(null); setRow(null); setPicked([]); setDelAsk(false); return; }
+      // R-753 / R-754: Delete asks to delete what is selected; Ctrl or Command with Z undoes, with Shift or Y redoes.
+      // Never while typing in a field, drawing the building, dragging, or while the delete is being confirmed.
+      const L = keys.current;
+      const t = e.target as HTMLElement | null;
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+      if (L.editing || L.delAsk || dragRef.current) return;
+      const cmd = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+      if (cmd && key === "z") { e.preventDefault(); void L.travel(e.shiftKey ? "redo" : "undo"); }
+      else if (cmd && key === "y") { e.preventDefault(); void L.travel("redo"); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && L.targets > 0) { e.preventDefault(); setDelAsk(true); }
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, []);
@@ -311,9 +367,13 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   const setShape = (shape: FloorShape) => edit({ shape });
 
   // ---- Changing pallets ----
-  const commitPlace = async (p: FloorPallet, x: number, y: number, turned: boolean) => {
+  const commitPlace = async (p: FloorPallet, x: number, y: number, turned: boolean, quiet = false) => {
     if (!shown) return;
     const fid = shown.id;
+    if (!quiet) {
+      const was: Stood = { floor_id: p.floor_id, x: p.x, y: p.y, turned: p.turned }, now: Stood = { floor_id: fid, x, y, turned };
+      did({ what: `${palletLabel(p)} moved`, back: () => putBack(p, was), again: () => putBack(p, now) });
+    }
     setData((d) => d && { ...d, pallets: d.pallets.map((q) => (q.id === p.id ? { ...q, floor_id: fid, x, y, turned } : q)) });
     setPlacing(null);
     try { await api.saveLoadPallet(p.load_id, p.number, { floorId: fid, x, y, turned }); }
@@ -332,7 +392,67 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
     const r = insideRect({ x: p.x, y: p.y, turned: !p.turned }, shown.width, shown.depth);
     void commitPlace(p, hundredth(r.x), hundredth(r.y), !p.turned);
   };
-  const takeOff = (p: FloorPallet) => patchPallet(p, { floorId: "" }, { floor_id: "", x: 0, y: 0, turned: false });
+  const takeOff = (p: FloorPallet) => {
+    const was: Stood = { floor_id: p.floor_id, x: p.x, y: p.y, turned: p.turned };
+    did({ what: `${palletLabel(p)} taken off the plan`, back: () => putBack(p, was), again: () => putBack(p, OFF_PLAN) });
+    return patchPallet(p, { floorId: "" }, { floor_id: "", x: 0, y: 0, turned: false });
+  };
+  // R-753: the selected pallets move together, each by as much as the one dragged, kept inside the walls. One step.
+  const moveGroup = (lead: FloorPallet, pos: Rect, ids: string[]) => {
+    if (!shown) return;
+    const r0 = insideRect(lead, shown.width, shown.depth), dx = pos.x - r0.x, dy = pos.y - r0.y;
+    const moves = pallets.filter((q) => ids.includes(q.id) && q.floor_id === shown.id).map((q) => {
+      const r = q.id === lead.id ? pos : insideRect({ x: q.x + dx, y: q.y + dy, turned: q.turned }, shown.width, shown.depth);
+      return { p: q, was: { floor_id: q.floor_id, x: q.x, y: q.y, turned: q.turned } as Stood, now: { floor_id: shown.id, x: hundredth(r.x), y: hundredth(r.y), turned: q.turned } as Stood };
+    });
+    for (const m of moves) void commitPlace(m.p, m.now.x, m.now.y, m.now.turned, true);
+    did({
+      what: `${moves.length} ${moves.length === 1 ? "pallet" : "pallets"} moved`,
+      back: async () => { for (const m of moves) await putBack(m.p, m.was); },
+      again: async () => { for (const m of moves) await putBack(m.p, m.now); },
+    });
+  };
+  // R-753: what Delete acts on: the pallets selected together, or else the one that is open.
+  const delTargets = pallets.filter((p) => (picked.length ? picked.includes(p.id) : p.id === selId));
+  const deletePicked = async () => {
+    const ids = delTargets.map((p) => p.id);
+    if (!ids.length || delBusy) return;
+    setDelBusy(true);
+    try {
+      const res = await api.removePallets(ids);
+      const took = { cases: res.removed ?? [] };
+      setData(res); setDelAsk(false); setPicked([]); setSelId(null); setPlacing(null);
+      const said = `${ids.length} ${ids.length === 1 ? "pallet" : "pallets"} deleted`;
+      did({ what: said, back: () => api.restorePallets(ids, took.cases), again: async () => { const r = await api.removePallets(ids); took.cases = r.removed ?? []; return r; } });
+      toast(`${said}. ${MOD}+Z brings ${ids.length === 1 ? "it" : "them"} back.`);
+    } catch (e) { toast(String(e), "error"); }
+    finally { setDelBusy(false); }
+  };
+  // R-752: every pallet of a load that waits off the map goes onto the floor where there is room, selected, ready to drag.
+  const sendToFloor = async (loadId: string) => {
+    try {
+      const before = new Set(pallets.filter((p) => standsOn(p, live)).map((p) => p.id));
+      const res = await api.sendPalletsToFloor(loadId, floor?.id);
+      const liveNow = res.floors.filter((f) => !f.archived);
+      const sent = res.pallets.filter((p) => p.load_id === loadId && standsOn(p, liveNow) && !before.has(p.id));
+      setData(res); setEditing(false); setCreating(false); setSpot(null); setSelId(null); setPlacing(null); setRow(null); setView3d(false);
+      if (sent[0]) setFloorId(sent[0].floor_id);
+      setPicked(sent.map((p) => p.id));
+      const said = `${sent.length} ${sent.length === 1 ? "pallet" : "pallets"} sent to the floor`;
+      did({ what: said, back: async () => { for (const p of sent) await putBack(p, OFF_PLAN); }, again: async () => { for (const p of sent) await putBack(p, p); } });
+      toast(`${sent.length} ${sent.length === 1 ? "pallet" : "pallets"} of ${sent[0]?.load_name ?? "the load"} ${sent.length === 1 ? "is" : "are"} on the floor with ${sent.length === 1 ? "its" : "their"} boxes. Drag ${sent.length === 1 ? "it" : "them"} where ${sent.length === 1 ? "it stands" : "they stand"}.`);
+    } catch (e) { toast(String(e), "error"); }
+  };
+  /** R-753: the end of a drag across the floor: select what it touched, or, not moved, a click on empty floor. */
+  const endBox = (d: Extract<Drag, { kind: "box" }>) => {
+    if (!shown) return;
+    if (!d.moved) { setPicked([]); setSelId(null); setSpot(snap(shown.width, shown.depth, centred(d.a, false), othersFor(null, null, true))); return; }
+    const x0 = Math.min(d.a.x, d.b.x), x1 = Math.max(d.a.x, d.b.x), y0 = Math.min(d.a.y, d.b.y), y1 = Math.max(d.a.y, d.b.y);
+    setPicked(onFloor.filter((p) => { const r = insideRect(p, shown.width, shown.depth); return r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.d > y0; }).map((p) => p.id));
+    setSelId(null); setSpot(null);
+  };
+  const keys = useRef({ travel, editing, delAsk, targets: 0 });
+  keys.current = { travel, editing, delAsk, targets: delTargets.length };
   // R-725: everything on a pallet that is off the map goes onto an empty pallet drawn on it.
   const onto = async (p: FloorPallet, to: FloorPallet) => {
     try {
@@ -433,8 +553,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   };
 
   // What the window-level drag handlers need, as of the latest render.
-  const latest = useRef({ shown, pallets, pointFt, overSvg, othersFor, commitPlace, centred, setShape, setPlacing, setSelId, placeAt });
-  latest.current = { shown, pallets, pointFt, overSvg, othersFor, commitPlace, centred, setShape, setPlacing, setSelId, placeAt };
+  const latest = useRef({ shown, pallets, pointFt, overSvg, othersFor, commitPlace, centred, setShape, setPlacing, setSelId, placeAt, picked, moveGroup, endBox });
+  latest.current = { shown, pallets, pointFt, overSvg, othersFor, commitPlace, centred, setShape, setPlacing, setSelId, placeAt, picked, moveGroup, endBox };
 
   useEffect(() => {
     if (!drag) return;
@@ -443,7 +563,10 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       const L = latest.current;
       if (!d || !L.shown) return;
       const { width: W, depth: D } = L.shown;
-      if (d.kind === "pallet") {
+      if (d.kind === "box") {
+        const pt = L.pointFt(e.clientX, e.clientY);
+        if (pt) setDrag({ ...d, b: pt, moved: d.moved || Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y) > 4 });
+      } else if (d.kind === "pallet") {
         const pt = L.pointFt(e.clientX, e.clientY);
         const moved = d.moved || Math.hypot(e.clientX - d.from.x, e.clientY - d.from.y) > 3;
         if (!pt || !moved) return;
@@ -470,9 +593,14 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       const L = latest.current;
       setDrag(null);
       if (!d || !L.shown) return;
-      if (d.kind === "pallet") {
+      if (d.kind === "box") {
+        L.endBox(d);
+      } else if (d.kind === "pallet") {
         const p = L.pallets.find((x) => x.id === d.id);
-        if (p && d.moved) void L.commitPlace(p, d.pos.x, d.pos.y, p.turned);
+        if (p && d.moved) {
+          if (L.picked.length > 1 && L.picked.includes(p.id)) L.moveGroup(p, d.pos, L.picked);
+          else void L.commitPlace(p, d.pos.x, d.pos.y, p.turned);
+        }
       } else if (d.kind === "tray") {
         const p = L.pallets.find((x) => x.id === d.id);
         if (!p) return;
@@ -497,7 +625,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       window.removeEventListener("keydown", key);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drag?.kind, drag?.id]);
+  }, [drag?.kind, drag && "id" in drag ? drag.id : null]);
 
   // ---- Pointer down on the drawing ----
   const floorDown = (e: React.PointerEvent) => {
@@ -516,13 +644,22 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       if (p) placeAt(p, pt);
       return;
     }
-    setSelId(null);
-    setSpot(snap(shown.width, shown.depth, centred(pt, false), othersFor(null, null, true)));
+    // R-753: a drag from here selects the pallets it crosses; let go without moving, it is the click it always was.
+    setDrag({ kind: "box", from: { x: e.clientX, y: e.clientY }, a: pt, b: pt, moved: false });
   };
   const palletDown = (p: FloorPallet, e: React.PointerEvent) => {
     if (e.button !== 0 || editing || placing || row || !shown) return;
     e.stopPropagation();
-    setSelId(p.id); setSpot(null);
+    // R-753: with Shift, Ctrl or Command the pallet joins or leaves the selection, and nothing is dragged.
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      const base = picked.length ? picked : selId && onFloor.some((q) => q.id === selId) ? [selId] : [];
+      setPicked(base.includes(p.id) ? base.filter((i) => i !== p.id) : [...base, p.id]);
+      setSelId(null); setSpot(null);
+      return;
+    }
+    const group = picked.length > 1 && picked.includes(p.id);
+    if (!group) setPicked([]);
+    setSelId(group ? null : p.id); setSpot(null);
     const pt = pointFt(e.clientX, e.clientY);
     if (!pt) return;
     const r = insideRect(p, shown.width, shown.depth);
@@ -649,7 +786,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
       <div className={`${WH_CARD} p-4`}>
         <div className="text-[14px] font-semibold text-ink">{shown.name}</div>
         <div className="text-[12px] text-muted mt-0.5 tabular-nums">{ft(W)} by {ft(D)} · {onFloor.length} {onFloor.length === 1 ? "pallet" : "pallets"} on this floor</div>
-        <p className="text-[12.5px] text-muted mt-3">{view3d ? "Drag to turn it, right drag to slide it, scroll to zoom. Click a pallet to see what is on it." : "Click a pallet to see what is on it and to fill its boxes. Drag it to move it. Click empty floor to start a new pallet there, or add a whole row of pallets."}</p>
+        <p className="text-[12.5px] text-muted mt-3">{view3d ? "Drag to turn it, right drag to slide it, scroll to zoom. Click a pallet to see what is on it." : `Click a pallet to see what is on it and to fill its boxes. Drag it to move it. Click empty floor to start a new pallet there, or add a whole row of pallets. To select several, hold Shift and click them, or drag across empty floor. Delete takes the selected pallets off, and ${MOD}+Z undoes a move or a delete.`}</p>
       </div>
     );
   }
@@ -664,6 +801,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           {editing && <span className="text-[12px] text-muted">{building.status === "saving" ? "Saving…" : building.status === "unsaved" ? "Saving shortly" : "Saved"}</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {!editing && !view3d && hist.current.undo.length > 0 && <button onClick={() => { void travel("undo"); }} title={`Undo: ${hist.current.undo[hist.current.undo.length - 1].what} (${MOD}+Z)`} className={WH_BTN_SECONDARY}><Undo2 size={13} /> Undo</button>}
+          {!editing && !view3d && hist.current.redo.length > 0 && <button onClick={() => { void travel("redo"); }} title={`Redo: ${hist.current.redo[hist.current.redo.length - 1].what} (${MOD}+Shift+Z)`} className={WH_BTN_SECONDARY}><Redo2 size={13} /> Redo</button>}
           {!editing && spare.length > 0 && <button onClick={() => setClearAsk(true)} className={WH_BTN_SECONDARY}><Eraser size={13} /> Take the empty pallets off</button>}
           {!editing && <button onClick={() => { void startRow(); }} className={WH_BTN_SECONDARY}><Plus size={13} /> Add a row of pallets</button>}
           {!editing && <Seg value={view3d ? "3d" : "plan"} onChange={(k) => { setView3d(k === "3d"); if (k === "3d") setRow(null); }} options={[{ key: "plan", label: "Floor plan" }, { key: "3d", label: "3D view" }]} />}
@@ -692,6 +831,18 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           <button onClick={() => { void clearMap(true); }} disabled={clearBusy} className="text-[12.5px] text-ink-2 hover:text-ink underline-offset-2 hover:underline">Undo</button>
         </div>
       )}
+      {picked.length > 0 && !editing && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-2 px-3.5 py-2.5 mb-3">
+          <span className="text-[12.5px] text-ink flex-1 basis-40 min-w-0">
+            {picked.length} {picked.length === 1 ? "pallet" : "pallets"} selected, holding {delTargets.reduce((a, p) => a + p.pairs, 0).toLocaleString("en-US")} units.
+            {picked.length > 1 ? " Drag one to move them together." : ""} Escape clears the selection.
+          </span>
+          <span className="flex items-center gap-2">
+            <button onClick={() => setPicked([])} className={WH_BTN_SECONDARY}>Clear the selection</button>
+            <button onClick={() => setDelAsk(true)} className={WH_BTN_PRIMARY}><Trash2 size={13} /> Delete {picked.length} {picked.length === 1 ? "pallet" : "pallets"}</button>
+          </span>
+        </div>
+      )}
       {row && !editing && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3.5 py-2 mb-3">
           <span className="text-[12.5px] text-ink">Click the floor where the first pallet of the row stands, or type its feet from the walls. Escape cancels.</span>
@@ -716,7 +867,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           ) : (
           <div ref={boxRef} className={`${WH_CARD} overflow-auto`} style={{ padding: PAD, maxHeight: maxH + 2 * PAD + 8 }}>
             <div className="mx-auto" style={{ width: svgW }}>
-            <Drawing floor={shown} onFloor={onFloor} selId={selId} focusLoad={focus} editing={editing} placing={!!placing || !!row} ppf={ppf} svgW={svgW} svgRef={svgRef}
+            <Drawing floor={shown} onFloor={onFloor} selId={selId} picked={picked} focusLoad={focus} editing={editing} placing={!!placing || !!row} ppf={ppf} svgW={svgW} svgRef={svgRef}
               drag={drag} spot={editing ? null : spot} roomId={roomId} doorId={doorId} rowGhost={editing ? null : rd}
               onFloorDown={floorDown} onPalletDown={palletDown} onPalletPick={(p) => { setSelId(p.id); setSpot(null); }} onRoomDown={roomDown} onCornerDown={cornerDown} onWallDown={wallDown} onDoorDown={(d) => { setDoorId(d.id); setRoomId(null); }} />
             </div>
@@ -740,6 +891,28 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           <Tray pallets={tray} selId={selId} placing={placing} onDown={trayDown} onPick={(p) => { setSelId(p.id); setSpot(null); setPlacing(p.id); }} />
         </div>
       </div>
+      {delAsk && delTargets.length > 0 && (() => {
+        const n = delTargets.length, one = n === 1;
+        const units = delTargets.reduce((a, p) => a + p.pairs, 0), boxes = delTargets.reduce((a, p) => a + p.boxes, 0);
+        const names = delTargets.slice(0, 6).map((p) => palletLabel(p)).join(", ") + (n > 6 ? ` and ${n - 6} more` : "");
+        return (
+          <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] bg-black/25 backdrop-blur-[3px]" onClick={() => { if (!delBusy) setDelAsk(false); }}>
+            <div role="dialog" aria-modal="true" aria-label={`Delete ${n} ${one ? "pallet" : "pallets"}`} className={`${WH_CARD} bg-surface w-[460px] max-w-[calc(100vw-32px)] p-5 shadow-lg`} onClick={(e) => e.stopPropagation()}>
+              <div className="text-[15px] font-semibold text-ink">Delete {n} {one ? "pallet" : "pallets"}?</div>
+              <p className="text-[13px] text-ink-2 mt-2">
+                {units > 0 || boxes > 0
+                  ? `${names} ${one ? "holds" : "hold"} ${units.toLocaleString("en-US")} units in ${boxes} ${boxes === 1 ? "box" : "boxes"}. ${one ? "It comes" : "They come"} off the map and ${one ? "its" : "their"} count comes off the load.`
+                  : `${names} ${one ? "is" : "are"} empty. ${one ? "It comes" : "They come"} off the map.`}
+                {` ${MOD}+Z brings ${one ? "it" : "them"} back.`}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2 mt-4">
+                <button onClick={() => setDelAsk(false)} disabled={delBusy} className={WH_BTN_SECONDARY}>Cancel</button>
+                <button autoFocus onClick={() => { void deletePicked(); }} disabled={delBusy} className={WH_BTN_PRIMARY}>{delBusy ? "Deleting…" : `Delete ${n} ${one ? "pallet" : "pallets"}`}</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {trayDrag && (() => {
         const p = pallets.find((x) => x.id === trayDrag.id);
         return p ? <div className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-md bg-surface ring-1 ring-line shadow-md text-[12px] text-ink" style={{ left: trayDrag.at.x + 14, top: trayDrag.at.y + 14 }}>Pallet {p.number} of {p.load_name}</div> : null;
@@ -751,8 +924,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
 // ---------------------------------------------------------------------------------------
 // The drawing: SVG in feet, so everything is to scale. Strokes and text keep their size in pixels.
 
-function Drawing({ floor, onFloor, selId, focusLoad, editing, placing, ppf, svgW, svgRef, drag, spot, roomId, doorId, rowGhost, onFloorDown, onPalletDown, onPalletPick, onRoomDown, onCornerDown, onWallDown, onDoorDown }: {
-  floor: Floor; onFloor: FloorPallet[]; selId: string | null; focusLoad: string | null; editing: boolean; placing: boolean; ppf: number; svgW: number;
+function Drawing({ floor, onFloor, selId, picked, focusLoad, editing, placing, ppf, svgW, svgRef, drag, spot, roomId, doorId, rowGhost, onFloorDown, onPalletDown, onPalletPick, onRoomDown, onCornerDown, onWallDown, onDoorDown }: {
+  floor: Floor; onFloor: FloorPallet[]; selId: string | null; picked: string[]; focusLoad: string | null; editing: boolean; placing: boolean; ppf: number; svgW: number;
   svgRef: React.RefObject<SVGSVGElement>; drag: Drag | null; spot: Rect | null; roomId: string | null; doorId: string | null;
   rowGhost: ReturnType<typeof rowDraft> | null;
   onFloorDown: (e: React.PointerEvent) => void; onPalletDown: (p: FloorPallet, e: React.PointerEvent) => void; onPalletPick: (p: FloorPallet) => void; onRoomDown: (a: FloorArea, e: React.PointerEvent) => void;
@@ -769,7 +942,18 @@ function Drawing({ floor, onFloor, selId, focusLoad, editing, placing, ppf, svgW
   const seg = (d: FloorDoor): [number, number, number, number] =>
     d.side === "top" ? [d.at, 0, d.at + d.width, 0] : d.side === "bottom" ? [d.at, D, d.at + d.width, D] : d.side === "left" ? [0, d.at, 0, d.at + d.width] : [W, d.at, W, d.at + d.width];
   const band = px(8);
-  const dragged = (id: string): Rect | null => (drag && (drag.kind === "pallet" || drag.kind === "room" || drag.kind === "corner") && drag.id === id ? drag.pos : null);
+  const accent = "rgb(var(--c-accent))";
+  // R-753: while one of several selected pallets is dragged, the others are drawn moving with it.
+  const lead = drag?.kind === "pallet" && drag.moved && picked.length > 1 && picked.includes(drag.id) ? onFloor.find((p) => p.id === drag.id) ?? null : null;
+  const leadAt = lead ? insideRect(lead, W, D) : null;
+  const dragged = (id: string): Rect | null => {
+    if (drag && (drag.kind === "pallet" || drag.kind === "room" || drag.kind === "corner") && drag.id === id) return drag.pos;
+    if (lead && leadAt && drag?.kind === "pallet" && picked.includes(id)) {
+      const q = onFloor.find((p) => p.id === id);
+      if (q) return insideRect({ x: q.x + drag.pos.x - leadAt.x, y: q.y + drag.pos.y - leadAt.y, turned: q.turned }, W, D);
+    }
+    return null;
+  };
 
   return (
     <svg ref={svgRef} viewBox={`0 0 ${W} ${D}`} width={svgW} height={(svgW * D) / W} onPointerDown={onFloorDown}
@@ -828,7 +1012,7 @@ function Drawing({ floor, onFloor, selId, focusLoad, editing, placing, ppf, svgW
               style={{ fill: done ? rgba(col, 0.92) : empty ? "rgb(var(--c-surface))" : rgba(col, 0.22), stroke: rgba(col, 1), strokeWidth: 1.5 }} />
             {fh > 0 && <rect x={r.x} y={r.y + r.d - fh} width={r.w} height={fh} pointerEvents="none" style={{ fill: rgba(col, 0.92) }} />}
             {grid.length > 0 && <path d={grid.join("")} fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" style={{ stroke: "rgb(var(--c-surface) / 0.85)", strokeWidth: 1 }} />}
-            {sel && <rect x={r.x - px(3)} y={r.y - px(3)} width={r.w + px(6)} height={r.d + px(6)} rx={px(4)} fill="none" vectorEffect="non-scaling-stroke" style={{ stroke: ink, strokeWidth: 2.5 }} />}
+            {(sel || picked.includes(p.id)) && <rect x={r.x - px(3)} y={r.y - px(3)} width={r.w + px(6)} height={r.d + px(6)} rx={px(4)} fill="none" vectorEffect="non-scaling-stroke" style={{ stroke: picked.includes(p.id) ? accent : ink, strokeWidth: 2.5 }} />}
             {big && (
               <text x={r.x + r.w / 2} y={r.y + r.d / 2 - (sub ? px(6) : 0)} textAnchor="middle" dominantBaseline="central" style={{ ...tx, fontSize: px(12) }}>{palletLabel(p)}</text>
             )}
@@ -847,6 +1031,10 @@ function Drawing({ floor, onFloor, selId, focusLoad, editing, placing, ppf, svgW
         </g>
       ))}
 
+      {drag?.kind === "box" && drag.moved && (
+        <rect x={Math.min(drag.a.x, drag.b.x)} y={Math.min(drag.a.y, drag.b.y)} width={Math.abs(drag.b.x - drag.a.x)} height={Math.abs(drag.b.y - drag.a.y)} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" pointerEvents="none"
+          style={{ fill: "rgb(var(--c-accent) / 0.10)", stroke: accent, strokeWidth: 1.5 }} />
+      )}
       {spot && (
         <rect x={spot.x} y={spot.y} width={spot.w} height={spot.d} rx={px(2)} fill="none" strokeDasharray="5 3" vectorEffect="non-scaling-stroke" pointerEvents="none" style={{ stroke: ink, strokeWidth: 1.5 }} />
       )}

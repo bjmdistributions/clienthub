@@ -2,7 +2,7 @@
 //! server's twin is clienthub-api `src/routes/count_import.rs`; the rules are `count_core.rs`, byte-identical in both.
 //! Every write goes through `warehouse_loads::write`, which records it for sync.
 use crate::case_core::{self as cc, Case, CaseLine, LoadLine, SizeQty};
-use crate::count_core::{self as core, Allot, BoxPlan, LineRef, Plan, PlannedBox, Product, StockBox, StockLot, Target, TargetPallet};
+use crate::count_core::{self as core, Allot, BoxPlan, LineRef, OnLoad, Plan, PlannedBox, Product, StockBox, StockLot, Target, TargetPallet};
 use crate::db::pool;
 use crate::warehouse_loads::{cases, load, now, outs, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, write, LoadRow};
 use serde_json::{json, Map, Value};
@@ -70,6 +70,21 @@ fn targets(conn: &rusqlite::Connection, here: &str) -> Result<Vec<Target>, Strin
     Ok(out)
 }
 
+/// R-751: every box and loose row on a load as the choice (adjust, replace, add) needs it, in the order of `have`.
+fn on_load(conn: &rusqlite::Connection, load_id: &str, have: &[Case]) -> Result<Vec<OnLoad>, String> {
+    let taken: Vec<String> = outs(conn, load_id)?.iter().flat_map(|o| o.takes.iter().map(|t| t.case_id.clone())).collect();
+    Ok(have
+        .iter()
+        .map(|c| OnLoad {
+            pallet: c.pallet,
+            number: c.number,
+            loose: c.is_loose(),
+            held: taken.contains(&c.id),
+            contents: c.contents.iter().map(|x| (x.line_id.clone(), x.pairs)).collect(),
+        })
+        .collect())
+}
+
 /// "Two pallets on the sheet go on Load 2, pallet 3. Choose another pallet for one."
 fn clash_words(targets: &[Target], (load_id, to): (String, i64)) -> String {
     let name = targets.iter().find(|t| t.id == load_id).map(|t| t.name.clone()).unwrap_or_else(|| "one load".into());
@@ -125,41 +140,75 @@ fn allotted(conn: &rusqlite::Connection, here: &str, r: &core::CountRead, allot:
 
 /// What a sheet holds and what saving it would do. Nothing is saved. R-716: each pallet of the sheet with the load and
 /// pallet it goes on (`allot`; a pallet given a load and no pallet is given one), every load it can go on, and the
-/// pallets brought in before that would move.
+/// pallets brought in before that would move. R-751: `mode` is what the sheet does to the count already there (adjust,
+/// replace, add); `against` is each load's lines with what the order expected, counted before, on the sheet and after.
 #[tauri::command]
-pub async fn count_read(load_id: String, rows: Vec<Vec<String>>, allot: Option<Vec<Allot>>) -> Result<Value, String> {
+pub async fn count_read(load_id: String, rows: Vec<Vec<String>>, allot: Option<Vec<Allot>>, mode: Option<String>) -> Result<Value, String> {
+    let mode = core::clean_mode(mode.as_deref());
     let conn = pool().get().map_err(|e| e.to_string())?;
     received(&conn, &load_id)?;
     let r = core::read_count(&rows);
     let (targets, a, by) = allotted(&conn, &load_id, &r, allot.as_deref())?;
-    let (mut new_lines, mut replaces, mut moves) = (0, 0, 0);
+    let (mut new_lines, mut replaces, mut moves, mut removes, mut kept) = (0, 0, 0, 0, 0);
     let mut clash = String::new();
+    let mut against: Vec<Value> = Vec::new();
     match by {
         Err(e) => clash = e,
         Ok(by) => {
             for (lid, boxes) in by {
                 let l = received(&conn, &lid)?;
-                let plan = core::plan_boxes(&boxes, &line_refs(&l.lines));
+                let mut plan = core::plan_boxes(&boxes, &line_refs(&l.lines));
                 let have = cases(&conn, &lid)?;
+                let on = on_load(&conn, &lid, &have)?;
+                if mode == core::ADD {
+                    core::number_after(&mut plan.boxes, &on);
+                }
                 new_lines += plan.new_lines.len();
                 replaces += plan
                     .boxes
                     .iter()
                     .filter(|b| have.iter().any(|c| c.pallet == b.pallet && c.number == b.number && !c.is_loose() && !c.contents.is_empty()))
                     .count();
-                moves += moved(&conn, &lid, &plan, &have)?.len();
+                let mv = if mode == core::ADD { Vec::new() } else { moved(&conn, &lid, &plan, &have)? };
+                moves += mv.len();
+                let mut gone = core::left_out(mode, &plan.boxes, &on);
+                removes += gone.len();
+                if mode == core::REPLACE {
+                    kept += on
+                        .iter()
+                        .filter(|o| o.held && !o.contents.is_empty() && (o.loose || !plan.boxes.iter().any(|b| b.pallet == o.pallet && b.number == o.number)))
+                        .count();
+                }
+                gone.extend(have.iter().enumerate().filter(|(_, c)| mv.iter().any(|m| m.1.contains(&c.id))).map(|(i, _)| i));
+                let counts = core::line_counts(&plan.boxes, &on, &gone);
+                // The load's lines in their own order, then the ones the sheet adds.
+                let rows: Vec<Value> = l
+                    .lines
+                    .iter()
+                    .map(|x| (x.id.clone(), x.style.clone(), x.sizes.iter().map(|s| s.qty).sum::<i64>()))
+                    .chain(plan.new_lines.iter().map(|n| (n.id.clone(), n.what.clone(), 0)))
+                    .filter_map(|(id, what, expected)| {
+                        let c = counts.iter().find(|c| c.line_id == id);
+                        let (before, sheet, after) = c.map(|c| (c.before, c.sheet, c.after)).unwrap_or((0, 0, 0));
+                        (expected != 0 || before != 0 || sheet != 0).then(|| json!({ "what": what, "expected": expected, "before": before, "sheet": sheet, "after": after }))
+                    })
+                    .collect();
+                against.push(json!({ "id": lid, "name": l.head.name, "lines": rows }));
             }
         }
     }
-    Ok(json!({ "read": r, "new_lines": new_lines, "replaces": replaces, "allot": a, "loads": targets, "clash": clash, "moves": moves }))
+    Ok(json!({ "read": r, "new_lines": new_lines, "replaces": replaces, "allot": a, "loads": targets, "clash": clash, "moves": moves, "mode": mode, "removes": removes, "kept": kept, "against": against }))
 }
 
 /// The sheet's boxes on the loads and pallets chosen for them (R-716; with no choices, all on this load by the sheet's
 /// numbers). A box the sheet names takes the sheet's count; a box it does not name is left as it is. An item not on the
 /// order gets a line of its own; a pallet the load lacks is added. A pallet brought in before onto another pallet off
-/// the map has its boxes moved, so nothing is counted twice.
+/// the map has its boxes moved, so nothing is counted twice. R-751: with `mode` replace, what was counted before and the
+/// sheet does not name comes off the load (archived, never deleted; a box an invoice took from stays); with add, the
+/// sheet's boxes go on after the boxes already there.
 #[tauri::command]
-pub async fn count_boxes(load_id: String, rows: Vec<Vec<String>>, allot: Option<Vec<Allot>>) -> Result<Value, String> {
+pub async fn count_boxes(load_id: String, rows: Vec<Vec<String>>, allot: Option<Vec<Allot>>, mode: Option<String>) -> Result<Value, String> {
+    let mode = core::clean_mode(mode.as_deref());
     let r = core::read_count(&rows);
     if r.boxes.is_empty() {
         return Err("The sheet has no boxes with a count in them.".into());
@@ -174,25 +223,36 @@ pub async fn count_boxes(load_id: String, rows: Vec<Vec<String>>, allot: Option<
         return Err("Choose a load for at least one pallet.".into());
     }
     let t = now();
-    let mut sum = [0usize; 6];
+    let mut sum = [0usize; 7];
     let mut loads: Vec<Value> = Vec::new();
     for (lid, boxes) in &by {
         let l = received(&conn, lid)?;
-        let n = put_boxes(&conn, &l, boxes, &t)?;
+        let n = put_boxes(&conn, &l, boxes, &t, mode)?;
         for (s, x) in sum.iter_mut().zip(n) {
             *s += x;
         }
         loads.push(json!({ "id": lid, "name": l.head.name }));
     }
-    let [made, changed, same, pallets_made, lines_added, moved] = sum;
-    Ok(json!({ "made": made, "changed": changed, "same": same, "pallets_made": pallets_made, "lines_added": lines_added, "moved": moved, "loads": loads }))
+    let [made, changed, same, pallets_made, lines_added, moved, removed] = sum;
+    Ok(json!({ "made": made, "changed": changed, "same": same, "pallets_made": pallets_made, "lines_added": lines_added, "moved": moved, "removed": removed, "loads": loads }))
 }
 
-/// One load's share of the sheet on its boxes: (made, changed, same, pallets made, lines added, pallets moved).
-fn put_boxes(conn: &rusqlite::Connection, l: &LoadRow, boxes: &[core::CountBox], t: &str) -> Result<[usize; 6], String> {
+/// One load's share of the sheet on its boxes: (made, changed, same, pallets made, lines added, pallets moved, rows
+/// taken off by replace).
+fn put_boxes(conn: &rusqlite::Connection, l: &LoadRow, boxes: &[core::CountBox], t: &str, mode: &str) -> Result<[usize; 7], String> {
     let load_id = l.head.id.clone();
     let (mut made, mut changed, mut same, mut pallets_made) = (0, 0, 0, 0);
-    let plan = core::plan_boxes(boxes, &line_refs(&l.lines));
+    let mut plan = core::plan_boxes(boxes, &line_refs(&l.lines));
+    {
+        // R-751: add numbers the sheet's boxes after the ones there, before anything is written.
+        let have = cases(conn, &load_id)?;
+        if mode == core::ADD {
+            core::number_after(&mut plan.boxes, &on_load(conn, &load_id, &have)?);
+            if plan.boxes.iter().any(|b| b.number > core::MAX_BOX) {
+                return Err(format!("A pallet holds at most {} boxes.", core::MAX_BOX));
+            }
+        }
+    }
     if !plan.new_lines.is_empty() {
         let mut lines = l.lines.clone();
         for nl in &plan.new_lines {
@@ -211,8 +271,10 @@ fn put_boxes(conn: &rusqlite::Connection, l: &LoadRow, boxes: &[core::CountBox],
         write(conn, LOADS, &load_id, cols, false)?;
     }
     let mut have: Vec<Case> = cases(conn, &load_id)?;
+    // R-751: replace takes off what the sheet does not name.
+    let dropped: Vec<String> = core::left_out(mode, &plan.boxes, &on_load(conn, &load_id, &have)?).into_iter().map(|i| have[i].id.clone()).collect();
     // R-716: what was brought in before onto a pallet off the map comes off it.
-    let moves = moved(conn, &load_id, &plan, &have)?;
+    let moves = if mode == core::ADD { Vec::new() } else { moved(conn, &load_id, &plan, &have)? };
     for (p, ids) in &moves {
         for id in ids {
             let mut cols = Map::new();
@@ -229,6 +291,18 @@ fn put_boxes(conn: &rusqlite::Connection, l: &LoadRow, boxes: &[core::CountBox],
         }
         have.retain(|c| !ids.contains(&c.id));
     }
+    let mut removed = 0;
+    for id in &dropped {
+        if !have.iter().any(|c| &c.id == id) {
+            continue;
+        }
+        let mut cols = Map::new();
+        cols.insert("archived".into(), json!(1));
+        cols.insert("updated_at".into(), json!(t));
+        write(conn, CASES, id, cols, false)?;
+        removed += 1;
+    }
+    have.retain(|c| !dropped.contains(&c.id));
     let records = pallet_records(conn, &load_id)?;
     let mut pallets: Vec<i64> = plan.boxes.iter().map(|b| b.pallet).collect();
     pallets.sort();
@@ -277,7 +351,7 @@ fn put_boxes(conn: &rusqlite::Connection, l: &LoadRow, boxes: &[core::CountBox],
             }
         }
     }
-    Ok([made, changed, same, pallets_made, plan.new_lines.len(), moves.len()])
+    Ok([made, changed, same, pallets_made, plan.new_lines.len(), moves.len(), removed])
 }
 
 struct CountLot {
@@ -631,7 +705,7 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|c| c.to_string()).collect())
             .collect();
-        let r = count_read("ld_a".into(), sheet.clone(), None).await.unwrap();
+        let r = count_read("ld_a".into(), sheet.clone(), None, None).await.unwrap();
         let a: Vec<Allot> = serde_json::from_value(r["allot"].clone()).unwrap();
         assert_eq!(a.iter().map(|x| (x.part, x.pallet, x.load_id.as_str(), x.to)).collect::<Vec<_>>(), vec![(1, 1, "ld_a", 7), (1, 2, "ld_a", 2), (2, 1, "", 0)]);
         assert_eq!(r["moves"].as_i64(), Some(1), "{r}");
@@ -639,12 +713,12 @@ mod tests {
         // Two of the sheet's pallets on one pallet: said, not saved.
         let mut both = a.clone();
         both[1].to = 7;
-        let r2 = count_read("ld_a".into(), sheet.clone(), Some(both)).await.unwrap();
+        let r2 = count_read("ld_a".into(), sheet.clone(), Some(both), None).await.unwrap();
         assert_eq!(r2["clash"].as_str().unwrap(), "Two pallets on the sheet go on Invented load A, pallet 7. Choose another pallet for one.");
 
         let mut a = a;
         a[2].load_id = "ld_b".into();
-        let s = count_boxes("ld_a".into(), sheet, Some(a)).await.unwrap();
+        let s = count_boxes("ld_a".into(), sheet, Some(a), None).await.unwrap();
         assert_eq!((s["made"].as_i64(), s["moved"].as_i64(), s["loads"].as_array().unwrap().len()), (Some(3), Some(1), 2), "{s}");
         {
             let conn = pool().get().unwrap();

@@ -319,6 +319,7 @@ export default function WarehouseView() {
           else if (d.buy.item_id) { pickView("products"); setOpenId(d.buy.item_id); }
         }}
         onShowPallets={(loadId) => showOnFloor({ kind: "show", palletId: `pal-${loadId}-1` })}
+        onSendPallets={(loadId) => showOnFloor({ kind: "send", loadId })}
         onAddManifest={(b) => { pickView("deliveries"); addManifestFor(b); }} onFloor={showOnFloor} />
       : view === "stock" ? <WarehouseStock />
       : view === "deliveries" ? <WarehouseDeliveries dropped={dropped} onDropUsed={() => setDropped(null)} onImport={pickSheet} onAsStock={asStock} onImportEnded={importEnded} open={deliveryReq} onOpenUsed={deliveryUsed} onFloor={showOnFloor}

@@ -685,3 +685,63 @@ mod tests {
         assert_eq!(s, FloorShape::default());
     }
 }
+
+// R-752: Send the pallets to the floor. Where pallets that wait off the map can stand without being measured in.
+
+/// Where `count` pallets can stand on a building without sharing floor with anything in `taken` (the pallets and the
+/// rooms already there): along the top wall first, left to right, then the next line down, half a foot apart and half a
+/// foot off the walls. Refused, saying how many fit, when there is not room for all of them.
+pub fn free_spots(width: f64, depth: f64, taken: &[Rect], count: usize) -> Result<Vec<(f64, f64)>, String> {
+    const GAP: f64 = 0.5;
+    const E: f64 = 0.005;
+    let (w, d) = footprint(false);
+    let mut out = Vec::new();
+    let mut y = GAP;
+    while y + d <= depth - GAP + E && out.len() < count {
+        let mut x = GAP;
+        while x + w <= width - GAP + E && out.len() < count {
+            let r = Rect { x, y, w, d };
+            if !taken.iter().any(|t| overlaps(r, *t)) {
+                out.push((feet(x), feet(y)));
+            }
+            x += w + GAP;
+        }
+        y += d + GAP;
+    }
+    if out.len() < count {
+        return Err(format!(
+            "There is room on this building for {} of the {count} pallets. Move some pallets or add a building, then send them again.",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod r752 {
+    use super::*;
+
+    #[test]
+    fn sent_pallets_stand_clear_of_what_is_there() {
+        // A 20 by 12 ft building with one pallet in the top-left corner.
+        let there = [pallet_rect(0.5, 0.5, false)];
+        let spots = free_spots(20.0, 12.0, &there, 3).unwrap();
+        assert_eq!(spots.len(), 3);
+        for (x, y) in &spots {
+            let r = pallet_rect(*x, *y, false);
+            assert!(!overlaps(r, there[0]), "a sent pallet never lands on one already there");
+            assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 20.0 && r.y + r.d <= 12.0, "and stays inside the walls");
+        }
+        for (i, a) in spots.iter().enumerate() {
+            for b in &spots[i + 1..] {
+                assert!(!overlaps(pallet_rect(a.0, a.1, false), pallet_rect(b.0, b.1, false)));
+            }
+        }
+    }
+
+    #[test]
+    fn no_room_says_how_many_fit() {
+        let e = free_spots(10.0, 10.0, &[], 9).unwrap_err();
+        assert!(e.starts_with("There is room on this building for 4 of the 9 pallets."), "{e}");
+    }
+}

@@ -10,7 +10,7 @@
 use crate::case_core;
 use crate::db::pool;
 use crate::floor_core::{self as core, FloorPallet, FloorShape};
-use crate::warehouse_loads::{cases, floor_pallets, load, now, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, put_spot, write, Spot};
+use crate::warehouse_loads::{cases, floor_pallets, load, now, outs, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, put_spot, write, Spot};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -45,6 +45,9 @@ pub struct FloorList {
     pub floors: Vec<Floor>,
     /// Every pallet of every delivery that is not removed, placed or not.
     pub pallets: Vec<FloorPallet>,
+    /// R-753: the boxes and loose rows a delete just took off, for its Undo. Empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,7 +103,7 @@ pub async fn list_warehouse_floors() -> Result<FloorList, String> {
 fn listed(conn: &rusqlite::Connection, floors: Vec<Floor>) -> Result<FloorList, String> {
     let clears: Vec<core::Cleared> = floors.iter().filter(|f| !f.archived).filter_map(|f| f.clear.clone()).collect();
     let pallets = floor_pallets(conn)?.into_iter().filter(|p| !core::hidden_by(&clears, p)).collect();
-    Ok(FloorList { floors, pallets })
+    Ok(FloorList { floors, pallets, removed: Vec::new() })
 }
 
 /// R-648: Clear inventory. Every pallet standing on this building, and every pallet waiting off every plan, comes off
@@ -250,8 +253,8 @@ fn row_members(stood: &[(String, String, i64, String)], name: &str) -> Vec<(i64,
 
 /// Draw a row of a delivery's pallets, empty, exactly where it was measured: `count` pallets from the
 /// first one's corner (`x`, `y` feet from the left and top walls), along the top wall (`across`) or
-/// down the side, `gap` feet apart. The delivery's open, empty pallets that stand on no floor plan go
-/// first (pallet 1 waiting for the truck), then new ones are started. Each is named by its place in
+/// down the side, `gap` feet apart. The delivery's open pallets that stand on no floor plan go first
+/// (R-750: the ones holding something, then the empty ones), then new ones are started. Each is named by its place in
 /// the row, after the last already in it on this building. A row past a wall is refused, saying why.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -286,7 +289,17 @@ pub async fn draw_pallet_row(floor_id: String, load_id: String, name: Option<Str
             .prepare("SELECT COALESCE(number,0), COALESCE(floor_id,'') FROM warehouse_load_pallets WHERE load_id = ?1 AND COALESCE(archived,0) = 0 AND COALESCE(closed,0) = 0 ORDER BY number")
             .map_err(|e| e.to_string())?;
         let all: Vec<(i64, String)> = stmt.query_map([&load_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.filter_map(|r| r.ok()).collect();
-        all.into_iter().filter(|(n, fl)| !live.contains(fl) && !have.iter().any(|c| c.pallet == *n)).map(|(n, _)| n).collect()
+        // R-750: the ones holding something go first (a count brought in waits off the map with its boxes on it), then
+        // the empty ones, each lowest number first. Before, a pallet with boxes was passed over and a new empty one drawn.
+        let mut off: Vec<i64> = all.into_iter().filter(|(_, fl)| !live.contains(fl)).map(|(n, _)| n).collect();
+        // A pallet that exists only through the boxes on it (no row of its own yet) waits too.
+        for c in have.iter().filter(|c| c.pallet > 0) {
+            if !off.contains(&c.pallet) && !records.iter().any(|r| r.number == c.pallet) {
+                off.push(c.pallet);
+            }
+        }
+        off.sort_by_key(|n| (!have.iter().any(|c| c.pallet == *n), *n));
+        off
     };
     let mut waiting = waiting.into_iter();
     let t = now();
@@ -403,6 +416,127 @@ pub async fn move_onto_pallet(load_id: String, from: i64, to: i64) -> Result<Flo
         cols.insert("archived".into(), json!(1));
         cols.insert("updated_at".into(), json!(t));
         write(&conn, PALLETS, &pid, cols, false)?;
+    }
+    listed(&conn, all_floors(&conn)?)
+}
+
+/// R-752: Send the pallets to the floor. Every pallet of this load that stands on no floor plan, with whatever is on
+/// it, is put on the building where there is room (`floor_core::free_spots`), named as a new row, so a counted load
+/// shows on the map without each pallet being measured in. He then drags them where they really stand. The server's
+/// twin is `POST /api/warehouse/loads/:id/to-floor`.
+#[tauri::command]
+pub async fn send_pallets_to_floor(load_id: String, floor_id: Option<String>) -> Result<FloorList, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let l = load(&conn, load_id.trim())?;
+    if l.head.archived {
+        return Err("This delivery was removed. Bring it back first.".into());
+    }
+    let load_id = l.head.id.clone();
+    let floors = all_floors(&conn)?;
+    let live: Vec<&Floor> = floors.iter().filter(|f| !f.archived).collect();
+    let f = match floor_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => live_floor(&conn, id)?,
+        None => (*live.first().ok_or("Draw your building on the Map first, then send the pallets.")?).clone(),
+    };
+    let have = cases(&conn, &load_id)?;
+    let records = pallet_records(&conn, &load_id)?;
+    let spots = pallet_spots(&conn, &load_id)?;
+    let mut waiting: Vec<i64> = records.iter().map(|r| r.number).chain(have.iter().map(|c| c.pallet)).filter(|n| *n > 0).collect();
+    waiting.sort();
+    waiting.dedup();
+    waiting.retain(|n| !spots.get(n).is_some_and(|s| live.iter().any(|f| f.id == s.0)));
+    if waiting.is_empty() {
+        return Err("Every pallet of this load is already on the map.".into());
+    }
+    let mut taken: Vec<core::Rect> = floor_pallets(&conn)?.iter().filter(|p| p.floor_id == f.id).map(|p| core::pallet_rect(p.x, p.y, p.turned)).collect();
+    taken.extend(f.shape.areas.iter().map(core::area_rect));
+    let free = core::free_spots(f.width, f.depth, &taken, waiting.len())?;
+    let stood = stood_on(&conn, &f.id)?;
+    let used: Vec<String> = stood.iter().filter_map(|p| core::row_of(&p.3).map(|(n, _)| n)).collect();
+    let name = core::next_row_name(&used);
+    let t = now();
+    for (k, (number, (x, y))) in waiting.into_iter().zip(free).enumerate() {
+        let pid = case_core::pallet_id(&load_id, number);
+        let exists = pallet_row_exists(&conn, &pid);
+        let mut cols = if exists { Map::new() } else { pallet_cols(&load_id, number, &t) };
+        cols.insert("location".into(), json!(format!("{name}{}", k + 1)));
+        put_spot(&mut cols, &Spot { floor_id: f.id.clone(), x, y, turned: false });
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, PALLETS, &pid, cols, !exists)?;
+    }
+    listed(&conn, all_floors(&conn)?)
+}
+
+/// R-753: Delete on the map. Each pallet named (by its id) comes off the map with everything on it, so its count comes
+/// off its load. Archived, never deleted: the answer lists the boxes and loose rows that went (`removed`), and
+/// `restore_pallets` puts the pallets and exactly those rows back. A pallet an invoice took units from is refused,
+/// naming it, and then nothing is removed. The server's twin is `POST /api/warehouse/pallets/remove`.
+#[tauri::command]
+pub async fn remove_pallets(pallets: Vec<String>) -> Result<FloorList, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let all = floor_pallets(&conn)?;
+    let chosen: Vec<&FloorPallet> = all.iter().filter(|p| pallets.contains(&p.id)).collect();
+    if chosen.is_empty() {
+        return Err("Select the pallets to delete first.".into());
+    }
+    let mut gone: Vec<String> = Vec::new();
+    for p in &chosen {
+        let taken: Vec<String> = outs(&conn, &p.load_id)?.iter().flat_map(|o| o.takes.iter().map(|t| t.case_id.clone())).collect();
+        let on: Vec<String> = cases(&conn, &p.load_id)?.into_iter().filter(|c| c.pallet == p.number).map(|c| c.id).collect();
+        if on.iter().any(|id| taken.contains(id)) {
+            let label = case_core::pallet_label(&p.location, p.number);
+            return Err(format!("{label} of {} has units an invoice took from it, so it stays. Leave it out, or put those units back first.", p.load_name));
+        }
+        gone.extend(on);
+    }
+    let t = now();
+    for id in &gone {
+        let mut cols = Map::new();
+        cols.insert("archived".into(), json!(1));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, CASES, id, cols, false)?;
+    }
+    for p in &chosen {
+        if pallet_row_exists(&conn, &p.id) {
+            let mut cols = Map::new();
+            cols.insert("archived".into(), json!(1));
+            cols.insert("updated_at".into(), json!(t));
+            write(&conn, PALLETS, &p.id, cols, false)?;
+        }
+    }
+    let mut out = listed(&conn, all_floors(&conn)?)?;
+    out.removed = gone;
+    Ok(out)
+}
+
+/// R-754: Undo a delete. The pallets come back where they stood, and the boxes and loose rows that delete took off
+/// (`cases`, from its answer) come back onto them. A row that is not on one of these pallets is left alone. The
+/// server's twin is `POST /api/warehouse/pallets/restore`.
+#[tauri::command]
+pub async fn restore_pallets(pallets: Vec<String>, cases: Vec<String>) -> Result<FloorList, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let t = now();
+    for pid in &pallets {
+        if !pallet_row_exists(&conn, pid) {
+            continue;
+        }
+        let mut cols = Map::new();
+        cols.insert("archived".into(), json!(0));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, PALLETS, pid, cols, false)?;
+    }
+    for id in &cases {
+        let on: Option<(String, i64)> = conn
+            .query_row("SELECT load_id, COALESCE(pallet,0) FROM warehouse_cases WHERE id = ?1 AND COALESCE(archived,0) = 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok();
+        let Some((load_id, number)) = on else { continue };
+        if !pallets.contains(&case_core::pallet_id(&load_id, number)) {
+            continue;
+        }
+        let mut cols = Map::new();
+        cols.insert("archived".into(), json!(0));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, CASES, id, cols, false)?;
     }
     listed(&conn, all_floors(&conn)?)
 }

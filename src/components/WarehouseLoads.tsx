@@ -21,11 +21,13 @@ import { toast } from "./Toast";
 import WhatnotImport from "./WhatnotImport";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
-export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManifest, onFloor }: {
+export default function WarehouseLoads({ onOpenStock, onShowPallets, onSendPallets, onAddManifest, onFloor }: {
   /** A load whose stock is an older product or delivery opens it there. */
   onOpenStock: (d: BuyDetail) => void;
   /** A load on pallets shows them on the map. */
   onShowPallets: (loadId: string) => void;
+  /** R-752: send a load's waiting pallets to the floor. */
+  onSendPallets?: (loadId: string) => void;
   /** Import a load's manifest box by box (Older stock, Deliveries). */
   onAddManifest: (b: { id: string; name: string }) => void;
   /** R-711: a pallet being counted box by box shown or placed on the map. */
@@ -78,7 +80,7 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onAddManife
     return (
       <div className="space-y-4">
         <Back onClick={() => { setOpen(null); load(); }} />
-        <PurchasePanel buyId={open} onChanged={load} onRemoved={() => { setOpen(null); load(); }} onOpenWarehouse={onOpenStock} onShowPallets={onShowPallets} onAddManifest={onAddManifest} onCountBoxes={setBoxes} />
+        <PurchasePanel buyId={open} onChanged={load} onRemoved={() => { setOpen(null); load(); }} onOpenWarehouse={onOpenStock} onShowPallets={onShowPallets} onSendPallets={onSendPallets} onAddManifest={onAddManifest} onCountBoxes={setBoxes} />
       </div>
     );
   }

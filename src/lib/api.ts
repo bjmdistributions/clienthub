@@ -4512,11 +4512,19 @@ export interface CountRead { layout: string; boxes: CountBox[]; pallets: CountPa
 export interface CountAllot { part: number; pallet: number; load_id: string; to: number }
 /** R-716: a load a sheet's pallet can go on, with its pallets and which stand on the map. */
 export interface CountTarget { id: string; name: string; pallets: { number: number; location: string; on_map: boolean; boxes: number }[] }
+/** R-751: what a sheet does to the count already on the load. Adjust: only the boxes it names change. Replace: it
+ *  becomes the count. Add: its boxes go on after the ones there. */
+export type CountMode = "adjust" | "replace" | "add";
+/** R-751: one line of a load, with what the order expected, what was counted before, the sheet, and the count after. */
+export interface CountAgainstLine { what: string; expected: number; before: number; sheet: number; after: number }
 export interface CountReadAnswer {
   read: CountRead; new_lines: number; replaces: number;
   allot: CountAllot[]; loads: CountTarget[]; clash: string; moves: number;
+  /** R-751: the choice as the rules read it; boxes Replace takes off, boxes it keeps because an invoice took from them. */
+  mode: CountMode; removes: number; kept: number;
+  against: { id: string; name: string; lines: CountAgainstLine[] }[];
 }
-export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number; moved: number; loads: { id: string; name: string }[] }
+export interface CountBoxesAnswer { made: number; changed: number; same: number; pallets_made: number; lines_added: number; moved: number; removed: number; loads: { id: string; name: string }[] }
 export interface CountPlan { joins: Record<string, string>; names: Record<string, string> }
 export interface CountProduct {
   key: string; name: string; members: string[]; options: string[];
@@ -4795,8 +4803,8 @@ export const api = {
   /** R-711: a load's pallets (`buy_id`) take that load's order as their lines, to be counted box by box. Answers with the lines. */
   syncOrderLines: (loadId: string) => invoke<LoadDetail>("sync_order_lines", { loadId }),
   // R-714: a pallet count into a load's boxes and Inventory, and Warehouse > Stock.
-  countRead: (loadId: string, rows: string[][], allot?: CountAllot[]) => invoke<CountReadAnswer>("count_read", { loadId, rows, allot: allot ?? null }),
-  countBoxes: (loadId: string, rows: string[][], allot: CountAllot[]) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows, allot }),
+  countRead: (loadId: string, rows: string[][], allot?: CountAllot[], mode?: CountMode) => invoke<CountReadAnswer>("count_read", { loadId, rows, allot: allot ?? null, mode: mode ?? null }),
+  countBoxes: (loadId: string, rows: string[][], allot: CountAllot[], mode?: CountMode) => invoke<CountBoxesAnswer>("count_boxes", { loadId, rows, allot, mode: mode ?? null }),
   countProducts: (loadId: string, plan: CountPlan) => invoke<CountProductsAnswer>("count_products", { loadId, plan }),
   countInventory: (loadId: string, plan: CountPlan, leaveOut: string[], newKeys: string[]) =>
     invoke<CountInventoryAnswer>("count_inventory", { loadId, plan, leaveOut, new: newKeys }),
@@ -4829,6 +4837,12 @@ export const api = {
     invoke<FloorList>("change_pallet_row", { floorId, name, x: patch.x ?? null, y: patch.y ?? null, across: patch.across ?? null, turned: patch.turned ?? null, gap: patch.gap ?? null, remove: patch.remove ?? null }),
   /** R-725: everything on a delivery's pallet goes onto one of its empty pallets on a floor plan; answers the whole floor plan. */
   moveOntoPallet: (loadId: string, from: number, to: number) => invoke<FloorList>("move_onto_pallet", { loadId, from, to }),
+  /** R-752: every pallet of the load that waits off the map goes onto the floor where there is room. */
+  sendPalletsToFloor: (loadId: string, floorId?: string) => invoke<FloorList>("send_pallets_to_floor", { loadId, floorId: floorId ?? null }),
+  /** R-753: pallets (by id) come off the map with what is on them; `removed` in the answer is what Undo sends back. */
+  removePallets: (pallets: string[]) => invoke<FloorList>("remove_pallets", { pallets }),
+  /** R-754: undo a delete: the pallets and exactly the boxes it took off come back. */
+  restorePallets: (pallets: string[], cases: string[]) => invoke<FloorList>("restore_pallets", { pallets, cases }),
   /** R-535: start the next pallet, empty. R-550: with a `place` it starts standing on that floor plan; the answer names it as `started`. */
   startLoadPallet: (loadId: string, place?: PalletSpot) => invoke<LoadDetail>("start_load_pallet", { loadId, place: place ?? null }),
   /** R-535: where a pallet stands, its note, full or not; startNext also starts the next pallet. R-550: floorId, x, y and turned place it on a floor plan (all four together), floorId "" takes it off. */
