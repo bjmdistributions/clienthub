@@ -2955,4 +2955,12 @@ const MIGRATIONS: &[(u32, &str)] = &[
         ALTER TABLE warehouse_buys ADD COLUMN sold_out_at TEXT NOT NULL DEFAULT '';
         "#,
     ),
+    (
+        132,
+        // R-770: the status an invoice had before its linked bank payments marked it paid ('' when they did not), so
+        // it can go back if they are taken off (`paid_by_link.rs`). Synced; the server's sync.rs ALTER list adds it.
+        r#"
+        ALTER TABLE invoices ADD COLUMN paid_by_link TEXT NOT NULL DEFAULT '';
+        "#,
+    ),
 ];

@@ -12,6 +12,7 @@ mod personal;
 mod ein_lock;
 mod bank_flags;
 mod carrier_paid;
+mod paid_by_link;
 mod bank_near_dup;
 mod bank_learn;
 mod bank_import;
@@ -442,6 +443,24 @@ fn main() {
                 tracing::warn!("netsync init failed: {}", e);
             }
             netsync::spawn_loop(app.handle().clone());
+
+            // R-770: every minute, an invoice whose linked bank payments cover it is marked paid, and one they no longer
+            // cover goes back. Links made on the phone arrive by sync, so a timer catches them; a link made here settles
+            // at once (allocate_bank_txn, remove_bank_allocation).
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    match paid_by_link::settle_all() {
+                        Ok((p, b)) if p + b > 0 => tracing::info!("paid by link: {} marked paid, {} put back", p, b),
+                        Err(e) => tracing::warn!("paid by link failed: {}", e),
+                        _ => {}
+                    }
+                }
+            });
+
 
             // AppHandle is Send + Clone — safe to move into async spawns.
             // tauri::App is NOT Send and must never be captured in a spawn.

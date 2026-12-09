@@ -3785,6 +3785,10 @@ pub async fn delete_invoice(id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn mark_overdue_invoices() -> Result<u32, String> {
+    // R-770: an invoice its linked bank payments cover is paid before the sweep looks, so it never turns overdue.
+    if let Err(e) = crate::paid_by_link::settle_all() {
+        tracing::warn!("mark_overdue: paid by link failed: {}", e);
+    }
     let conn = pool().get().map_err(|e| e.to_string())?;
     // R-159: `date('now')` is UTC, which is already tomorrow from 6/7pm Central —
     // invoices flipped overdue up to six hours early. Anchor the sweep on Central.
@@ -4166,11 +4170,13 @@ pub async fn mark_invoice_paid(
     cols.insert("paid_at".into(), Value::String(paid_date.clone()));
     cols.insert("payment_method_label".into(), Value::String(method.clone()));
     cols.insert("payment_reference".into(), Value::String(reference.clone()));
+    // R-770: paid by hand, so taking a bank link off later never puts it back.
+    cols.insert("paid_by_link".into(), Value::String(String::new()));
     sync::record_upsert("invoices", &invoice_id, cols).map_err(|e| e.to_string())?;
 
     let conn = pool().get().map_err(|e| e.to_string())?;
     conn.execute(
-        "UPDATE invoices SET status='paid', paid_at=?1, payment_method_label=?2, payment_reference=?3 WHERE id=?4",
+        "UPDATE invoices SET status='paid', paid_at=?1, payment_method_label=?2, payment_reference=?3, paid_by_link='' WHERE id=?4",
         rusqlite::params![paid_date, method, reference, invoice_id],
     )
     .map_err(|e| e.to_string())?;
@@ -5776,10 +5782,12 @@ pub async fn mark_payment_received(id: String, input: PaymentReceivedInput) -> R
     if let Some(ref m) = input.method {
         inv_cols.insert("payment_method_label".into(), Value::String(m.clone()));
     }
+    // R-770: marked received by hand, so it stays paid whatever happens to the bank links.
+    inv_cols.insert("paid_by_link".into(), Value::String(String::new()));
     sync::record_upsert("invoices", &df.invoice_id, inv_cols).map_err(|e| e.to_string())?;
     let conn = pool().get().map_err(|e| e.to_string())?;
     conn.execute(
-        "UPDATE invoices SET status='paid', paid_at=?1, payment_method_label=COALESCE(?2, payment_method_label) WHERE id=?3",
+        "UPDATE invoices SET status='paid', paid_at=?1, payment_method_label=COALESCE(?2, payment_method_label), paid_by_link='' WHERE id=?3",
         rusqlite::params![received_at, input.method, df.invoice_id],
     ).map_err(|e| e.to_string())?;
     Ok(())
@@ -6356,16 +6364,18 @@ pub async fn complete_deal_flow(id: String, shipping_status: Option<String>, com
     if invoiced_payment.is_some() {
         inv_cols.insert("paid_at".into(), Value::String(now.clone()));
     }
+    // R-770: a completed deal's invoice is paid by the completion, not by its bank links.
+    inv_cols.insert("paid_by_link".into(), Value::String(String::new()));
     sync::record_upsert("invoices", &df.invoice_id, inv_cols).map_err(|e| e.to_string())?;
     let conn = pool().get().map_err(|e| e.to_string())?;
     if invoiced_payment.is_some() {
         conn.execute(
-            "UPDATE invoices SET status='paid', is_complete=?1, profit=?2, total_cost=?3, margin=?4, paid_at=?5 WHERE id=?6",
+            "UPDATE invoices SET status='paid', is_complete=?1, profit=?2, total_cost=?3, margin=?4, paid_at=?5, paid_by_link='' WHERE id=?6",
             rusqlite::params![(!awaiting_shipping) as i64, net, total_cost, margin_pct, now, df.invoice_id],
         ).map_err(|e| e.to_string())?;
     } else {
         conn.execute(
-            "UPDATE invoices SET status='paid', is_complete=?1, profit=?2, total_cost=?3, margin=?4 WHERE id=?5",
+            "UPDATE invoices SET status='paid', is_complete=?1, profit=?2, total_cost=?3, margin=?4, paid_by_link='' WHERE id=?5",
             rusqlite::params![(!awaiting_shipping) as i64, net, total_cost, margin_pct, df.invoice_id],
         ).map_err(|e| e.to_string())?;
     }
@@ -19868,6 +19878,10 @@ async fn allocate_bank_txn_inner(
     // recorded numbers. For a completed deal, re-derive + persist now so Deal Flow
     // and every report that reads those numbers reflect the link immediately.
     let _ = resync_completed_deal(&deal_flow_id);
+    // R-770: a buyer payment that now covers its invoice marks it paid at once.
+    if let Err(e) = crate::paid_by_link::settle_all() {
+        tracing::warn!("allocate: paid by link failed: {}", e);
+    }
 
     crate::netsync::push_now(); // reach the other device promptly, not on the next poll
     Ok(id)
@@ -19924,6 +19938,10 @@ pub async fn remove_bank_allocation(id: String) -> Result<(), String> {
     }
     // Unlinking a transaction from a completed deal must move its numbers back too.
     if let Some(dfid) = deal_flow_id { let _ = resync_completed_deal(&dfid); }
+    // R-770: an invoice its links had marked paid goes back once they no longer cover it.
+    if let Err(e) = crate::paid_by_link::settle_all() {
+        tracing::warn!("remove allocation: paid by link failed: {}", e);
+    }
     crate::netsync::push_now();
     Ok(())
 }

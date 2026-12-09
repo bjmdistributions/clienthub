@@ -115,6 +115,13 @@ function openBusinessEvent(ev: CalendarEventItem) {
 }
 
 function chipClasses(ev: CalendarEventItem): string {
+  // R-770: a paid invoice is green and one still due is plain, so green on the calendar means the money is in.
+  if (ev.kind === "invoice" && ev.done) {
+    return "border-success-ink/30 bg-success-bg text-success-ink";
+  }
+  if (ev.kind === "invoice" && !ev.urgent) {
+    return "border-line-3 bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)]";
+  }
   if (ev.done) {
     return "border-line bg-surface-2/60 text-muted line-through opacity-75";
   }
