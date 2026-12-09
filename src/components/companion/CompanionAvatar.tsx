@@ -36,13 +36,13 @@ const TRACKABLE_MOODS: ReadonlySet<CompanionMood> = new Set([
 ]);
 
 const MOOD_DEFAULT_LABELS: Record<CompanionMood, string> = {
-  idle: "Ecliptr companion",
-  nudge: "Ecliptr companion has an update",
-  listening: "Ecliptr companion is listening",
-  thinking: "Ecliptr companion is thinking",
-  speaking: "Ecliptr companion is speaking",
-  celebrate: "Ecliptr companion completed an action",
-  sleeping: "Ecliptr companion is resting",
+  idle: "Eclipse",
+  nudge: "Eclipse has an update",
+  listening: "Eclipse is listening",
+  thinking: "Eclipse is thinking",
+  speaking: "Eclipse is speaking",
+  celebrate: "Eclipse completed an action",
+  sleeping: "Eclipse is resting",
 };
 
 /**

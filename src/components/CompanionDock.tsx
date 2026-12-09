@@ -36,61 +36,57 @@ const SLEEP_KEY = "ecliptr_companion_sleep";
 
 const CAPABILITY_ITEMS: { title: string; desc: string }[] = [
   {
-    title: "Live Workspace Pulse",
-    desc: "Active deals, overdue invoices, waiting replies, due follow-ups, goals & to-dos.",
+    title: "Inbox Contact Sync",
+    desc: "Scans connected email inboxes to match client threads, spot unanswered replies & stage 1-click last-contact updates.",
   },
   {
-    title: "Customer Follow-Ups & Drafts",
-    desc: "Spots quiet buyers and stages 1-click Approve cards for dates, notes & email drafts.",
+    title: "Client Needs & Buyer Dossier",
+    desc: "360-degree view of any buyer's recent emails, notes, paid order history, preferred brands/categories & matching manifests.",
+  },
+  {
+    title: "Deals, AR & Freight Radar",
+    desc: "Flags active deal flows awaiting payment or delivery, overdue invoices, and unbooked carrier pickups.",
   },
   {
     title: "Private Journal & Company Notes",
     desc: "Files private login-only reflections or shared company notes (+ Sticky Board pin).",
   },
   {
-    title: "Goals & iPhone To-Do Widget",
-    desc: "Tracks numeric goal progress bars and syncs To-Dos to your phone Home Screen widget.",
-  },
-  {
-    title: "Brief & Google Calendar Sync",
-    desc: "Books calls and dates straight into This Week's Brief and Google Calendar.",
-  },
-  {
-    title: "Saved Manifest Insights",
-    desc: "Scans saved manifests, ask prices, and retail breakdowns.",
+    title: "Goals, Widget To-Dos & Calendar Sync",
+    desc: "Tracks numeric goal bars, syncs iPhone widget To-Dos, and books dates onto Calendar, Brief & Google Calendar.",
   },
 ];
 
 const DEMO_ACTIONS: { label: string; sub: string; prompt: string }[] = [
   {
+    label: "Demo: Scan Inbox & Update Last Contact",
+    sub: "Match connected inbox emails to clients & stage last-contact updates",
+    prompt: "Scan my inbox to update last contact with clients",
+  },
+  {
+    label: "Demo: Assess Buyer Contact & Lot Needs",
+    sub: "Build a 360-degree client needs dossier + matching manifests",
+    prompt: "Assess our top client's contact needs and matching manifests",
+  },
+  {
+    label: "Demo: Deals, Invoices & Freight Radar",
+    sub: "Spot stalled deal flows, overdue AR & unbooked pickups",
+    prompt: "Check deals, invoices, and freight needing attention",
+  },
+  {
     label: "Demo: Live Workspace Pulse",
-    sub: "Check real-time deals, invoices, to-dos & follow-ups",
+    sub: "Check real-time deals, waiting replies, to-dos & follow-ups",
     prompt: "Where are we at today?",
   },
   {
-    label: "Demo: Scan Customer Follow-Ups",
-    sub: "Find quiet buyers & overdue check-ins",
-    prompt: "Which customers need a follow-up?",
-  },
-  {
     label: "Demo: Stage a Calendar Approval Card",
-    sub: "Test 1-click Approve card + Brief/Google Calendar sync",
+    sub: "Test 1-click Approve card + Calendar/Brief/Google Calendar sync",
     prompt: "Schedule Inventory walkthrough tomorrow",
   },
   {
     label: "Demo: Organize a Private Journal Note",
     sub: "File a private reflection scoped only to your login",
     prompt: "Journal: Focus Q1 sourcing on high-turn brand-name footwear lots",
-  },
-  {
-    label: "Demo: Track a New Goal",
-    sub: "Create a live goal progress bar",
-    prompt: "Goal: Close 15 high-margin lots this month",
-  },
-  {
-    label: "Demo: Check Saved Manifests",
-    sub: "Inspect saved manifest totals & ask prices",
-    prompt: "Check our saved manifests",
   },
 ];
 
@@ -323,7 +319,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
       loadThreadsList();
       refreshPulse();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Companion request failed", "error");
+      toast(e instanceof Error ? e.message : "Eclipse request failed", "error");
     } finally {
       setSending(false);
     }
@@ -498,7 +494,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
           urgent={pulse?.urgent ?? false}
           statusLabel={!open && !sleeping ? pulse?.status_label : undefined}
           interactive
-          title="Open Ecliptr Companion (Ctrl+Shift+.)"
+          title="Open Eclipse (Ctrl+Shift+.)"
           onClick={() => {
             if (sleeping) {
               setSleeping(false);
@@ -509,7 +505,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
         />
       </div>
 
-      {/* Companion Workspace Drawer */}
+      {/* Eclipse Workspace Drawer */}
       {open && (
         <div
           className={`fixed bottom-24 ${posClass} z-[80] w-[420px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-120px)] rounded-2xl bg-surface border border-line shadow-xl flex flex-col overflow-hidden animate-scale-in`}
@@ -520,7 +516,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="text-[14px] font-medium text-ink truncate">
-                  Ecliptr Companion
+                  Eclipse
                 </span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-3 text-muted font-medium">
                   {pulse?.ai_pool && pulse.ai_pool.total_slots > 0
@@ -548,7 +544,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 if (!sleeping) setOpen(false);
               }}
               className="ui-ib"
-              title={sleeping ? "Wake companion" : "Snooze companion animations"}
+              title={sleeping ? "Wake Eclipse" : "Snooze Eclipse animations"}
             >
               <Moon size={13} />
             </button>
@@ -556,7 +552,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               onClick={() => setOpen(false)}
               className="ui-ib"
               title="Close"
-              aria-label="Close companion"
+              aria-label="Close Eclipse"
             >
               <X size={15} />
             </button>
@@ -961,7 +957,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               <div className="space-y-2">
                 {goals.length === 0 && (
                   <div className="text-[12px] text-muted py-4 text-center">
-                    No goals tracked yet. Set personal or company goals above or tell the Companion in Chat.
+                    No goals tracked yet. Set personal or company goals above or tell Eclipse in Chat.
                   </div>
                 )}
                 {goals.map((g) => {

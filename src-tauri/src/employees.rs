@@ -659,7 +659,7 @@ pub async fn agent_request(method: String, path: String, body: Option<Value>) ->
     if !(200..300).contains(&status) {
         let said = value.get("error").and_then(|e| e.as_str()).map(|s| s.to_string());
         return Err(said.unwrap_or_else(|| match status {
-            401 => "Sign in again to use Ecliptr Companion.".to_string(),
+            401 => "Sign in again to use Eclipse.".to_string(),
             403 => "Your account does not have permission for that.".to_string(),
             _ => "The server could not complete that right now.".to_string(),
         }));
