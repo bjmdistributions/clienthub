@@ -480,13 +480,22 @@ pub fn clear(floor_id: &str, at: &str, pallets: &[FloorPallet], before: Option<C
 
 /// R-732: a pallet a tidy-up takes off the map: nothing is on it, and it was not drawn in a row ("A3"). A pallet with
 /// a box, loose pairs or stock on it stays, and so does every pallet he drew.
+/// R-755: nothing on it (location aside).
+fn spare_stock(p: &FloorPallet) -> bool {
+    p.boxes == 0 && p.loose == 0 && p.pairs == 0
+}
+
 pub fn spare(p: &FloorPallet) -> bool {
     p.boxes == 0 && p.loose == 0 && p.pairs == 0 && row_of(&p.location).is_none()
 }
 
 /// Whether a clear still keeps this pallet off the map: it is in one and stands exactly where it stood then. A pallet
-/// placed, moved or taken off the plan since shows again.
+/// placed, moved or taken off the plan since shows again. R-755: a pallet waiting off the plan that holds something
+/// always shows, so a count brought in onto a pallet cleared while it was empty reaches the tray and Send to the floor.
 pub fn hidden_by(clears: &[Cleared], p: &FloorPallet) -> bool {
+    if p.floor_id.is_empty() && !spare_stock(p) {
+        return false;
+    }
     clears.iter().any(|c| {
         c.pallets.iter().any(|s| {
             s.id == p.id && s.floor_id == p.floor_id && (s.x - p.x).abs() < 1e-6 && (s.y - p.y).abs() < 1e-6 && s.turned == p.turned
@@ -521,6 +530,9 @@ mod tests {
         // Moved or placed after the clear: it shows again.
         assert!(!hidden_by(&clears, &pal("a", "f1", 9.0)));
         assert!(!hidden_by(&clears, &pal("b", "f1", 3.0)));
+        // R-755: cleared while empty and waiting, then counted onto: it shows in the tray again.
+        let counted = FloorPallet { boxes: 3, pairs: 40, ..all[1].clone() };
+        assert!(!hidden_by(&clears, &counted));
         // A second clear keeps the first one's pallets and adds the new ones.
         let again = clear("f1", "2026-11-11T12:00:00Z", &[pal("a", "f1", 9.0), pal("d", "", 0.0)], Some(c));
         assert_eq!(again.pallets.iter().map(|s| (s.id.as_str(), s.x)).collect::<Vec<_>>(), vec![("a", 9.0), ("b", 0.0), ("d", 0.0)]);

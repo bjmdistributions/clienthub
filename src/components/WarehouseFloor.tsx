@@ -888,7 +888,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
         </div>
         <div className="space-y-3 min-w-0">
           {side}
-          <Tray pallets={tray} selId={selId} placing={placing} onDown={trayDown} onPick={(p) => { setSelId(p.id); setSpot(null); setPlacing(p.id); }} />
+          <Tray pallets={tray} selId={selId} placing={placing} onDown={trayDown} onPick={(p) => { setSelId(p.id); setSpot(null); setPlacing(p.id); }} onSend={floor ? (id) => { void sendToFloor(id); } : undefined} />
         </div>
       </div>
       {delAsk && delTargets.length > 0 && (() => {
@@ -1426,7 +1426,7 @@ function RowPanel({ row, setRow, rd, loads, busy, onGo, onCancel }: {
   );
 }
 
-function Tray({ pallets, selId, placing, onDown, onPick }: { pallets: FloorPallet[]; selId: string | null; placing: string | null; onDown: (p: FloorPallet, e: React.PointerEvent) => void; onPick: (p: FloorPallet) => void }) {
+function Tray({ pallets, selId, placing, onDown, onPick, onSend }: { pallets: FloorPallet[]; selId: string | null; placing: string | null; onDown: (p: FloorPallet, e: React.PointerEvent) => void; onPick: (p: FloorPallet) => void; onSend?: (loadId: string) => void }) {
   const groups: { id: string; name: string; items: FloorPallet[] }[] = [];
   for (const p of pallets) {
     let g = groups.find((x) => x.id === p.load_id);
@@ -1442,9 +1442,11 @@ function Tray({ pallets, selId, placing, onDown, onPick }: { pallets: FloorPalle
           <div className="space-y-3 mt-3 max-h-[300px] overflow-auto pr-0.5">
             {groups.map((g) => (
               <div key={g.id}>
-                <div className="flex items-center gap-2 text-[12px] text-ink-2 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap text-[12px] text-ink-2 min-w-0">
                   <span className="w-3 h-3 rounded-[3px] flex-shrink-0" style={{ background: rgba(teamColor(g.id), 1) }} />
-                  <span className="truncate">{g.name}</span>
+                  <span className="truncate flex-1 basis-40 min-w-0">{g.name}</span>
+                  {/* R-755: the whole load onto the floor in one click, where he looks for it. */}
+                  {onSend && <button type="button" onClick={() => onSend(g.id)} className={WH_BTN_PRIMARY}>Put {g.items.length === 1 ? "it" : `all ${g.items.length}`} on the floor</button>}
                 </div>
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {g.items.map((p) => (
