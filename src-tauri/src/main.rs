@@ -71,6 +71,8 @@ mod count_core;
 // R-757: a deal resold to another client and the chain it makes (resale_core.rs is byte-identical on the server).
 mod resale_core;
 mod count_import;
+// R-768: Export manifest on the map (pallet_manifest.rs is byte-identical on the server).
+mod pallet_manifest;
 // R-550: the floor plan. floor_core.rs is byte-identical on the server (`snap` is the drag rule the
 // screens copy, so it is not called from Rust).
 #[allow(dead_code)]
@@ -1545,6 +1547,8 @@ fn main() {
             count_import::count_products,
             count_import::count_inventory,
             count_import::warehouse_stock,
+            count_import::pallet_manifest,
+            count_import::export_pallet_manifest,
             warehouse_loads::update_warehouse_load,
             warehouse_loads::add_warehouse_load_line,
             warehouse_loads::update_warehouse_load_line,

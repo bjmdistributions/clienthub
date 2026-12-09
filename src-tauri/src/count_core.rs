@@ -1238,6 +1238,9 @@ pub struct StockVariant {
     /// R-740: its SKU as typed on the load; more than one, each once, when its boxes name more than one.
     #[serde(default)]
     pub sku: String,
+    /// R-768: its price a unit in Inventory: the variant's own price, else its product's; 0 when not in Inventory.
+    #[serde(default)]
+    pub unit_price: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -1272,13 +1275,14 @@ fn add_place(places: &mut Vec<StockPlace>, b: &StockBox) {
     }
 }
 
-fn add_to(p: &mut StockProduct, label: String, b: &StockBox) {
+fn add_to(p: &mut StockProduct, label: String, b: &StockBox, price: Option<f64>) {
     p.qty += b.qty;
     p.boxes += 1;
     let v = match p.variants.iter().position(|v| v.label == label) {
         Some(i) => &mut p.variants[i],
         None => {
-            p.variants.push(StockVariant { label, ..Default::default() });
+            let unit_price = price.filter(|x| *x > 0.0).unwrap_or(p.unit_price);
+            p.variants.push(StockVariant { label, unit_price, ..Default::default() });
             p.variants.last_mut().unwrap()
         }
     };
@@ -1301,10 +1305,25 @@ fn add_to(p: &mut StockProduct, label: String, b: &StockBox) {
 pub fn stock(boxes: &[StockBox], lots: &[StockLot], older: Vec<OlderStock>) -> Stock {
     let mut link: BTreeMap<(String, String), (usize, BTreeMap<String, String>)> = BTreeMap::new();
     let mut lot_options: Vec<Vec<String>> = Vec::new();
+    // R-768: each lot's variants, as their option values and own price.
+    let mut lot_prices: Vec<Vec<(Vec<String>, Option<f64>)>> = Vec::new();
     for (i, l) in lots.iter().enumerate() {
         let d = obj(l.details.as_deref());
         lot_options.push(
             d.get("options").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|o| o.get("name").and_then(|n| n.as_str()).map(String::from)).collect()).unwrap_or_default(),
+        );
+        lot_prices.push(
+            d.get("variants")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|x| {
+                            let vals = x.get("values").and_then(|v| v.as_array()).map(|v| v.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
+                            (vals, x.get("price").and_then(|p| p.as_f64()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         );
         for (load, line, v) in count_links(l.details.as_deref()) {
             link.insert((load, line), (i, v));
@@ -1327,8 +1346,10 @@ pub fn stock(boxes: &[StockBox], lots: &[StockLot], older: Vec<OlderStock>) -> S
                 });
                 products.len() - 1
             });
-            let label = lot_options[*li].iter().map(|o| v.get(o).cloned().unwrap_or_else(|| OTHER.into())).filter(|x| x != OTHER).collect::<Vec<_>>().join(" / ");
-            add_to(&mut products[pi], label, b);
+            let values: Vec<String> = lot_options[*li].iter().map(|o| v.get(o).cloned().unwrap_or_else(|| OTHER.into())).collect();
+            let price = lot_prices[*li].iter().find(|x| x.0 == values).and_then(|x| x.1);
+            let label = values.into_iter().filter(|x| x != OTHER).collect::<Vec<_>>().join(" / ");
+            add_to(&mut products[pi], label, b, price);
             continue;
         }
         let item = split_item(&b.what);
@@ -1338,7 +1359,7 @@ pub fn stock(boxes: &[StockBox], lots: &[StockLot], older: Vec<OlderStock>) -> S
             products.len() - 1
         });
         let label = [item.size.as_str(), item.color.as_str()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" / ");
-        add_to(&mut products[pi], label, b);
+        add_to(&mut products[pi], label, b, None);
     }
     for p in products.iter_mut() {
         p.variants.sort_by(|a, b| b.qty.cmp(&a.qty).then(a.label.cmp(&b.label)));
@@ -1649,6 +1670,22 @@ Pallet 2	6 E"));
         let s = stock(&[b("SM-1", ""), b("SM-1", "media/deliveries/L1/x-aa.jpg"), b("SM-2", "media/deliveries/L1/x-bb.jpg")], &[], vec![]);
         assert_eq!(s.products[0].variants[0].sku, "SM-1, SM-2");
         assert_eq!(s.products[0].photo, "media/deliveries/L1/x-aa.jpg");
+    }
+
+    #[test]
+    fn r768_a_variant_carries_its_own_inventory_price_else_its_products() {
+        let g = group(&[counted("King Mint MP", 4), counted("Queen Mint MP", 4)], &Plan::default());
+        let (d, _) = lot_details_after(None, 0, "L1", "Load 1", Some(&g[0]), "t", true);
+        // He priced King at 30 on its own in Inventory; Queen keeps the product's 25.
+        let mut v: Value = serde_json::from_str(&d).unwrap();
+        let king = v["variants"].as_array().unwrap().iter().position(|x| x["values"][0] == "King").unwrap();
+        v["variants"][king]["price"] = json!(30.0);
+        let lots = vec![StockLot { id: "lot1".into(), name: "MP".into(), status: "available".into(), unit_price: 25.0, photo: String::new(), details: Some(v.to_string()) }];
+        let b = |what: &str| StockBox { load_id: "L1".into(), load_name: "Load 1".into(), line_id: count_line_id(what), what: what.into(), pallet: 1, qty: 2, ..Default::default() };
+        let s = stock(&[b("King Mint MP"), b("Queen Mint MP"), b("Sleep Mask")], &lots, vec![]);
+        let mp = &s.products[0];
+        assert_eq!(mp.variants.iter().map(|x| (x.label.as_str(), x.unit_price)).collect::<Vec<_>>(), vec![("King / Mint", 30.0), ("Queen / Mint", 25.0)]);
+        assert_eq!(s.products[1].variants[0].unit_price, 0.0, "not in Inventory");
     }
 }
 

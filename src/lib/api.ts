@@ -2546,6 +2546,13 @@ export interface LotMatch {
   shared: string[];
 }
 
+/** R-768: one row of a pallet manifest (pallet_manifest.rs `Row`). `listing` is its Inventory price a unit, `cost` its
+ *  landed cost a unit; null when there is none. */
+export interface PalletManifestRow { key: string; product: string; variant: string; sku: string; qty: number; listing: number | null; cost: number | null }
+export interface PalletManifest { pallets: number; units: number; rows: PalletManifestRow[] }
+/** R-768: a row as it goes on the sheet. */
+export interface PalletManifestLine { product: string; variant: string; sku: string; qty: number; price: number | null }
+
 export interface LotVariant {
   values: string[];              // one value per option, aligned to options order (e.g. ["Red","M"])
   qty: number;
@@ -4974,6 +4981,10 @@ export const api = {
   removePallets: (pallets: string[]) => invoke<FloorList>("remove_pallets", { pallets }),
   /** R-754: undo a delete: the pallets and exactly the boxes it took off come back. */
   restorePallets: (pallets: string[], cases: string[]) => invoke<FloorList>("restore_pallets", { pallets, cases }),
+  /** R-768: what the pallets picked (by id) hold now, a row per product and size, with prices to choose from. */
+  palletManifest: (pallets: string[]) => invoke<PalletManifest>("pallet_manifest", { pallets }),
+  /** R-768: the manifest as priced on the screen, saved as an .xlsx at `outputPath`. */
+  exportPalletManifest: (pallets: number, lines: PalletManifestLine[], outputPath: string) => invoke<void>("export_pallet_manifest", { pallets, lines, outputPath }),
   /** R-535: start the next pallet, empty. R-550: with a `place` it starts standing on that floor plan; the answer names it as `started`. */
   startLoadPallet: (loadId: string, place?: PalletSpot) => invoke<LoadDetail>("start_load_pallet", { loadId, place: place ?? null }),
   /** R-535: where a pallet stands, its note, full or not; startNext also starts the next pallet. R-550: floorId, x, y and turned place it on a floor plan (all four together), floorId "" takes it off. */

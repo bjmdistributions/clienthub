@@ -11,7 +11,7 @@
 // and fills them one by one; the 3D view (WarehouseFloor3D.tsx) shows every pallet with its boxes.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArchiveRestore, Eraser, Plus, Redo2, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { ArchiveRestore, Eraser, FileSpreadsheet, Plus, Redo2, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "../lib/api";
 import { parseAmount } from "../lib/format";
 import { byStyle, lineTitle, type LoadDetail, type LoadLine, type LoadSummary, type WhCase } from "../lib/deliveries";
@@ -20,6 +20,7 @@ import {
   type DeliveryOpen, type DoorKind, type AreaKind, type Floor, type FloorArea, type FloorDoor, type FloorList, type FloorPallet, type FloorRequest, type FloorShape, type Rect, type Side,
 } from "../lib/floor";
 import { toast } from "./Toast";
+import PalletManifest from "./PalletManifest";
 import StatusPill from "./StatusPill";
 import Switch from "./Switch";
 import { Seg } from "./WarehouseProduct";
@@ -214,6 +215,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   // R-753 / R-754: several pallets selected at once, the delete being confirmed, and what Undo and Redo hold.
   const [picked, setPicked] = useState<string[]>([]);
   const [delAsk, setDelAsk] = useState(false);
+  // R-768: the pallets the Export manifest window lists, while it is open.
+  const [manifestOf, setManifestOf] = useState<string[] | null>(null);
   const [delBusy, setDelBusy] = useState(false);
   const hist = useRef<{ undo: Step[]; redo: Step[] }>({ undo: [], redo: [] });
   const stepBusy = useRef(false);
@@ -311,6 +314,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
   }, [request, data]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      // R-768: the Export manifest window keeps the keys (Escape closes it and the selection stays).
+      if (keys.current.manifest) return;
       if (e.key === "Escape" && !dragRef.current) { setPlacing(null); setSpot(null); setRow(null); setPicked([]); setDelAsk(false); return; }
       // R-753 / R-754: Delete asks to delete what is selected; Ctrl or Command with Z undoes, with Shift or Y redoes.
       // Never while typing in a field, drawing the building, dragging, or while the delete is being confirmed.
@@ -451,8 +456,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
     setPicked(onFloor.filter((p) => { const r = insideRect(p, shown.width, shown.depth); return r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.d > y0; }).map((p) => p.id));
     setSelId(null); setSpot(null);
   };
-  const keys = useRef({ travel, editing, delAsk, targets: 0 });
-  keys.current = { travel, editing, delAsk, targets: delTargets.length };
+  const keys = useRef({ travel, editing, delAsk, targets: 0, manifest: false });
+  keys.current = { travel, editing, delAsk, targets: delTargets.length, manifest: manifestOf != null };
   // R-725: everything on a pallet that is off the map goes onto an empty pallet drawn on it.
   const onto = async (p: FloorPallet, to: FloorPallet) => {
     try {
@@ -837,8 +842,9 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
             {picked.length} {picked.length === 1 ? "pallet" : "pallets"} selected, holding {delTargets.reduce((a, p) => a + p.pairs, 0).toLocaleString("en-US")} units.
             {picked.length > 1 ? " Drag one to move them together." : ""} Escape clears the selection.
           </span>
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-2">
             <button onClick={() => setPicked([])} className={WH_BTN_SECONDARY}>Clear the selection</button>
+            <button onClick={() => setManifestOf(delTargets.map((p) => p.id))} className={WH_BTN_PRIMARY}><FileSpreadsheet size={13} /> Export manifest</button>
             <button onClick={() => setDelAsk(true)} className={WH_BTN_PRIMARY}><Trash2 size={13} /> Delete {picked.length} {picked.length === 1 ? "pallet" : "pallets"}</button>
           </span>
         </div>
@@ -913,6 +919,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           </div>
         );
       })()}
+      {manifestOf && <PalletManifest ids={manifestOf} onClose={() => setManifestOf(null)} />}
       {trayDrag && (() => {
         const p = pallets.find((x) => x.id === trayDrag.id);
         return p ? <div className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-md bg-surface ring-1 ring-line shadow-md text-[12px] text-ink" style={{ left: trayDrag.at.x + 14, top: trayDrag.at.y + 14 }}>Pallet {p.number} of {p.load_name}</div> : null;

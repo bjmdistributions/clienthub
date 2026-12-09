@@ -4,7 +4,8 @@
 use crate::case_core::{self as cc, Case, CaseLine, LoadLine, SizeQty};
 use crate::count_core::{self as core, Allot, BoxPlan, LineRef, OnLoad, Plan, PlannedBox, Product, StockBox, StockLot, Target, TargetPallet};
 use crate::db::pool;
-use crate::warehouse_loads::{cases, load, now, outs, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, write, LoadRow};
+use crate::pallet_manifest as pm;
+use crate::warehouse_loads::{cases, floor_pallets, load, now, outs, pallet_cols, pallet_records, pallet_row_exists, pallet_spots, write, LoadRow};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -602,37 +603,153 @@ pub async fn warehouse_stock() -> Result<Value, String> {
             older.push(core::OlderStock { name, kind: "Product".into(), units });
         }
     }
-    let lots: Vec<StockLot> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, COALESCE(name,''), COALESCE(status,''), COALESCE(asking_price,0), COALESCE(price_type,'per_unit'), COALESCE(quantity,0), \
-                 COALESCE(photos_json,'[]'), details_json FROM inventory WHERE details_json LIKE '%from_counts%'",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                let ask: f64 = r.get(3)?;
-                let pt: String = r.get(4)?;
-                let q: i64 = r.get(5)?;
-                let photos: String = r.get(6)?;
-                Ok(StockLot {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    status: r.get(2)?,
-                    unit_price: if pt == "total" { ask / (q.max(1) as f64) } else { ask },
-                    photo: serde_json::from_str::<Vec<String>>(&photos).ok().and_then(|v| v.into_iter().next()).unwrap_or_default(),
-                    details: r.get(7)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
+    let lots = stock_lots(&conn)?;
     Ok(json!(core::stock(&boxes, &lots, older)))
+}
+
+/// The Inventory products made from a count, as Stock and the manifest read them.
+fn stock_lots(conn: &rusqlite::Connection) -> Result<Vec<StockLot>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, COALESCE(name,''), COALESCE(status,''), COALESCE(asking_price,0), COALESCE(price_type,'per_unit'), COALESCE(quantity,0), \
+             COALESCE(photos_json,'[]'), details_json FROM inventory WHERE details_json LIKE '%from_counts%'",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let ask: f64 = r.get(3)?;
+            let pt: String = r.get(4)?;
+            let q: i64 = r.get(5)?;
+            let photos: String = r.get(6)?;
+            Ok(StockLot {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                status: r.get(2)?,
+                unit_price: if pt == "total" { ask / (q.max(1) as f64) } else { ask },
+                photo: serde_json::from_str::<Vec<String>>(&photos).ok().and_then(|v| v.into_iter().next()).unwrap_or_default(),
+                details: r.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// R-768: a load's landed cost a unit, the same figure Put in Inventory fills in (R-717): what the load and its
+/// shipping in cost, over every unit counted on it. None with no cost yet or nothing counted.
+fn landed_cost(conn: &rusqlite::Connection, l: &LoadRow, all: &[Case]) -> Option<f64> {
+    let contents: Vec<(String, i64)> = all.iter().flat_map(|c| c.contents.iter().map(|x| (x.line_id.clone(), x.pairs))).collect();
+    let units: i64 = core::counted_items(&line_refs(&l.lines), &contents).iter().map(|c| c.qty).sum();
+    unit_cost(conn, l, units).ok().and_then(|x| x.1)
+}
+
+/// R-768: Export manifest on the map. What the pallets picked (by id) hold now, once invoices took from them, as one
+/// list: a row per product and size, with its Inventory price and landed cost a unit for the price choice. The units
+/// are the ones the selection bar counts. The server's twin is `POST /api/warehouse/pallets/manifest`.
+#[tauri::command]
+pub async fn pallet_manifest(pallets: Vec<String>) -> Result<pm::Manifest, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let chosen: Vec<_> = floor_pallets(&conn)?.into_iter().filter(|p| pallets.contains(&p.id)).collect();
+    if chosen.is_empty() {
+        return Err("Select the pallets for the manifest first.".into());
+    }
+    let mut by_load: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for p in &chosen {
+        by_load.entry(p.load_id.clone()).or_default().push(p.number);
+    }
+    let (mut boxes, mut shoes, mut costs) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for (lid, numbers) in &by_load {
+        let Ok(l) = load(&conn, lid) else { continue };
+        let all = cases(&conn, lid)?;
+        if let Some(c) = landed_cost(&conn, &l, &all) {
+            costs.insert(lid.clone(), c);
+        }
+        if l.head.buy_id.is_empty() {
+            for c in all.iter().filter(|c| numbers.contains(&c.pallet)) {
+                for x in &c.contents {
+                    let Some(ln) = l.lines.iter().find(|ln| ln.id == x.line_id) else { continue };
+                    shoes.push(pm::LineBox {
+                        load_id: lid.clone(),
+                        name: delivery_line_name(ln),
+                        size: x.size.clone(),
+                        rank: ln.sizes.iter().position(|s| s.size == x.size).unwrap_or(usize::MAX),
+                        sku: ln.sku.clone(),
+                        qty: x.pairs,
+                    });
+                }
+            }
+            continue;
+        }
+        // R-734: what is left in each box, once invoices took from them.
+        for c in cc::cases_left(&l.lines, &all, &outs(&conn, lid)?).iter().filter(|c| numbers.contains(&c.pallet)) {
+            for x in &c.contents {
+                let Some(ln) = l.lines.iter().find(|ln| ln.id == x.line_id) else { continue };
+                boxes.push(StockBox { load_id: lid.clone(), load_name: l.head.name.clone(), line_id: x.line_id.clone(), what: ln.style.clone(), pallet: c.pallet, qty: x.pairs, sku: ln.sku.clone(), ..Default::default() });
+            }
+        }
+    }
+    Ok(pm::manifest(chosen.len(), &boxes, &stock_lots(&conn)?, &shoes, &costs))
+}
+
+/// A delivery's order line as the screens name it: brand, description (else style), colour name (else colour).
+fn delivery_line_name(ln: &LoadLine) -> String {
+    let what = if ln.description.trim().is_empty() { &ln.style } else { &ln.description };
+    let color = if ln.color_name.trim().is_empty() { &ln.color } else { &ln.color_name };
+    [ln.brand.as_str(), what.as_str(), color.as_str()].iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// R-768: the manifest saved as an .xlsx where he chose, from the lines as priced on the screen.
+#[tauri::command]
+pub async fn export_pallet_manifest(pallets: usize, lines: Vec<pm::Line>, output_path: String) -> Result<(), String> {
+    let bytes = pm::xlsx(pallets, &lines)?;
+    std::fs::write(&output_path, bytes).map_err(|e| format!("Could not save the manifest: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-768, on invented data: the manifest lists only the pallets picked, by product and size, with the units the
+    /// selection bar counts and the load's landed cost a unit ($100 over 20 units counted is $5).
+    #[tokio::test]
+    async fn r768_a_manifest_lists_the_pallets_picked() {
+        let _db = crate::db::init_test_store();
+        {
+            let conn = pool().get().unwrap();
+            conn.execute(
+                "INSERT INTO warehouse_loads (id, name, lines_json, buy_id, archived, unit, created_at, updated_at) VALUES ('ld_r768', 'Invented load', ?1, 'x', 0, 'units', 't', 't')",
+                [r#"[{"id":"k","style":"King Mint MP","sku":"MP-K","sizes":[{"size":"Each","qty":12}]},{"id":"q","style":"Queen Mint MP","sizes":[{"size":"Each","qty":8}]}]"#],
+            )
+            .unwrap();
+            for (id, pallet, contents) in [
+                ("c1", 1, r#"[{"line_id":"k","size":"Each","pairs":6}]"#),
+                ("c2", 1, r#"[{"line_id":"q","size":"Each","pairs":4}]"#),
+                ("c3", 2, r#"[{"line_id":"k","size":"Each","pairs":6},{"line_id":"q","size":"Each","pairs":4}]"#),
+            ] {
+                conn.execute(
+                    "INSERT INTO warehouse_cases (id, load_id, pallet, number, contents_json, kind, created_at, updated_at) VALUES (?1, 'ld_r768', ?2, 1, ?3, 'box', 't', 't')",
+                    rusqlite::params![id, pallet, contents],
+                )
+                .unwrap();
+            }
+        }
+        let buy = crate::warehouse_buys::create_warehouse_buy(crate::warehouse_buys::BuyInput {
+            load_id: Some("ld_r768".into()), supplier_name: Some("Invented supplier".into()), units_bought: Some(20.0), goods_total: Some(90.0), ship_total: Some(10.0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let buy_id = buy["buy"]["id"].as_str().unwrap().to_string();
+        pool().get().unwrap().execute("UPDATE warehouse_loads SET buy_id = ?1 WHERE id = 'ld_r768'", [&buy_id]).unwrap();
+
+        let m = pallet_manifest(vec![cc::pallet_id("ld_r768", 1)]).await.unwrap();
+        assert_eq!((m.pallets, m.units), (1, 10));
+        let got: Vec<(&str, &str, &str, i64)> = m.rows.iter().map(|r| (r.product.as_str(), r.variant.as_str(), r.sku.as_str(), r.qty)).collect();
+        assert_eq!(got, vec![("MP", "King / Mint", "MP-K", 6), ("MP", "Queen / Mint", "", 4)]);
+        assert!(m.rows.iter().all(|r| (r.cost.unwrap() - 5.0).abs() < 1e-9 && r.listing.is_none()), "{m:?}");
+        let floor = floor_pallets(&pool().get().unwrap()).unwrap();
+        assert_eq!(floor.iter().find(|p| p.id == cc::pallet_id("ld_r768", 1)).unwrap().pairs, m.units, "the selection bar's units");
+        assert!(pallet_manifest(vec!["pal-none-1".into()]).await.is_err());
+    }
 
     /// R-715, on invented data: a received load's boxes are stock until its load is marked sold out.
     #[tokio::test]
