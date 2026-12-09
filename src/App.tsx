@@ -1549,16 +1549,23 @@ export default function App() {
 
       {/* Main: the panel, 32px of padding and a 40px top-left corner (the padding lives in SectionFrame). */}
       <main className="flex-1 min-w-0 overflow-hidden relative bg-surface rounded-tl-[40px]">
-        {splitTab ? (
-          <div ref={splitRowRef} className="flex h-full">
-            {/* Left pane — driven by the sidebar nav */}
-            <section className="min-w-0 overflow-auto pane-container" style={{ width: `${splitRatio * 100}%`, background: paneBg(tab) }}>
-              {tab !== "globe" && <UpdateNotification />}
-              {frame(tab, (id) => setTab(id), (
-                <div key={`l-${pageKey}`} className={`page-enter ${tab === "globe" ? "h-full" : ""}`}>{guardedPane(tab, () => setTab("dashboard"))}</div>
-              ))}
-            </section>
+        {/* R-762: one row whether split view is open or not, so the left pane is the same element with the same
+            key in both. It used to be a different wrapper per mode, and opening or closing split view rebuilt
+            the page you were on: its scroll, open panels and filters were lost. */}
+        <div ref={splitRowRef} className="flex h-full">
+          {/* Left pane — driven by the sidebar nav */}
+          <section
+            className={splitTab ? "min-w-0 overflow-auto pane-container" : `flex-1 min-w-0 ${tab === "globe" ? "overflow-hidden" : "overflow-auto"}`}
+            style={{ width: splitTab ? `${splitRatio * 100}%` : undefined, background: paneBg(tab) }}
+          >
+            {/* Outside the keyed page: a tab click must not remount it (R-409). */}
+            {tab !== "globe" && <UpdateNotification />}
+            {frame(tab, (id) => setTab(id), (
+              <div key={pageKey} className={`page-enter ${tab === "globe" ? "h-full" : ""}`}>{guardedPane(tab, () => setTab("dashboard"))}</div>
+            ))}
+          </section>
 
+          {splitTab && (<>
             {/* Draggable divider */}
             <div
               onMouseDown={startSplitDrag}
@@ -1599,18 +1606,8 @@ export default function App() {
                 <div key={`r-${splitTab}`} className="page-enter">{guardedPane(splitTab, () => setSplit("dashboard"))}</div>
               ))}
             </section>
-          </div>
-        ) : (
-          <div className={tab === "globe" ? "h-full overflow-hidden" : "h-full overflow-auto"} style={{ background: paneBg(tab) }}>
-            {/* Outside the keyed page, as in split view: a tab click must not remount it (R-409). */}
-            {tab !== "globe" && <UpdateNotification />}
-            {frame(tab, (id) => setTab(id), (
-              <div key={pageKey} className={`page-enter ${tab === "globe" ? "h-full" : ""}`}>
-                {guardedPane(tab, () => setTab("dashboard"))}
-              </div>
-            ))}
-          </div>
-        )}
+          </>)}
+        </div>
       </main>
 
       {showTour && <GettingStarted onDone={() => setShowTour(false)} />}
