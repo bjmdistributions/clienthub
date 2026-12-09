@@ -87,6 +87,7 @@ const MembersPanel  = lazy(() => import("./components/MembersPanel"));
 const DashboardView = lazy(() => import("./components/DashboardView"));
 // R-449: Bills draws its Spending and True profit charts with recharts, so it stays out of the entry chunk.
 const BillsView     = lazy(() => import("./components/BillsView"));
+const CalendarView  = lazy(() => import("./components/CalendarView"));
 
 // Shown while a lazy chunk is read off local disk. It repeats the overlay the
 // globe draws over its own dark ground while it initialises, in the same place,
@@ -153,7 +154,7 @@ const NAV_AUTO_KEY = "clienthub_nav_auto";
 // list of screen ids would match nothing. Everyone starts with every section pinned except More.
 const RAIL_PINS_KEY = "clienthub_rail_pins_r583";
 const RAIL_PINS_R605_KEY = "clienthub_rail_pins_r605";
-const DEFAULT_PINS: string[] = ["home", "invoices", "deals", "clients", "inventory", "logistics", "money", "insights"];
+const DEFAULT_PINS: string[] = ["home", "calendar", "invoices", "deals", "clients", "inventory", "logistics", "money", "insights"];
 
 /** The screen last used in each section, so a click on the section returns to it. */
 const SECTION_LAST_KEY = "clienthub_section_last";
@@ -1143,7 +1144,8 @@ export default function App() {
       // already on screen, so only the content area swaps, and any screen made lazy later is covered too.
       <Suspense fallback={paneFallback}>
         {t === "dashboard"  && <DashboardView onNavigate={(to) => setTab(to, true)} me={me} />}
-        {t === "notes"      && <NotesView me={me?.display_name || ""} />}
+        {t === "calendar"   && <CalendarView me={me} />}
+        {t === "notes"      && <NotesView me={me?.display_name || ""} isAdmin={isAdmin(me)} />}
         {t === "approvals"  && <ApprovalsView me={me} notices={notices} />}
         {t === "checkup"    && <CheckupView />}
         {t === "clients"    && <ClientsView />}

@@ -1,8 +1,12 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, Note } from "../lib/api";
-import { Plus, Pin, Trash2, StickyNote, GripVertical, Lock, Flag, Check, Clock } from "lucide-react";
+import { Plus, Pin, Trash2, StickyNote, GripVertical, Lock, Flag, Check, Clock, CalendarPlus } from "lucide-react";
 import { Button, PageActions } from "./ui";
+import { toast } from "./Toast";
+import { mondayOf } from "../lib/calendarGrid";
+import { localDay } from "../lib/format";
+import { CALENDAR_OPEN_PLAN_KEY } from "../lib/notices";
 
 const COLORS: { key: string; name: string; accent: string }[] = [
   { key: "yellow", name: "Yellow", accent: "#FFD60A" },
@@ -60,7 +64,7 @@ const notePreview = (n: Note) => { const t = (n.body || "").trim().replace(/\s+/
 // well above the 5s pull cadence + ~30s renew, so an active editor never flickers.
 const LOCK_TTL_MS = 75000;
 
-export default function NotesView({ me }: { me: string }) {
+export default function NotesView({ me, isAdmin = false }: { me: string; isAdmin?: boolean }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [, tick] = useState(0);
@@ -72,6 +76,31 @@ export default function NotesView({ me }: { me: string }) {
   const drag = useRef<{ id: string; dx: number; dy: number; moved: boolean } | null>(null);
   const resize = useRef<{ id: string; startX: number; startY: number; startW: number; startH: number; moved: boolean } | null>(null);
   const saveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const sendToCalendar = async (n: Note) => {
+    const raw = (n.body || "").trim();
+    if (!raw) {
+      toast("Write something on the note first", "error");
+      return;
+    }
+    const [firstLine, ...rest] = raw.split(/\r?\n/);
+    const title = firstLine.trim().slice(0, 240);
+    const extra = rest.join("\n").trim();
+    try {
+      const r = await api.calendarCreatePlan({
+        title,
+        notes: extra,
+        week_of: mondayOf(localDay()),
+        color: n.color || "accent",
+        urgent: n.urgency === "urgent",
+      });
+      try { localStorage.setItem(CALENDAR_OPEN_PLAN_KEY, r.plan.id); } catch { /* ignore */ }
+      toast("Added to Calendar · This week");
+      window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "calendar" }));
+    } catch (e: any) {
+      toast(String(e?.message || e), "error");
+    }
+  };
   const pendingBodies = useRef<Record<string, string>>({}); // last unsaved body per note
   const pendingCreates = useRef<Set<string>>(new Set());     // ids created locally, not yet echoed by the server
   const heldLock = useRef<string | null>(null);              // note id whose edit-lock this device holds
@@ -426,6 +455,17 @@ export default function NotesView({ me }: { me: string }) {
                         ))}
                       </div>
                       <div className="flex gap-0.5">
+                        {isAdmin && (
+                          <button
+                            title="Put on Calendar (This week)"
+                            aria-label="Put on Calendar"
+                            onClick={() => sendToCalendar(n)}
+                            className="ui-ib !w-6 !h-6 hover:!text-ink"
+                            style={{ color: "rgb(var(--c-faint))" }}
+                          >
+                            <CalendarPlus size={14} />
+                          </button>
+                        )}
                         <button title={`Urgency: ${u.label}, click to change`} aria-label={`Urgency: ${u.label}, click to change`} onClick={() => cycleUrgency(n.id)}
                           className="ui-ib !w-6 !h-6" style={{ color: u.color }}><Flag size={14} /></button>
                         <button title={n.pinned ? "Unpin" : "Pin"} aria-label={n.pinned ? "Unpin" : "Pin"} onClick={() => togglePin(n.id, !n.pinned)}

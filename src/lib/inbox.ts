@@ -112,6 +112,8 @@ export function wordsOf(r: InboxRow, today: string, nowMs: number = Date.now()):
       title = subject || "Task"; line = due ? `${r.label}, ${lowerFirst(due)}` : r.label; meta = r.dueDay ? "" : when;
       break;
     }
+    case "plan_due": title = subject || "Calendar plan"; line = when ? `Calendar plan, ${lowerFirst(when)}` : "Due today"; break;
+    case "plan_assigned": title = subject || "Calendar plan"; line = when ? `Assigned on Calendar, ${lowerFirst(when)}` : "Assigned on Calendar"; break;
   }
   return { title, line, meta, hot };
 }

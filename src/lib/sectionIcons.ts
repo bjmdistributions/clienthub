@@ -9,6 +9,7 @@ import type { SectionDef, SectionId } from "./sections";
 /** The icon of each built-in sidebar section. Plain lucide, 16px, never inside a tile. */
 export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   home: House,
+  calendar: Calendar,
   invoices: FileText,
   deals: Repeat,
   clients: Users,

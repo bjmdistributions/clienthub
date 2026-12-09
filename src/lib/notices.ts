@@ -15,13 +15,13 @@ import { isRenewal } from "./renewals";
 
 // ─── the team's notices ───────────────────────────────────────────────────
 
-export const TEAM_NOTICE_KINDS = ["logistics_quote", "carrier_due", "carrier_overdue", "bill_due", "bill_overdue", "bill_paid", "bill_found", "logistics_pay_due", "logistics_bol", "bank_txn", "deal_complete", "deal_milestone", "call_urgent"] as const;
+export const TEAM_NOTICE_KINDS = ["logistics_quote", "carrier_due", "carrier_overdue", "bill_due", "bill_overdue", "bill_paid", "bill_found", "logistics_pay_due", "logistics_bol", "bank_txn", "deal_complete", "deal_milestone", "call_urgent", "plan_due", "plan_assigned"] as const;
 export type TeamNoticeKind = (typeof TEAM_NOTICE_KINDS)[number];
 export const isTeamNoticeKind = (k: string): k is TeamNoticeKind => (TEAM_NOTICE_KINDS as readonly string[]).includes(k);
 
 /** R-464: the kinds only an admin sees. "Pay <payee> today" is raised on the morning of a logistics pay date
  *  and is the owner's to act on; the server hides it from everyone else and this list does too. */
-export const ADMIN_NOTICE_KINDS = ["logistics_pay_due", "call_urgent"] as const;
+export const ADMIN_NOTICE_KINDS = ["logistics_pay_due", "call_urgent", "plan_due", "plan_assigned"] as const;
 const isAdminKind = (k: string): boolean => (ADMIN_NOTICE_KINDS as readonly string[]).includes(k);
 
 /** Who sees the bell with these notices: an admin (as always), or anyone who sees deals or the books. A
@@ -62,7 +62,7 @@ export function leadNoticesOf(list: readonly LeadNotification[] | null | undefin
 
 /** R-477: the server's notices that ask something of you. They count on the bell. A paid bill and a supplier's
  *  details only tell you something. */
-export const NEEDS_YOU_NOTICE_KINDS = ["bill_due", "bill_overdue", "bill_found", "carrier_due", "carrier_overdue", "logistics_quote", "logistics_pay_due", "call_urgent"] as const;
+export const NEEDS_YOU_NOTICE_KINDS = ["bill_due", "bill_overdue", "bill_found", "carrier_due", "carrier_overdue", "logistics_quote", "logistics_pay_due", "call_urgent", "plan_due", "plan_assigned"] as const;
 export const isNeedsYouKind = (k: string): boolean => (NEEDS_YOU_NOTICE_KINDS as readonly string[]).includes(k);
 
 /** R-478: the notices that raise an operating-system alert but do not count on the bell. A BOL uploaded to a load is
@@ -81,7 +81,9 @@ export type NoticeTarget =
   /** R-496: a completed deal opens Deal Flow on its invoice number. */
   | { to: "deal"; invoice: string }
   /** R-594: a call request opens Booked calls (on Clients) on that call. */
-  | { to: "call"; id: string };
+  | { to: "call"; id: string }
+  /** Calendar plan notice opens the in-app Calendar on that day/plan. */
+  | { to: "calendar"; day?: string; planId?: string };
 
 const payloadOf = (n: Pick<LeadNotification, "payload_json">): Record<string, unknown> => {
   try {
@@ -129,6 +131,12 @@ export function noticeTarget(n: Pick<LeadNotification, "kind" | "payload_json"> 
     case "call_request":
     case "call_urgent":
       return n.entity_id ? { to: "call", id: n.entity_id } : null;
+    case "plan_due":
+    case "plan_assigned": {
+      const planId = idIn(p, "plan_id") || ((n.entity_id || "").startsWith("plan:") ? (n.entity_id || "").split(":")[1] || "" : "");
+      const day = idIn(p, "due_day");
+      return { to: "calendar", ...(day ? { day } : {}), ...(planId ? { planId } : {}) };
+    }
     default:
       return null;
   }
@@ -150,12 +158,17 @@ export const NOTICE_KIND_LABEL: Record<TeamNoticeKind, string> = {
   // R-709: the team passed another hundred completed deals.
   deal_milestone: "Milestone",
   call_urgent: "Urgent call",
+  plan_due: "Plan due",
+  plan_assigned: "Plan assigned",
 };
 
 /** The Bills screen opens a bill from another screen the same stash-then-switch way Invoices does. */
 export const BILL_OPEN_KEY = "bills_open_id";
 /** R-594: Clients opens Booked calls on this call when a call notice asks for it, the same stash-then-switch way. */
 export const CALL_OPEN_KEY = "calls_open_id";
+/** Calendar opens on this day / plan when another screen or notice asks for it. */
+export const CALENDAR_OPEN_DAY_KEY = "calendar_open_day";
+export const CALENDAR_OPEN_PLAN_KEY = "calendar_open_plan";
 /** R-464: Settings opens on this Team sub-screen when another screen asks for the pay tracker. */
 export const PAY_TRACKER_KEY = "settings_team_sub";
 export const PAY_TRACKER_SUB = "payouts";
@@ -165,7 +178,7 @@ export function canOpenTarget(t: NoticeTarget | null, me: Perms | null | undefin
   if (!t || !me) return false;
   if (t.to === "bill" || t.to === "bank") return isAdmin(me) || can(me, "financials:view");
   if (t.to === "deal") return isAdmin(me) || can(me, "deal_flow:view");
-  if (t.to === "call") return isAdmin(me);
+  if (t.to === "call" || t.to === "calendar") return isAdmin(me);
   return canViewLogistics(me);
 }
 
@@ -207,12 +220,13 @@ export function mergeSeen(prev: readonly string[] | null, ids: readonly string[]
 
 /** R-492: the switch in Settings, Notifications, that decides whether a notice of this kind is raised: the same
  *  per-person switches as the phone's pushes, so one choice covers both. null for a kind no switch covers. */
-export type NoticeSwitch = "bills" | "quotes" | "bank" | "logistics" | "deals";
+export type NoticeSwitch = "bills" | "quotes" | "bank" | "logistics" | "deals" | "plans";
 export function switchOf(kind: string): NoticeSwitch | null {
   if (/^bill_/.test(kind) || /^carrier_/.test(kind) || kind === "logistics_pay_due") return "bills";
   if (kind === "logistics_quote" || kind === "logistics_bol") return "quotes";
   if (kind === "bank_txn") return "bank";
   if (kind === "deal_complete" || kind === "deal_milestone") return "deals";
+  if (kind === "plan_due" || kind === "plan_assigned") return "plans";
   return null;
 }
 
@@ -376,6 +390,8 @@ const ROW_INFO: Record<RowKind, { group: NoticeGroup; label: string; urgency: Ur
   lot_feed_repeat: { group: "requests", label: "Already listed", urgency: "needs" },
   call_request: { group: "calls", label: "Call request", urgency: "needs" },
   call_urgent: { group: "calls", label: NOTICE_KIND_LABEL.call_urgent, urgency: "overdue" },
+  plan_due: { group: "requests", label: NOTICE_KIND_LABEL.plan_due, urgency: "needs" },
+  plan_assigned: { group: "requests", label: NOTICE_KIND_LABEL.plan_assigned, urgency: "needs" },
   supply_lead: { group: "leads", label: "New lead", urgency: "needs" },
   supplier_profile: { group: "leads", label: "Supplier details", urgency: "info" },
 };
@@ -408,7 +424,11 @@ export function dueDayOf(n: Pick<LeadNotification, "kind" | "entity_id" | "due_d
   const parts = (n.entity_id || "").split(":");
   let day = "";
   if (parts[0] === "lpay" && n.kind === "logistics_pay_due") day = parts[parts.length - 1];
-  else if ((parts[0] === "bill" && n.kind.startsWith("bill_")) || (parts[0] === "carrier" && n.kind.startsWith("carrier_"))) day = parts[parts.length - 2] ?? "";
+  else if (
+    (parts[0] === "bill" && n.kind.startsWith("bill_")) ||
+    (parts[0] === "carrier" && n.kind.startsWith("carrier_")) ||
+    (parts[0] === "plan" && n.kind.startsWith("plan_") && parts.length >= 4)
+  ) day = parts[parts.length - 2] ?? "";
   return DAY_RE.test(day) ? day : "";
 }
 

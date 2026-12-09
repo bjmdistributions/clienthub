@@ -8,10 +8,11 @@ describe("sections", () => {
   it("places every screen in exactly one section", () => {
     const ids = ALL_TABS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(38); // R-648: Purchases folded into Warehouse > Loads
+    expect(ids.length).toBe(39);
   });
 
   it("maps the screens the way the mockups group them", () => {
+    expect(sectionOfTab("calendar")?.id).toBe("calendar");
     expect(sectionOfTab("dealflow")?.id).toBe("deals");
     expect(sectionOfTab("purchaseorder")?.id).toBe("deals");
     expect(sectionOfTab("newsletter")?.id).toBe("clients");
@@ -43,6 +44,7 @@ describe("sections", () => {
     expect(shellDrawsHeader("financials")).toBe(true);
     // R-605: Invoices is one screen but fills the shell's action slot, so the shell keeps its title and slot.
     expect(shellDrawsHeader("invoices")).toBe(true);
+    expect(shellDrawsHeader("calendar")).toBe(true);
   });
 
   it("puts Invoices in its own section right above Deals (R-605)", () => {
@@ -66,7 +68,7 @@ describe("sections", () => {
 
   it("orders the sidebar as chosen, drops ids it does not know and appends the rest in default order", () => {
     const got = layoutSections({ sections: ["money", "gone", "deals"], hidden: [], tabs: {} }).map((s) => s.id);
-    expect(got).toEqual(["money", "deals", "home", "invoices", "clients", "inventory", "logistics", "insights", "more", "settings", "members"]);
+    expect(got).toEqual(["money", "deals", "home", "calendar", "invoices", "clients", "inventory", "logistics", "insights", "more", "settings", "members"]);
   });
 
   it("orders a section's screens as chosen and appends the ones not listed", () => {
@@ -138,7 +140,7 @@ describe("sections", () => {
   it("moves sections above More, renames them and only removes your own", () => {
     let l = addSection(EMPTY, "mine", "Suppliers");
     l = moveSection(l, "mine", 1);
-    expect(layoutSections(l).map((s) => s.id).slice(0, 3)).toEqual(["home", "mine", "invoices"]);
+    expect(layoutSections(l).map((s) => s.id).slice(0, 3)).toEqual(["home", "mine", "calendar"]);
     expect(moveSection(l, "more", 0)).toBe(l);
     expect(moveSection(l, "mine", 1)).toBe(l);
 

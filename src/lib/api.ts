@@ -348,7 +348,9 @@ export interface LeadNotification {
     // R-496: a deal was completed (title "Deal completed", payload carries the deal and its invoice number).
     | "deal_complete"
     // R-709: the team passed another hundred completed deals (title "300 deals closed", payload carries the number).
-    | "deal_milestone";
+    | "deal_milestone"
+    | "plan_due"
+    | "plan_assigned";
   title: string;
   body: string;
   payload_json: string | null;
@@ -3019,6 +3021,89 @@ export interface CalendarState {
   url?: string;
 }
 
+export interface CalendarPlan {
+  id: string;
+  title: string;
+  notes: string;
+  week_of: string;
+  due_day: string;
+  due_time: string;
+  remind: boolean;
+  urgent: boolean;
+  color: string;
+  assignee_id: string;
+  assignee_name: string;
+  created_by: string;
+  created_by_name: string;
+  position: number;
+  done: boolean;
+  done_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CalendarEventCategory = "plans" | "money" | "trucks" | "calls";
+export type CalendarEventKind = "plan" | "bill" | "carrier" | "payday" | "invoice" | "repeat" | "pickup" | "delivery" | "call" | "task";
+
+export interface CalendarEventItem {
+  key: string;
+  id: string;
+  kind: CalendarEventKind;
+  category: CalendarEventCategory;
+  day: string;
+  time: string;
+  title: string;
+  subtitle: string;
+  notes?: string;
+  location?: string;
+  status?: string;
+  amount?: number | null;
+  tone?: "in" | "out" | "";
+  color?: string;
+  remind?: boolean;
+  assignee_id?: string;
+  done: boolean;
+  urgent: boolean;
+  target?: { tab: string; route: string; id: string };
+  plan?: CalendarPlan;
+}
+
+export interface CalendarViewResponse {
+  today: string;
+  this_monday: string;
+  focus_week: string;
+  from: string;
+  to: string;
+  is_admin: boolean;
+  google_connected: boolean;
+  admins: { id: string; name: string }[];
+  events: CalendarEventItem[];
+  overdue_plans: CalendarPlan[];
+  week_ideas: CalendarPlan[];
+  ideas: CalendarPlan[];
+  attention: {
+    overdue_plans: number;
+    overdue_money: number;
+    unbooked_loads: { id: string; code: string; day: string; place: string; route: string }[];
+    pending_calls: { id: string; name: string; company: string; best_time: string; urgent: boolean; route: string }[];
+  };
+}
+
+export interface CalendarPlanInput {
+  title?: string;
+  notes?: string;
+  week_of?: string;
+  due_day?: string;
+  due_time?: string;
+  remind?: boolean;
+  urgent?: boolean;
+  color?: string;
+  assignee_id?: string;
+  position?: number;
+  done?: boolean;
+  archived?: boolean;
+}
+
 export interface InboundLoad {
   id: string;
   source: string;
@@ -5596,6 +5681,14 @@ export const api = {
   // R-559: the Muse upload address (server side). `key` is only on the answer to "key", once.
   googleCalendar: (action: "get" | "app" | "connect" | "share" | "sync" | "disconnect", body?: Record<string, unknown>) =>
     invoke<CalendarState>("google_calendar", { action, body: body ?? null }),
+  calendarView: (params?: { from?: string; to?: string; week?: string }) =>
+    invoke<CalendarViewResponse>("google_calendar", { action: "view", body: params ?? {} }),
+  calendarCreatePlan: (input: CalendarPlanInput) =>
+    invoke<{ ok: boolean; plan: CalendarPlan }>("google_calendar", { action: "create_plan", body: input }),
+  calendarUpdatePlan: (id: string, input: CalendarPlanInput) =>
+    invoke<{ ok: boolean; plan: CalendarPlan }>("google_calendar", { action: "update_plan", body: { id, ...input } }),
+  calendarRollover: (toDay?: string) =>
+    invoke<{ ok: boolean; moved: number; to_day: string }>("google_calendar", { action: "rollover", body: toDay ? { to_day: toDay } : {} }),
   lotFeed: (action: "get" | "set" | "key" | "off", body?: { review?: boolean; expire_days?: number }) =>
     invoke<LotFeedSettings>("lot_feed", { action, body: body ?? null }),
   lotFeedHeld: (approvalId: string) => invoke<LotFeedHeld>("lot_feed", { action: "held", body: { approval_id: approvalId } }),

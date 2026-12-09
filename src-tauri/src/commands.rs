@@ -11325,6 +11325,24 @@ pub async fn google_calendar(action: String, body: Option<Value>) -> Result<Valu
     let body = body.unwrap_or_else(|| json!({}));
     let req = match action.as_str() {
         "get" => http.get(format!("{base}/api/calendar")),
+        "view" => {
+            let mut q: Vec<(&str, String)> = Vec::new();
+            for k in ["from", "to", "week"] {
+                if let Some(v) = body.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                    q.push((k, v.to_string()));
+                }
+            }
+            http.get(format!("{base}/api/calendar/view")).query(&q)
+        }
+        "create_plan" => http.post(format!("{base}/api/calendar/plans")).json(&body),
+        "update_plan" => {
+            let id = body.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err("Invalid plan id".into());
+            }
+            http.post(format!("{base}/api/calendar/plans/{id}")).json(&body)
+        }
+        "rollover" => http.post(format!("{base}/api/calendar/plans/rollover")).json(&body),
         "app" => http.post(format!("{base}/api/calendar/app")).json(&body),
         "connect" => http.post(format!("{base}/api/calendar/connect")).json(&json!({})),
         "share" => http.post(format!("{base}/api/calendar/share")).json(&body),

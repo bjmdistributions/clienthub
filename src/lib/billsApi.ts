@@ -280,6 +280,8 @@ export interface PushPrefs {
   bank?: boolean;
   /** R-496: a deal was completed. */
   deals?: boolean;
+  /** Calendar & weekly plan reminders and assignments. */
+  plans?: boolean;
 }
 
 export interface PushPrefsResponse {

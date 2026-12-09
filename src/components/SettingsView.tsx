@@ -1139,6 +1139,7 @@ const PHONE_ROWS: { key: keyof PushPrefs; label: string; hint: string }[] = [
   { key: "deals", label: "Deals completed", hint: "The money chime when a deal is completed." },
   { key: "bank", label: "Bank activity", hint: "Each new deposit or charge, with its amount. A wire or Zelle coming in plays the money chime." },
   { key: "quotes", label: "Quotes from logistics", hint: "A quote is ready to put on the invoice, or a BOL was uploaded." },
+  { key: "plans", label: "Calendar & weekly plans", hint: "Plan reminders, morning schedule summary, and plans assigned by another admin." },
   { key: "forms", label: "Form submissions", hint: "A new supplier lead, call request or storefront offer." },
   { key: "inventory", label: "Inventory", hint: "Listings that need renewing. Off until you turn it on." },
   { key: "logistics", label: "Logistics: quotes and bookings", hint: "A load needs a quote, or its quote was accepted and it is ready to book." },
@@ -4424,10 +4425,19 @@ function CalendarTab() {
   return (
     <div className="max-w-2xl space-y-5">
       <div>
-        <SectionLabel>Company calendar</SectionLabel>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <SectionLabel>Company calendar</SectionLabel>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "calendar" }))}
+            className={btn}
+          >
+            Open Ecliptr Calendar
+          </button>
+        </div>
         <p className="text-[13px] text-muted mt-1 leading-relaxed">
           Ecliptr writes its dates into two calendars in your company Google account.{" "}<strong className="text-ink-2">Ecliptr</strong> has
-          bills due, carriers to pay, the logistics pay day, invoices due, every pickup and delivery, and your booked calls, which show in red with a reminder 15 minutes before.{" "}
+          bills due, carriers to pay, the logistics pay day, invoices due, every pickup and delivery, your booked calls (in red with a reminder 15 minutes before), and your dated Admin Plans.{" "}
           <strong className="text-ink-2">Ecliptr Logistics</strong> has the pickups and deliveries only, with no money on it.
           It updates every two minutes. Change a date in Ecliptr, not in Google: a change made in Google is written over the next time that item changes.
         </p>

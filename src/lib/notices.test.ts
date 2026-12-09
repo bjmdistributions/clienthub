@@ -136,9 +136,19 @@ describe("the pay-day notice (R-464)", () => {
   const payDay = (id: string, over: Partial<LeadNotification> = {}) =>
     note(id, "logistics_pay_due", { title: "Pay Sam Rivera today", body: "2 loads. Open it to record the payment.", payload_json: '{"pay_date":"2026-10-09"}', ...over });
 
-  it("is one of the team kinds, and the only admin kind", () => {
+  it("is one of the team kinds, and gated with the admin kinds", () => {
     expect(TEAM_NOTICE_KINDS).toContain("logistics_pay_due");
-    expect([...ADMIN_NOTICE_KINDS]).toEqual(["logistics_pay_due", "call_urgent"]);
+    expect([...ADMIN_NOTICE_KINDS]).toEqual(["logistics_pay_due", "call_urgent", "plan_due", "plan_assigned"]);
+  });
+  it("routes calendar plan notices to Calendar for admins only under the plans switch", () => {
+    const pd = note("pd1", "plan_due", { entity_id: "plan:pl9:2026-12-09:due", payload_json: '{"plan_id":"pl9","due_day":"2026-12-09"}' });
+    expect(noticeTarget(pd)).toEqual({ to: "calendar", day: "2026-12-09", planId: "pl9" });
+    expect(canOpenTarget(noticeTarget(pd), { permissions: ["admin:manage"] })).toBe(true);
+    expect(canOpenTarget(noticeTarget(pd), { permissions: ["clients:view"] })).toBe(false);
+    expect(switchOf("plan_due")).toBe("plans");
+    expect(switchOf("plan_assigned")).toBe("plans");
+    expect(teamNoticesOf([pd], false)).toEqual([]);
+    expect(teamNoticesOf([pd], true).map((n) => n.id)).toEqual(["pd1"]);
   });
   it("an admin sees it in the list, newest first among the rest", () => {
     const list = [note("a", "carrier_due", { created_at: hoursAgo(5) }), payDay("p", { created_at: hoursAgo(1) }), note("b", "bill_due", { created_at: hoursAgo(3) })];

@@ -6,7 +6,7 @@ export interface Perms {
 }
 
 export type Feature =
-  | "dashboard" | "clients" | "invoices" | "quotes" | "completed" | "dealflow"
+  | "dashboard" | "calendar" | "clients" | "invoices" | "quotes" | "completed" | "dealflow"
   | "suppliers" | "analytics" | "newsletter" | "brief" | "globe" | "settings"
   | "tiers" | "inventory" | "automation" | "notes" | "receivables" | "payables"
   | "financials" | "clientreceipt" | "logistics" | "bols";
@@ -22,6 +22,7 @@ export function can(me: Perms | null | undefined, perm: string): boolean {
 export function tabPerm(feature: Feature): string | null {
   switch (feature) {
     case "dashboard":
+    case "calendar":
     case "globe":
     case "automation":
     case "notes":

@@ -7,7 +7,7 @@
 // tab bar and no shell header; the screen draws its own PageHeader.
 
 export type TabId =
-  | "dashboard" | "clients" | "tiers" | "completed" | "dealflow" | "suppliers" | "coldcalls" | "inventory"
+  | "dashboard" | "calendar" | "clients" | "tiers" | "completed" | "dealflow" | "suppliers" | "coldcalls" | "inventory"
   | "warehouse" | "renewals" | "lotengine" | "showpacking" | "manifest" | "invoices"
   | "quotes" | "releaseletter" | "clientreceipt" | "purchaseorder" | "newsletter" | "analytics"
   | "brief" | "automation" | "globe" | "notes" | "documents" | "approvals" | "portals" | "checkup"
@@ -15,7 +15,7 @@ export type TabId =
   | "settings" | "members";
 
 // R-648: Purchases is no longer a section. Every purchase order is a load in Warehouse > Loads; a saved layout naming it drops it.
-export type SectionId = "home" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings" | "members";
+export type SectionId = "home" | "calendar" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings" | "members";
 
 export interface TabDef { id: TabId; label: string }
 export interface SectionDef {
@@ -30,6 +30,7 @@ export interface SectionDef {
 
 export const SECTIONS: SectionDef[] = [
   { id: "home", label: "Home", tabs: [{ id: "dashboard", label: "Home" }] },
+  { id: "calendar", label: "Calendar", tabs: [{ id: "calendar", label: "Calendar" }] },
   // R-605: Invoices is its own sidebar item again, right above Deals (Jack: "put the invoice back above deals").
   { id: "invoices", label: "Invoices", tabs: [{ id: "invoices", label: "Invoices" }] },
   { id: "deals", label: "Deals", tabs: [

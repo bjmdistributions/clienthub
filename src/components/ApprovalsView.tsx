@@ -16,7 +16,7 @@ import StatusPill from "./StatusPill";
 import { openLoadInLogistics } from "./LogisticsPayCarriers";
 import { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import {
-  BILL_OPEN_KEY, CALL_OPEN_KEY, GROUP_LABEL, callRow, canOpenTarget, canSeeGroup, customerRow, noticeRow, noticeTarget, requestRow,
+  BILL_OPEN_KEY, CALENDAR_OPEN_DAY_KEY, CALENDAR_OPEN_PLAN_KEY, CALL_OPEN_KEY, GROUP_LABEL, callRow, canOpenTarget, canSeeGroup, customerRow, noticeRow, noticeTarget, requestRow,
   type NoticeGroup, type NoticeTarget,
 } from "../lib/notices";
 import type { NoticeState } from "../lib/useNotices";
@@ -51,6 +51,14 @@ function openTarget(t: NoticeTarget) {
   if (t.to === "load") { openLoadInLogistics(t.id, t.step); return; }
   if (t.to === "logistics") { window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "logistics" })); return; }
   if (t.to === "bank") { window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "financials" })); return; }
+  if (t.to === "calendar") {
+    try {
+      if (t.day) localStorage.setItem(CALENDAR_OPEN_DAY_KEY, t.day);
+      if (t.planId) localStorage.setItem(CALENDAR_OPEN_PLAN_KEY, t.planId);
+    } catch { /* storage blocked: Calendar just opens */ }
+    window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "calendar" }));
+    return;
+  }
   if (t.to === "call") {
     try { localStorage.setItem(CALL_OPEN_KEY, t.id); } catch { /* storage blocked: Clients just opens */ }
     window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "clients" }));
@@ -611,7 +619,7 @@ function BillPane({ billId, dueDay, onPaid, onOpen, children }: { billId: string
   );
 }
 
-const OPEN_WORDS: Record<NoticeTarget["to"], string> = { load: "Open the load", logistics: "Open Logistics", bill: "Open Bills", bank: "Open Financials", deal: "Open the deal", call: "Open the call" };
+const OPEN_WORDS: Record<NoticeTarget["to"], string> = { load: "Open the load", logistics: "Open Logistics", bill: "Open Bills", bank: "Open Financials", deal: "Open the deal", call: "Open the call", calendar: "Open Calendar" };
 /** One plain sentence about a notice that is answered on another screen. */
 const ABOUT: Partial<Record<InboxKind, string>> = {
   bill_found: "A payment in your bank repeats like a bill. Bills asks whether it is one.",
@@ -625,6 +633,8 @@ const ABOUT: Partial<Record<InboxKind, string>> = {
   deal_complete: "This deal is complete.",
   unsubscribe: "They no longer get your emails. Nothing to do.",
   supplier_profile: "A supplier sent their details.",
+  plan_due: "Scheduled on your Ecliptr Calendar. Clears automatically once marked done or moved.",
+  plan_assigned: "Added to the shared Admin Calendar.",
 };
 
 type DoneTab = "todo" | "done";
