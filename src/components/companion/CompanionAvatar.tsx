@@ -33,6 +33,7 @@ const TRACKABLE_MOODS: ReadonlySet<CompanionMood> = new Set([
   "idle",
   "nudge",
   "listening",
+  "thinking",
 ]);
 
 const MOOD_DEFAULT_LABELS: Record<CompanionMood, string> = {
@@ -188,7 +189,8 @@ export function CompanionAvatar({
       return;
     }
 
-    const PROXIMITY_RADIUS = 320;
+    // R-771: the eyes follow the mouse anywhere in the window, at full strength once it is
+    // off the face (inside 44px they ease toward the middle so they do not flick).
     const MAX_GX = mood === "nudge" ? 2.1 : 3.4;
     const MAX_GY = mood === "nudge" ? 1.6 : 2.6;
 
@@ -210,15 +212,11 @@ export function CompanionAvatar({
       const dy = e.clientY - cached.cy;
       const dist = Math.hypot(dx, dy);
 
-      if (dist < PROXIMITY_RADIUS && dist > 1) {
-        pointerActiveRef.current = true;
-        const proximityWeight = 1 - Math.pow(dist / PROXIMITY_RADIUS, 1.6);
-        const dirScale = Math.min(1, dist / 44) * proximityWeight;
-        const ux = dx / dist;
-        const uy = dy / dist;
-        setGaze(ux * MAX_GX * dirScale, uy * MAX_GY * dirScale);
-      } else if (pointerActiveRef.current) {
-        pointerActiveRef.current = false;
+      pointerActiveRef.current = true;
+      if (dist > 1) {
+        const dirScale = Math.min(1, dist / 44);
+        setGaze((dx / dist) * MAX_GX * dirScale, (dy / dist) * MAX_GY * dirScale);
+      } else {
         setGaze(0, 0);
       }
     };
