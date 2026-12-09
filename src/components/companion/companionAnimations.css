@@ -1,0 +1,909 @@
+/* ════════════════════════════════════════════════════════════════════════════
+   Ecliptr Companion Character ("Ecliptr Muse / Dot") — Desktop Animations & Theme
+   Matches R-583 Satoshi palette: Light, Dark (html.dark), Mono (html.matte),
+   Colored Accents (html[data-accent] / html:not(.matte)), and Calmer Motion
+   (html.calm / prefers-reduced-motion: reduce).
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root {
+  /* Core dimensional umbral orb tokens — Light theme default */
+  --eca-orb-hi: #2A2D37;
+  --eca-orb-mid: #15171D;
+  --eca-orb-lo: #090A0D;
+  --eca-orb-rim-top: rgba(255, 255, 255, 0.34);
+  --eca-orb-rim-bot: rgba(255, 255, 255, 0.08);
+  --eca-eye: #FAFAFA;
+  --eca-eye-glint: rgba(255, 255, 255, 0.95);
+  --eca-shadow-fill: rgba(10, 10, 14, 0.17);
+  --eca-cutout: rgb(var(--c-surface, 255 255 255));
+
+  /* Eclipse corona & accent reactivity — adapts to --c-accent & Mono */
+  --eca-accent-rgb: var(--c-accent, 10 10 10);
+  --eca-corona-a: rgba(255, 255, 255, 0.72);
+  --eca-corona-b: rgb(var(--c-accent, 10 10 10) / 0.36);
+  --eca-corona-c: rgb(var(--c-ink, 10 10 10) / 0.14);
+  --eca-aura-color: rgb(var(--c-accent, 10 10 10) / 0.16);
+  --eca-ring-stroke: rgb(var(--c-accent, 10 10 10) / 0.34);
+  --eca-moon-fill: rgb(var(--c-ink, 10 10 10));
+  --eca-moon-halo: rgb(var(--c-surface, 255 255 255));
+  --eca-spark-fill: rgb(var(--c-accent, 10 10 10));
+
+  /* Warm nudge pulse stays warm amber in Mono, or blends accent when colored */
+  --eca-nudge-rgb: 234 152 28;
+
+  /* Badge & speech micro-pill tokens */
+  --eca-badge-bg: rgb(var(--c-accent-fill, var(--c-accent, 10 10 10)));
+  --eca-badge-fg: rgb(var(--c-on-accent, 255 255 255));
+  --eca-badge-urgent-bg: var(--rail-badge, #E7000B);
+  --eca-badge-urgent-fg: #FFFFFF;
+
+  --eca-pill-bg: rgb(var(--c-surface, 255 255 255));
+  --eca-pill-fg: rgb(var(--c-ink, 10 10 10));
+  --eca-pill-border: rgba(0, 0, 0, 0.09);
+  --eca-pill-shadow: var(--shadow-panel, 0 0 0 1px rgba(0, 0, 0, 0.08), 0 14px 28px -12px rgba(0, 0, 0, 0.18));
+
+  /* Live gaze tracking offsets (driven smoothly by pointer proximity / curious glances) */
+  --eca-gx: 0px;
+  --eca-gy: 0px;
+
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  isolation: isolate;
+}
+
+.eca-root[data-clickable="true"] {
+  cursor: pointer;
+  border-radius: 9999px;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.eca-root[data-clickable="true"]:hover {
+  transform: translateY(-1.5px) scale(1.03);
+}
+
+.eca-root[data-clickable="true"]:active {
+  transform: translateY(0.5px) scale(0.96);
+  transition-duration: 70ms;
+}
+
+.eca-root[data-clickable="true"]:focus-visible {
+  outline: 2px solid rgb(var(--c-ink, 10 10 10) / 0.45);
+  outline-offset: 3px;
+}
+
+/* ── Theme Adaptations: Colored Accent vs Mono vs Dark ─────────────────────── */
+
+/* Light mode with active color accent (either Mono off or explicit data-accent) */
+html:not(.matte) .eca-root,
+html[data-accent] .eca-root {
+  --eca-orb-rim-bot: rgb(var(--c-accent) / 0.26);
+  --eca-corona-a: var(--accent-400, rgb(var(--c-accent)));
+  --eca-corona-b: rgb(var(--c-accent) / 0.55);
+  --eca-corona-c: rgb(var(--c-accent) / 0.14);
+  --eca-aura-color: rgb(var(--c-accent) / 0.24);
+  --eca-ring-stroke: rgb(var(--c-accent) / 0.46);
+  --eca-moon-fill: rgb(var(--c-accent-fill, var(--c-accent)));
+  --eca-spark-fill: rgb(var(--c-accent));
+  --eca-nudge-rgb: var(--c-accent);
+}
+
+/* Dark mode base (Mono dark — total solar eclipse aesthetic: luminous pearlescent corona around dark moon) */
+html.dark .eca-root {
+  --eca-orb-hi: #323643;
+  --eca-orb-mid: #181A21;
+  --eca-orb-lo: #0B0C10;
+  --eca-orb-rim-top: rgba(255, 255, 255, 0.46);
+  --eca-orb-rim-bot: rgba(255, 255, 255, 0.12);
+  --eca-eye: #FFFFFF;
+  --eca-shadow-fill: rgba(0, 0, 0, 0.58);
+
+  --eca-corona-a: rgba(255, 255, 255, 0.88);
+  --eca-corona-b: rgba(250, 250, 250, 0.36);
+  --eca-corona-c: rgba(250, 250, 250, 0.10);
+  --eca-aura-color: rgba(255, 255, 255, 0.14);
+  --eca-ring-stroke: rgba(250, 250, 250, 0.38);
+  --eca-moon-fill: #FAFAFA;
+  --eca-moon-halo: #0A0A0A;
+  --eca-spark-fill: #FAFAFA;
+  --eca-nudge-rgb: 240 176 56;
+
+  --eca-pill-bg: rgb(var(--c-surface-2, 23 23 23));
+  --eca-pill-fg: rgb(var(--c-ink, 250 250 250));
+  --eca-pill-border: rgba(255, 255, 255, 0.14);
+  --eca-pill-shadow: var(--shadow-panel, 0 0 0 1px rgba(255, 255, 255, 0.15), 0 20px 40px -14px rgba(0, 0, 0, 0.65));
+}
+
+/* Dark mode with active color accent */
+html.dark:not(.matte) .eca-root,
+html.dark[data-accent] .eca-root {
+  --eca-orb-rim-bot: rgb(var(--c-accent) / 0.34);
+  --eca-corona-a: #FFFFFF;
+  --eca-corona-b: rgb(var(--c-accent) / 0.72);
+  --eca-corona-c: rgb(var(--c-accent) / 0.18);
+  --eca-aura-color: rgb(var(--c-accent) / 0.28);
+  --eca-ring-stroke: rgb(var(--c-accent) / 0.55);
+  --eca-moon-fill: rgb(var(--c-accent));
+  --eca-spark-fill: rgb(var(--c-accent));
+  --eca-nudge-rgb: var(--c-accent);
+}
+
+/* ── SVG Canvas & Base Layers ──────────────────────────────────────────────── */
+
+.eca-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.eca-shadow {
+  fill: var(--eca-shadow-fill);
+  transform-origin: 40px 72.5px;
+  transition: opacity 0.32s ease, transform 0.32s ease;
+}
+
+.eca-float {
+  transform-origin: 40px 38.5px;
+}
+
+.eca-body-motion {
+  transform-origin: 40px 38.5px;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
+}
+
+.eca-aura {
+  opacity: 0.65;
+  transform-origin: 40px 38.5px;
+  transition: opacity 0.35s ease;
+}
+
+.eca-corona-spin {
+  transform-origin: 40px 38.5px;
+  animation: eca-corona-rotate 16s linear infinite;
+}
+
+.eca-diamond-glint {
+  fill: var(--eca-corona-a);
+  opacity: 0.78;
+  transform-origin: 20.5px 21px;
+  animation: eca-glint-twinkle 4.2s ease-in-out infinite;
+}
+
+.eca-specular {
+  transform: translate(calc(var(--eca-gx) * -0.24), calc(var(--eca-gy) * -0.24));
+  transition: transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+/* ── Face, Gaze Tracking & Natural Blinking ────────────────────────────────── */
+
+.eca-face {
+  transform: translate(var(--eca-gx), var(--eca-gy));
+  transition: transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.eca-blink-wrap {
+  transform-origin: 40px 38.5px;
+  transition: transform 0.065s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.eca-root[data-blinking="true"] .eca-blink-wrap {
+  transform: scaleY(0.07) scaleX(1.06);
+}
+
+.eca-eye-shape {
+  fill: var(--eca-eye);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.eca-eye-left {
+  transform-origin: 32.2px 38.5px;
+}
+
+.eca-eye-right {
+  transform-origin: 47.8px 38.5px;
+}
+
+.eca-eye-glint {
+  fill: var(--eca-orb-mid);
+  opacity: 0.22;
+}
+
+.eca-eye-spark {
+  fill: var(--eca-eye-glint);
+}
+
+.eca-arc-eye {
+  fill: none;
+  stroke: var(--eca-eye);
+  stroke-width: 2.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Toggle visibility of mood-specific facial geometry & FX */
+.eca-eyes-standard,
+.eca-eyes-speaking,
+.eca-eyes-celebrate,
+.eca-eyes-sleeping,
+.eca-listen-rings,
+.eca-nudge-rings,
+.eca-orbit-layer,
+.eca-sparks-layer,
+.eca-sleep-motes,
+.eca-listen-mouth,
+.eca-nudge-brows {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.eca-root[data-mood="idle"] .eca-eyes-standard,
+.eca-root[data-mood="nudge"] .eca-eyes-standard,
+.eca-root[data-mood="listening"] .eca-eyes-standard,
+.eca-root[data-mood="thinking"] .eca-eyes-standard {
+  opacity: 1;
+}
+
+.eca-root[data-mood="speaking"] .eca-eyes-speaking {
+  opacity: 1;
+}
+
+.eca-root[data-mood="celebrate"] .eca-eyes-celebrate {
+  opacity: 1;
+}
+
+.eca-root[data-mood="sleeping"] .eca-eyes-sleeping {
+  opacity: 0.72;
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 1: "idle" — Calm 4s levitation, soft shadow scale, natural blinks
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="idle"] .eca-float {
+  animation: eca-idle-float 4s ease-in-out infinite;
+}
+
+.eca-root[data-mood="idle"] .eca-shadow {
+  animation: eca-idle-shadow 4s ease-in-out infinite;
+}
+
+@keyframes eca-idle-float {
+  0%, 100% { transform: translateY(0px); }
+  50%      { transform: translateY(-3.4px); }
+}
+
+@keyframes eca-idle-shadow {
+  0%, 100% { transform: scale(1, 1); opacity: 1; }
+  50%      { transform: scale(0.85, 0.88); opacity: 0.72; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 2: "nudge" — Perked-up double-hop bounce, warm corona pulse, upward gaze
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="nudge"] {
+  --eca-aura-color: rgb(var(--eca-nudge-rgb) / 0.30);
+}
+
+.eca-root[data-mood="nudge"] .eca-float {
+  animation: eca-nudge-hop 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.eca-root[data-mood="nudge"] .eca-shadow {
+  animation: eca-nudge-shadow 3.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.eca-root[data-mood="nudge"] .eca-nudge-rings {
+  opacity: 1;
+}
+
+.eca-root[data-mood="nudge"] .eca-nudge-brows {
+  opacity: 0.92;
+}
+
+/* Eyes glance upward-right toward the top-right notification badge */
+.eca-root[data-mood="nudge"] .eca-eyes-standard {
+  transform: translate(1.8px, -2.2px);
+}
+
+.eca-root[data-mood="nudge"] .eca-eye-left,
+.eca-root[data-mood="nudge"] .eca-eye-right {
+  transform: scale(1.05, 1.08);
+}
+
+.eca-nudge-ring {
+  fill: none;
+  stroke: rgb(var(--eca-nudge-rgb));
+  stroke-width: 1.8;
+  transform-origin: 40px 38.5px;
+}
+
+.eca-root[data-mood="nudge"] .eca-nudge-ring-1 {
+  animation: eca-nudge-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.eca-root[data-mood="nudge"] .eca-nudge-ring-2 {
+  animation: eca-nudge-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+}
+
+@keyframes eca-nudge-hop {
+  0%, 48%, 100% { transform: translateY(0px) scale(1, 1); }
+  5%            { transform: translateY(1.4px) scale(1.05, 0.94); }
+  14%           { transform: translateY(-6.2px) scale(0.96, 1.05); }
+  23%           { transform: translateY(0.8px) scale(1.05, 0.94); }
+  32%           { transform: translateY(-4.4px) scale(0.97, 1.04); }
+  41%           { transform: translateY(0.5px) scale(1.02, 0.98); }
+}
+
+@keyframes eca-nudge-shadow {
+  0%, 48%, 100% { transform: scale(1, 1); opacity: 1; }
+  14%           { transform: scale(0.74, 0.78); opacity: 0.56; }
+  23%           { transform: scale(1.04, 1); opacity: 1; }
+  32%           { transform: scale(0.82, 0.85); opacity: 0.68; }
+}
+
+@keyframes eca-nudge-pulse {
+  0%   { transform: scale(0.96); opacity: 0.78; stroke-width: 2.1; }
+  80%  { transform: scale(1.34); opacity: 0; stroke-width: 0.8; }
+  100% { transform: scale(1.36); opacity: 0; stroke-width: 0.8; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 3: "listening" — Leaning forward 1.04x, wide attentive eyes, concentric rings
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="listening"] .eca-body-motion {
+  transform: translateY(-1.8px) scale(1.045);
+}
+
+.eca-root[data-mood="listening"] .eca-float {
+  animation: eca-listen-breathe 2.6s ease-in-out infinite;
+}
+
+.eca-root[data-mood="listening"] .eca-shadow {
+  transform: scale(1.04, 1);
+}
+
+.eca-root[data-mood="listening"] .eca-eye-left,
+.eca-root[data-mood="listening"] .eca-eye-right {
+  transform: scale(1.15, 1.16);
+}
+
+.eca-root[data-mood="listening"] .eca-listen-mouth {
+  opacity: 0.85;
+}
+
+.eca-root[data-mood="listening"] .eca-listen-rings {
+  opacity: 1;
+}
+
+.eca-listen-ring {
+  fill: none;
+  stroke: var(--eca-ring-stroke);
+  stroke-width: 1.5;
+  transform-origin: 40px 38.5px;
+}
+
+.eca-root[data-mood="listening"] .eca-listen-ring-1 {
+  animation: eca-listen-wave 2.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.eca-root[data-mood="listening"] .eca-listen-ring-2 {
+  animation: eca-listen-wave 2.3s cubic-bezier(0.16, 1, 0.3, 1) 1.15s infinite;
+}
+
+@keyframes eca-listen-breathe {
+  0%, 100% { transform: translateY(0px); }
+  50%      { transform: translateY(-1.8px); }
+}
+
+@keyframes eca-listen-wave {
+  0%   { transform: scale(0.95); opacity: 0.88; stroke-width: 1.8; }
+  100% { transform: scale(1.42); opacity: 0; stroke-width: 0.7; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 4: "thinking" — Orbiting 3D eclipse satellites + squinting scanning eyes
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="thinking"] .eca-float {
+  animation: eca-think-hover 2.8s ease-in-out infinite;
+}
+
+.eca-root[data-mood="thinking"] .eca-eye-left,
+.eca-root[data-mood="thinking"] .eca-eye-right {
+  transform: scale(1.08, 0.54);
+}
+
+.eca-root[data-mood="thinking"] .eca-eyes-standard {
+  animation: eca-think-scan 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.eca-root[data-mood="thinking"] .eca-orbit-layer {
+  opacity: 1;
+}
+
+.eca-orbit-track {
+  fill: none;
+  stroke: var(--eca-ring-stroke);
+  stroke-width: 1;
+  stroke-dasharray: 2.5 3.5;
+  opacity: 0.65;
+}
+
+.eca-moon {
+  fill: var(--eca-moon-fill);
+  stroke: var(--eca-moon-halo);
+  stroke-width: 1.1;
+}
+
+.eca-root[data-mood="thinking"] .eca-moon-1 {
+  animation: eca-moon-orbit-3d 2.1s linear infinite;
+}
+
+.eca-root[data-mood="thinking"] .eca-moon-2 {
+  animation: eca-moon-orbit-3d 2.1s linear -0.7s infinite;
+}
+
+.eca-root[data-mood="thinking"] .eca-moon-3 {
+  animation: eca-moon-orbit-3d 2.1s linear -1.4s infinite;
+}
+
+@keyframes eca-think-hover {
+  0%, 100% { transform: translateY(-0.5px); }
+  50%      { transform: translateY(-2.8px); }
+}
+
+@keyframes eca-think-scan {
+  0%, 100% { transform: translate(-2.8px, -0.6px); }
+  38%      { transform: translate(2.8px, -0.6px); }
+  55%      { transform: translate(2.2px, -1.6px); }
+  82%      { transform: translate(-2.4px, -1.1px); }
+}
+
+/* True 3D planetary elliptical orbit (rx=33, ry=10.5 in -16deg tilted plane):
+   Sweeps across the front of the orb magnified (0%..55%) and slips behind the
+   opaque umbral disc (62%..88%) with natural limb occlusion. */
+@keyframes eca-moon-orbit-3d {
+  0%   { transform: translate(33px, 0px) scale(0.92); opacity: 0.95; }
+  12%  { transform: translate(24px, 7.2px) scale(1.06); opacity: 1; }
+  25%  { transform: translate(0px, 10.5px) scale(1.22); opacity: 1; }
+  38%  { transform: translate(-24px, 7.2px) scale(1.06); opacity: 1; }
+  50%  { transform: translate(-33px, 0px) scale(0.92); opacity: 0.95; }
+  59%  { transform: translate(-26.5px, -6.2px) scale(0.76); opacity: 0.65; }
+  63%  { transform: translate(-22px, -7.8px) scale(0.68); opacity: 0; }
+  87%  { transform: translate(22px, -7.8px) scale(0.68); opacity: 0; }
+  91%  { transform: translate(26.5px, -6.2px) scale(0.76); opacity: 0.65; }
+  100% { transform: translate(33px, 0px) scale(0.92); opacity: 0.95; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 5: "speaking" — Happy rhythmic speaking pulse/bob, glowing corona, curved eyes
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="speaking"] .eca-float {
+  animation: eca-speak-bob 0.64s ease-in-out infinite;
+}
+
+.eca-root[data-mood="speaking"] .eca-shadow {
+  animation: eca-speak-shadow 0.64s ease-in-out infinite;
+}
+
+.eca-root[data-mood="speaking"] .eca-aura {
+  animation: eca-speak-aura 0.64s ease-in-out infinite;
+}
+
+.eca-speak-mouth {
+  fill: var(--eca-eye);
+  transform-origin: 40px 44.6px;
+}
+
+.eca-root[data-mood="speaking"] .eca-speak-mouth {
+  animation: eca-speak-voice 0.44s ease-in-out infinite alternate;
+}
+
+@keyframes eca-speak-bob {
+  0%, 100% { transform: translateY(0px) scale(1.02, 0.985); }
+  50%      { transform: translateY(-2.6px) scale(0.985, 1.025); }
+}
+
+@keyframes eca-speak-shadow {
+  0%, 100% { transform: scale(1.02, 1); opacity: 0.95; }
+  50%      { transform: scale(0.88, 0.9); opacity: 0.72; }
+}
+
+@keyframes eca-speak-aura {
+  0%, 100% { transform: scale(0.98); opacity: 0.6; }
+  50%      { transform: scale(1.14); opacity: 1; }
+}
+
+@keyframes eca-speak-voice {
+  0%   { transform: scale(0.78, 0.55); opacity: 0.75; }
+  55%  { transform: scale(1.12, 1.28); opacity: 1; }
+  100% { transform: scale(0.92, 0.85); opacity: 0.9; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 6: "celebrate" — Joyful 360-spin/hop + orbital star burst + happy ^ ^ eyes
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="celebrate"] .eca-float {
+  animation: eca-celebrate-jump 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.eca-root[data-mood="celebrate"] .eca-body-motion {
+  animation: eca-celebrate-spin 2.4s cubic-bezier(0.34, 1.36, 0.64, 1) infinite;
+}
+
+.eca-root[data-mood="celebrate"] .eca-shadow {
+  animation: eca-celebrate-shadow 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.eca-root[data-mood="celebrate"] .eca-sparks-layer {
+  opacity: 1;
+}
+
+.eca-spark {
+  fill: var(--eca-spark-fill);
+  transform-origin: 40px 38.5px;
+}
+
+.eca-root[data-mood="celebrate"] .eca-spark-1 { animation: eca-spark-burst-1 2.4s ease-out infinite; }
+.eca-root[data-mood="celebrate"] .eca-spark-2 { animation: eca-spark-burst-2 2.4s ease-out 0.06s infinite; }
+.eca-root[data-mood="celebrate"] .eca-spark-3 { animation: eca-spark-burst-3 2.4s ease-out 0.12s infinite; }
+.eca-root[data-mood="celebrate"] .eca-spark-4 { animation: eca-spark-burst-4 2.4s ease-out 0.04s infinite; }
+.eca-root[data-mood="celebrate"] .eca-spark-5 { animation: eca-spark-burst-5 2.4s ease-out 0.10s infinite; }
+.eca-root[data-mood="celebrate"] .eca-spark-6 { animation: eca-spark-burst-6 2.4s ease-out 0.15s infinite; }
+
+@keyframes eca-celebrate-jump {
+  0%, 62%, 100% { transform: translateY(0px); }
+  8%            { transform: translateY(2px); }
+  26%           { transform: translateY(-8px); }
+  46%           { transform: translateY(1px); }
+  54%           { transform: translateY(-2.2px); }
+}
+
+@keyframes eca-celebrate-spin {
+  0%, 6%        { transform: rotate(0deg) scale(1.06, 0.93); }
+  26%           { transform: rotate(195deg) scale(0.96, 1.05); }
+  46%           { transform: rotate(360deg) scale(1.06, 0.94); }
+  56%, 100%     { transform: rotate(360deg) scale(1, 1); }
+}
+
+@keyframes eca-celebrate-shadow {
+  0%, 62%, 100% { transform: scale(1, 1); opacity: 1; }
+  26%           { transform: scale(0.68, 0.72); opacity: 0.48; }
+  46%           { transform: scale(1.08, 1.02); opacity: 1; }
+}
+
+@keyframes eca-spark-burst-1 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(-28px, -21px) scale(1.05); opacity: 0; }
+  100%     { transform: translate(-28px, -21px) scale(0); opacity: 0; }
+}
+@keyframes eca-spark-burst-2 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(29px, -19px) scale(1.1); opacity: 0; }
+  100%     { transform: translate(29px, -19px) scale(0); opacity: 0; }
+}
+@keyframes eca-spark-burst-3 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(33px, 8px) scale(0.95); opacity: 0; }
+  100%     { transform: translate(33px, 8px) scale(0); opacity: 0; }
+}
+@keyframes eca-spark-burst-4 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(-32px, 9px) scale(0.95); opacity: 0; }
+  100%     { transform: translate(-32px, 9px) scale(0); opacity: 0; }
+}
+@keyframes eca-spark-burst-5 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(1px, -33px) scale(1); opacity: 0; }
+  100%     { transform: translate(1px, -33px) scale(0); opacity: 0; }
+}
+@keyframes eca-spark-burst-6 {
+  0%, 10%  { transform: translate(0px, 0px) scale(0.2); opacity: 0; }
+  24%      { opacity: 1; }
+  52%      { transform: translate(20px, 24px) scale(0.85); opacity: 0; }
+  100%     { transform: translate(20px, 24px) scale(0); opacity: 0; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 7: "sleeping" — Quiet dimmed compact rest state, closed eyes, slow breath
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="sleeping"] .eca-body-motion {
+  transform: translateY(3.6px) scale(0.94, 0.91);
+  opacity: 0.84;
+}
+
+.eca-root[data-mood="sleeping"] .eca-float {
+  animation: eca-sleep-breathe 5.6s ease-in-out infinite;
+}
+
+.eca-root[data-mood="sleeping"] .eca-shadow {
+  transform: scale(1.08, 1.05);
+  opacity: 0.85;
+}
+
+.eca-root[data-mood="sleeping"] .eca-aura {
+  opacity: 0.22;
+}
+
+.eca-root[data-mood="sleeping"] .eca-corona-spin {
+  animation-duration: 36s;
+  opacity: 0.45;
+}
+
+.eca-root[data-mood="sleeping"] .eca-diamond-glint {
+  opacity: 0.25;
+  animation: none;
+}
+
+.eca-root[data-mood="sleeping"] .eca-sleep-motes {
+  opacity: 1;
+}
+
+.eca-sleep-mote {
+  fill: var(--eca-ring-stroke);
+}
+
+.eca-root[data-mood="sleeping"] .eca-sleep-mote-1 {
+  animation: eca-sleep-drift 4.8s ease-in-out infinite;
+}
+
+.eca-root[data-mood="sleeping"] .eca-sleep-mote-2 {
+  animation: eca-sleep-drift 4.8s ease-in-out 2.4s infinite;
+}
+
+@keyframes eca-sleep-breathe {
+  0%, 100% { transform: translateY(0px) scale(1, 1); }
+  50%      { transform: translateY(-1.2px) scale(1.018, 0.985); }
+}
+
+@keyframes eca-sleep-drift {
+  0%   { transform: translate(0px, 2px) scale(0.6); opacity: 0; }
+  35%  { opacity: 0.65; }
+  100% { transform: translate(7px, -11px) scale(1.05); opacity: 0; }
+}
+
+/* ── Shared Celestial Ambient Keyframes ────────────────────────────────────── */
+
+@keyframes eca-corona-rotate {
+  0%   { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes eca-glint-twinkle {
+  0%, 100% { opacity: 0.55; transform: scale(0.9); }
+  50%      { opacity: 0.95; transform: scale(1.18); }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   Notification Count Pill Badge & Floating Hover/Nudge Speech Micro-Pill
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5.5px;
+  border-radius: 9999px;
+  background: var(--eca-badge-bg);
+  color: var(--eca-badge-fg);
+  box-shadow: 0 0 0 2px var(--eca-cutout), 0 3px 8px rgba(0, 0, 0, 0.18);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  animation: eca-badge-pop 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.eca-badge[data-urgent="true"] {
+  background: var(--eca-badge-urgent-bg);
+  color: var(--eca-badge-urgent-fg);
+}
+
+.eca-root[data-compact="true"] .eca-badge {
+  top: -3px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  box-shadow: 0 0 0 1.5px var(--eca-cutout), 0 2px 5px rgba(0, 0, 0, 0.16);
+}
+
+@keyframes eca-badge-pop {
+  0%   { transform: scale(0.5); opacity: 0; }
+  70%  { transform: scale(1.08); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Speech micro-pill: reveals on hover/focus or automatically when nudging */
+.eca-status-pill {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 230px;
+  padding: 5.5px 11px;
+  border-radius: 9999px;
+  background: var(--eca-pill-bg);
+  color: var(--eca-pill-fg);
+  box-shadow: var(--eca-pill-shadow);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  transform-origin: bottom right;
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Flip horizontal anchor when character sits near the left edge of the screen */
+.eca-root[data-pill-side="right"] .eca-status-pill {
+  right: auto;
+  left: 0;
+  transform-origin: bottom left;
+}
+
+.eca-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: rgb(var(--c-accent, 10 10 10));
+}
+
+.eca-root[data-mood="nudge"] .eca-status-dot,
+.eca-status-pill[data-urgent="true"] .eca-status-dot {
+  background: var(--eca-badge-urgent-bg);
+}
+
+.eca-root[data-mood="nudge"] .eca-status-pill,
+.eca-root:hover .eca-status-pill,
+.eca-root:focus-visible .eca-status-pill {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   Reduced Motion & Calmer Motion (html.calm / prefers-reduced-motion: reduce)
+   Tones down continuous motion while preserving unmistakable mood indicators.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+html.calm .eca-float,
+html.calm .eca-body-motion,
+html.calm .eca-shadow,
+html.calm .eca-corona-spin,
+html.calm .eca-diamond-glint,
+html.calm .eca-aura,
+html.calm .eca-eyes-standard,
+html.calm .eca-speak-mouth,
+html.calm .eca-nudge-ring,
+html.calm .eca-listen-ring,
+html.calm .eca-moon,
+html.calm .eca-spark,
+html.calm .eca-sleep-mote,
+html.calm .eca-badge {
+  animation: none !important;
+}
+
+/* Preserve clear static mood cues when continuous motion is toned down */
+html.calm .eca-root[data-mood="listening"] .eca-listen-ring-1 {
+  transform: scale(1.16);
+  opacity: 0.55;
+}
+html.calm .eca-root[data-mood="listening"] .eca-listen-ring-2 {
+  opacity: 0;
+}
+html.calm .eca-root[data-mood="nudge"] .eca-nudge-ring-1 {
+  transform: scale(1.14);
+  opacity: 0.6;
+}
+html.calm .eca-root[data-mood="nudge"] .eca-nudge-ring-2 {
+  opacity: 0;
+}
+html.calm .eca-root[data-mood="thinking"] .eca-moon-1 {
+  transform: translate(31px, 3px) scale(1);
+  opacity: 0.95;
+}
+html.calm .eca-root[data-mood="thinking"] .eca-moon-2 {
+  transform: translate(-2px, 10.5px) scale(1.12);
+  opacity: 1;
+}
+html.calm .eca-root[data-mood="thinking"] .eca-moon-3 {
+  transform: translate(-31px, 2px) scale(0.95);
+  opacity: 0.9;
+}
+html.calm .eca-root[data-mood="celebrate"] .eca-spark-1 { transform: translate(-24px, -18px) scale(0.95); opacity: 0.9; }
+html.calm .eca-root[data-mood="celebrate"] .eca-spark-2 { transform: translate(25px, -17px) scale(1); opacity: 0.9; }
+html.calm .eca-root[data-mood="celebrate"] .eca-spark-3 { transform: translate(29px, 7px) scale(0.85); opacity: 0.8; }
+html.calm .eca-root[data-mood="celebrate"] .eca-spark-4 { transform: translate(-28px, 8px) scale(0.85); opacity: 0.8; }
+html.calm .eca-root[data-mood="celebrate"] .eca-spark-5 { transform: translate(0px, -29px) scale(0.9); opacity: 0.85; }
+
+@media (prefers-reduced-motion: reduce) {
+  .eca-float,
+  .eca-body-motion,
+  .eca-shadow,
+  .eca-corona-spin,
+  .eca-diamond-glint,
+  .eca-aura,
+  .eca-eyes-standard,
+  .eca-speak-mouth,
+  .eca-nudge-ring,
+  .eca-listen-ring,
+  .eca-moon,
+  .eca-spark,
+  .eca-sleep-mote,
+  .eca-badge {
+    animation: none !important;
+  }
+
+  .eca-root[data-clickable="true"],
+  .eca-status-pill {
+    transition: none !important;
+  }
+
+  .eca-root[data-mood="listening"] .eca-listen-ring-1 {
+    transform: scale(1.16);
+    opacity: 0.55;
+  }
+  .eca-root[data-mood="listening"] .eca-listen-ring-2 {
+    opacity: 0;
+  }
+  .eca-root[data-mood="nudge"] .eca-nudge-ring-1 {
+    transform: scale(1.14);
+    opacity: 0.6;
+  }
+  .eca-root[data-mood="nudge"] .eca-nudge-ring-2 {
+    opacity: 0;
+  }
+  .eca-root[data-mood="thinking"] .eca-moon-1 {
+    transform: translate(31px, 3px) scale(1);
+    opacity: 0.95;
+  }
+  .eca-root[data-mood="thinking"] .eca-moon-2 {
+    transform: translate(-2px, 10.5px) scale(1.12);
+    opacity: 1;
+  }
+  .eca-root[data-mood="thinking"] .eca-moon-3 {
+    transform: translate(-31px, 2px) scale(0.95);
+    opacity: 0.9;
+  }
+  .eca-root[data-mood="celebrate"] .eca-spark-1 { transform: translate(-24px, -18px) scale(0.95); opacity: 0.9; }
+  .eca-root[data-mood="celebrate"] .eca-spark-2 { transform: translate(25px, -17px) scale(1); opacity: 0.9; }
+  .eca-root[data-mood="celebrate"] .eca-spark-3 { transform: translate(29px, 7px) scale(0.85); opacity: 0.8; }
+  .eca-root[data-mood="celebrate"] .eca-spark-4 { transform: translate(-28px, 8px) scale(0.85); opacity: 0.8; }
+  .eca-root[data-mood="celebrate"] .eca-spark-5 { transform: translate(0px, -29px) scale(0.9); opacity: 0.85; }
+}

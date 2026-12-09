@@ -1004,6 +1004,7 @@ fn main() {
             employees::active_workspace,
             employees::list_staff,
             employees::team_request,
+            employees::agent_request,
             employees::team_send_file,
             employees::team_file,
             employees::update_staff,

@@ -1,0 +1,1218 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  X,
+  Send,
+  Plus,
+  Check,
+  Sparkles,
+  BookOpen,
+  Target,
+  Calendar,
+  Cpu,
+  MessageSquare,
+  ArrowLeftRight,
+  Moon,
+  RefreshCw,
+} from "lucide-react";
+import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
+import {
+  agentApi,
+  type AgentMessage,
+  type AgentProposal,
+  type AgentPulse,
+  type AgentThreadSummary,
+  type GoalItem,
+  type JournalEntry,
+  type ProvidersStatus,
+  type ScheduleSnapshot,
+  type StickyNoteSummary,
+} from "../lib/agentApi";
+import { toast } from "./Toast";
+
+type DrawerTab = "chat" | "journal" | "goals" | "calendar" | "providers";
+
+const CORNER_KEY = "ecliptr_companion_corner";
+const SLEEP_KEY = "ecliptr_companion_sleep";
+
+const CAPABILITY_ITEMS: { title: string; desc: string }[] = [
+  {
+    title: "Live Workspace Pulse",
+    desc: "Active deals, overdue invoices, waiting replies, due follow-ups, goals & to-dos.",
+  },
+  {
+    title: "Customer Follow-Ups & Drafts",
+    desc: "Spots quiet buyers and stages 1-click Approve cards for dates, notes & email drafts.",
+  },
+  {
+    title: "Private Journal & Company Notes",
+    desc: "Files private login-only reflections or shared company notes (+ Sticky Board pin).",
+  },
+  {
+    title: "Goals & iPhone To-Do Widget",
+    desc: "Tracks numeric goal progress bars and syncs To-Dos to your phone Home Screen widget.",
+  },
+  {
+    title: "Brief & Google Calendar Sync",
+    desc: "Books calls and dates straight into This Week's Brief and Google Calendar.",
+  },
+  {
+    title: "Saved Manifest Insights",
+    desc: "Scans saved manifests, ask prices, and retail breakdowns.",
+  },
+];
+
+const DEMO_ACTIONS: { label: string; sub: string; prompt: string }[] = [
+  {
+    label: "Demo: Live Workspace Pulse",
+    sub: "Check real-time deals, invoices, to-dos & follow-ups",
+    prompt: "Where are we at today?",
+  },
+  {
+    label: "Demo: Scan Customer Follow-Ups",
+    sub: "Find quiet buyers & overdue check-ins",
+    prompt: "Which customers need a follow-up?",
+  },
+  {
+    label: "Demo: Stage a Calendar Approval Card",
+    sub: "Test 1-click Approve card + Brief/Google Calendar sync",
+    prompt: "Schedule Inventory walkthrough tomorrow",
+  },
+  {
+    label: "Demo: Organize a Private Journal Note",
+    sub: "File a private reflection scoped only to your login",
+    prompt: "Journal: Focus Q1 sourcing on high-turn brand-name footwear lots",
+  },
+  {
+    label: "Demo: Track a New Goal",
+    sub: "Create a live goal progress bar",
+    prompt: "Goal: Close 15 high-margin lots this month",
+  },
+  {
+    label: "Demo: Check Saved Manifests",
+    sub: "Inspect saved manifest totals & ask prices",
+    prompt: "Check our saved manifests",
+  },
+];
+
+export function CompanionDock({ accountKey }: { accountKey: string }) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<DrawerTab>("chat");
+  const [corner, setCorner] = useState<"right" | "left">(() =>
+    localStorage.getItem(CORNER_KEY) === "left" ? "left" : "right"
+  );
+  const [sleeping, setSleeping] = useState<boolean>(
+    () => localStorage.getItem(SLEEP_KEY) === "1"
+  );
+
+  const [pulse, setPulse] = useState<AgentPulse | null>(null);
+  const [transientMood, setTransientMood] = useState<CompanionMood | null>(null);
+
+  // Chat state
+  const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [proposals, setProposals] = useState<AgentProposal[]>([]);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Journal state
+  const [journalScope, setJournalScope] = useState<"all" | "personal" | "company">("all");
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  const [stickyNotes, setStickyNotes] = useState<StickyNoteSummary[]>([]);
+  const [newNoteTitle, setNewNoteTitle] = useState("");
+  const [newNoteBody, setNewNoteBody] = useState("");
+  const [newNoteScope, setNewNoteScope] = useState<"personal" | "company">("personal");
+  const [pinSticky, setPinSticky] = useState(false);
+
+  // Goals state
+  const [goals, setGoals] = useState<GoalItem[]>([]);
+  const [goalTitle, setGoalTitle] = useState("");
+  const [goalScope, setGoalScope] = useState<"personal" | "company">("personal");
+  const [goalTarget, setGoalTarget] = useState("100");
+  const [goalUnit, setGoalUnit] = useState("%");
+  const [goalDue, setGoalDue] = useState("");
+
+  // Schedule state
+  const [schedule, setSchedule] = useState<ScheduleSnapshot | null>(null);
+  const [evTitle, setEvTitle] = useState("");
+  const [evDay, setEvDay] = useState("");
+  const [evTime, setEvTime] = useState("");
+  const [evScope, setEvScope] = useState<"company" | "personal">("company");
+
+  // Providers state (admin)
+  const [provStatus, setProvStatus] = useState<ProvidersStatus | null>(null);
+  const [groqInput, setGroqInput] = useState("");
+  const [geminiInput, setGeminiInput] = useState("");
+  const [cfAccountInput, setCfAccountInput] = useState("");
+  const [cfKeyInput, setCfKeyInput] = useState("");
+  const [orInput, setOrInput] = useState("");
+  const [savingProv, setSavingProv] = useState(false);
+
+  const flashMood = useCallback((m: CompanionMood, ms = 2200) => {
+    setTransientMood(m);
+    window.setTimeout(() => {
+      setTransientMood((prev) => (prev === m ? null : prev));
+    }, ms);
+  }, []);
+
+  const refreshPulse = useCallback(async () => {
+    try {
+      const p = await agentApi.pulse();
+      setPulse(p);
+    } catch {
+      // Offline or unauthenticated; remain quiet.
+    }
+  }, []);
+
+  // Reset state whenever accountKey switches so two logins never share UI state.
+  useEffect(() => {
+    setThreads([]);
+    setActiveThreadId(null);
+    setMessages([]);
+    setProposals([]);
+    setPulse(null);
+    refreshPulse();
+  }, [accountKey, refreshPulse]);
+
+  useEffect(() => {
+    const id = window.setInterval(refreshPulse, 60_000);
+    const onFocus = () => refreshPulse();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshPulse]);
+
+  // Keyboard shortcut: Ctrl/Cmd + Shift + . toggles the companion drawer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === ".") {
+        e.preventDefault();
+        setOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const loadThread = useCallback(async (tid: string) => {
+    try {
+      const data = await agentApi.thread(tid);
+      setActiveThreadId(data.thread_id);
+      setMessages(data.messages || []);
+      setProposals(data.proposals || []);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not load conversation", "error");
+    }
+  }, []);
+
+  const loadThreadsList = useCallback(async () => {
+    try {
+      const t = await agentApi.threads();
+      setThreads(t.threads || []);
+      if (!activeThreadId && t.threads && t.threads.length > 0) {
+        loadThread(t.threads[0].id);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeThreadId, loadThread]);
+
+  const loadJournal = useCallback(async () => {
+    try {
+      const res = await agentApi.journal(journalScope);
+      setJournalEntries(res.journal_entries || []);
+      setStickyNotes(res.company_sticky_notes || []);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not load journal", "error");
+    }
+  }, [journalScope]);
+
+  const loadGoals = useCallback(async () => {
+    try {
+      const res = await agentApi.goals();
+      setGoals(res.goals || []);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not load goals", "error");
+    }
+  }, []);
+
+  const loadSchedule = useCallback(async () => {
+    try {
+      const res = await agentApi.schedule();
+      setSchedule(res);
+      if (!evDay && res.window?.from) setEvDay(res.window.from);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not load schedule", "error");
+    }
+  }, [evDay]);
+
+  const loadProviders = useCallback(async () => {
+    try {
+      const res = await agentApi.providers();
+      setProvStatus(res);
+      setCfAccountInput(res.org_counts.cloudflare_account_id || "");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not load AI rotation pool", "error");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    refreshPulse();
+    if (tab === "chat") loadThreadsList();
+    if (tab === "journal") loadJournal();
+    if (tab === "goals") loadGoals();
+    if (tab === "calendar") loadSchedule();
+    if (tab === "providers") loadProviders();
+  }, [open, tab, refreshPulse, loadThreadsList, loadJournal, loadGoals, loadSchedule, loadProviders]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, proposals, sending]);
+
+  const activeMood: CompanionMood = (() => {
+    if (sending) return "thinking";
+    if (transientMood) return transientMood;
+    if (sleeping && !open) return "sleeping";
+    if (open && draft.trim().length > 0) return "listening";
+    if (open) return "idle";
+    if (pulse && pulse.badge_count > 0) return "nudge";
+    return "idle";
+  })();
+
+  const sendMessage = async (textOverride?: string) => {
+    const msg = (textOverride ?? draft).trim();
+    if (!msg || sending) return;
+    if (!textOverride) setDraft("");
+
+    const optimisticUser: AgentMessage = {
+      id: `local-${Date.now()}`,
+      role: "user",
+      content: msg,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticUser]);
+    setSending(true);
+    try {
+      const res = await agentApi.chat(msg, activeThreadId);
+      setActiveThreadId(res.thread_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: res.message_id,
+          role: "assistant",
+          content: res.reply,
+          tool_traces: res.tool_traces,
+          provider_used: res.provider_used,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      if (res.proposals && res.proposals.length > 0) {
+        setProposals((prev) => [...prev, ...res.proposals]);
+        flashMood("nudge", 2600);
+      } else {
+        flashMood("speaking", 2000);
+      }
+      loadThreadsList();
+      refreshPulse();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Companion request failed", "error");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleResolveProposal = async (proposalId: string, approve: boolean) => {
+    setResolvingId(proposalId);
+    try {
+      await agentApi.resolveProposal(proposalId, approve);
+      setProposals((prev) =>
+        prev.map((p) =>
+          p.id === proposalId ? { ...p, status: approve ? "approved" : "dismissed" } : p
+        )
+      );
+      if (approve) {
+        flashMood("celebrate", 2600);
+        toast("Approved and saved to workspace");
+      } else {
+        toast("Dismissed proposal");
+      }
+      refreshPulse();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not resolve proposal", "error");
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const handleCreateNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newNoteTitle.trim() && !newNoteBody.trim()) return;
+    try {
+      await agentApi.saveJournal({
+        scope: newNoteScope,
+        category: newNoteScope === "company" ? "operations" : "journal",
+        title: newNoteTitle.trim(),
+        body: newNoteBody.trim(),
+        pin_sticky_board: newNoteScope === "company" && pinSticky,
+      });
+      setNewNoteTitle("");
+      setNewNoteBody("");
+      flashMood("celebrate", 2000);
+      toast(newNoteScope === "company" ? "Saved to company notes" : "Saved to private journal");
+      loadJournal();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save note", "error");
+    }
+  };
+
+  const handleCreateGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!goalTitle.trim()) return;
+    try {
+      await agentApi.manageGoal({
+        action: "create",
+        scope: goalScope,
+        title: goalTitle.trim(),
+        target_value: parseFloat(goalTarget) || 100,
+        current_value: 0,
+        unit: goalUnit.trim() || "%",
+        due_day: goalDue.trim(),
+      });
+      setGoalTitle("");
+      flashMood("celebrate", 2000);
+      toast("Goal added");
+      loadGoals();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to create goal", "error");
+    }
+  };
+
+  const handleBumpGoal = async (g: GoalItem, complete: boolean) => {
+    try {
+      const nextVal = complete
+        ? g.target_value
+        : Math.min(g.target_value, Math.round((g.current_value + g.target_value * 0.25) * 100) / 100);
+      await agentApi.manageGoal({
+        action: complete ? "complete" : "update_progress",
+        goal_id: g.id,
+        current_value: nextVal,
+      });
+      if (complete || nextVal >= g.target_value) flashMood("celebrate", 2400);
+      loadGoals();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not update goal", "error");
+    }
+  };
+
+  const handleCreateEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evTitle.trim() || !evDay.trim()) return;
+    try {
+      await agentApi.addSchedule({
+        kind: "event",
+        scope: evScope,
+        title: evTitle.trim(),
+        day: evDay.trim(),
+        start_time: evTime.trim(),
+      });
+      setEvTitle("");
+      setEvTime("");
+      flashMood("celebrate", 2200);
+      toast(
+        evScope === "company"
+          ? "Added to Brief & Google Calendar sync"
+          : "Added to your personal Brief"
+      );
+      loadSchedule();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not schedule date", "error");
+    }
+  };
+
+  const handleSaveProviders = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProv(true);
+    try {
+      const payload: Record<string, unknown> = {
+        target: provStatus?.is_superadmin ? "platform" : "org",
+        cloudflare_account_id: cfAccountInput.trim(),
+      };
+      if (groqInput.trim()) payload.groq_keys = groqInput.trim();
+      if (geminiInput.trim()) payload.gemini_keys = geminiInput.trim();
+      if (cfKeyInput.trim()) payload.cloudflare_keys = cfKeyInput.trim();
+      if (orInput.trim()) payload.openrouter_keys = orInput.trim();
+
+      await agentApi.saveProviders(payload);
+      setGroqInput("");
+      setGeminiInput("");
+      setCfKeyInput("");
+      setOrInput("");
+      flashMood("celebrate", 2400);
+      toast("Free AI rotation pool updated");
+      loadProviders();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to save AI keys", "error");
+    } finally {
+      setSavingProv(false);
+    }
+  };
+
+  const toggleCorner = () => {
+    const next = corner === "right" ? "left" : "right";
+    setCorner(next);
+    localStorage.setItem(CORNER_KEY, next);
+  };
+
+  const toggleSleep = () => {
+    const next = !sleeping;
+    setSleeping(next);
+    localStorage.setItem(SLEEP_KEY, next ? "1" : "0");
+  };
+
+  const posClass = corner === "right" ? "right-5" : "left-5";
+
+  return (
+    <>
+      {/* Floating Corner Companion Launcher */}
+      <div
+        className={`fixed bottom-5 ${posClass} z-[75] flex flex-col ${
+          corner === "right" ? "items-end" : "items-start"
+        } select-none`}
+      >
+        <CompanionAvatar
+          mood={activeMood}
+          size={56}
+          badgeCount={sleeping && !open ? 0 : pulse?.badge_count ?? 0}
+          urgent={pulse?.urgent ?? false}
+          statusLabel={!open && !sleeping ? pulse?.status_label : undefined}
+          interactive
+          title="Open Ecliptr Companion (Ctrl+Shift+.)"
+          onClick={() => {
+            if (sleeping) {
+              setSleeping(false);
+              localStorage.setItem(SLEEP_KEY, "0");
+            }
+            setOpen((o) => !o);
+          }}
+        />
+      </div>
+
+      {/* Companion Workspace Drawer */}
+      {open && (
+        <div
+          className={`fixed bottom-24 ${posClass} z-[80] w-[420px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-120px)] rounded-2xl bg-surface border border-line shadow-xl flex flex-col overflow-hidden animate-scale-in`}
+        >
+          {/* Header */}
+          <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
+            <CompanionAvatar mood={activeMood} size={36} interactive={false} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="text-[14px] font-medium text-ink truncate">
+                  Ecliptr Companion
+                </span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-3 text-muted font-medium">
+                  {pulse?.ai_pool && pulse.ai_pool.total_slots > 0
+                    ? `${pulse.ai_pool.healthy_slots}/${pulse.ai_pool.total_slots} free slots`
+                    : "Local rules"}
+                </span>
+              </div>
+              <div className="text-[11.5px] text-muted truncate">
+                {sending
+                  ? "Checking workspace tools..."
+                  : pulse?.status_label || "Isolated to your account · zero client load"}
+              </div>
+            </div>
+
+            <button
+              onClick={toggleCorner}
+              className="ui-ib"
+              title={`Move to bottom-${corner === "right" ? "left" : "right"} corner`}
+            >
+              <ArrowLeftRight size={13} />
+            </button>
+            <button
+              onClick={() => {
+                toggleSleep();
+                if (!sleeping) setOpen(false);
+              }}
+              className="ui-ib"
+              title={sleeping ? "Wake companion" : "Snooze companion animations"}
+            >
+              <Moon size={13} />
+            </button>
+            <button
+              onClick={() => setOpen(false)}
+              className="ui-ib"
+              title="Close"
+              aria-label="Close companion"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          {/* Navigation Pill Strip */}
+          <div className="px-3 py-2 border-b border-line flex items-center gap-1 bg-surface flex-shrink-0 overflow-x-auto">
+            {(
+              [
+                { id: "chat", label: "Chat", icon: MessageSquare },
+                { id: "journal", label: "Journal", icon: BookOpen },
+                { id: "goals", label: "Goals", icon: Target },
+                { id: "calendar", label: "Dates", icon: Calendar },
+                ...(pulse?.is_admin ? [{ id: "providers", label: "AI Keys", icon: Cpu }] : []),
+              ] as { id: DrawerTab; label: string; icon: typeof Sparkles }[]
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? "bg-accent text-on-accent"
+                      : "text-muted hover:text-ink hover:bg-surface-2"
+                  }`}
+                >
+                  <Icon size={12} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* TAB 1: AGENTIC CHAT */}
+          {tab === "chat" && (
+            <>
+              {/* Thread selector */}
+              <div className="px-3 py-1.5 border-b border-line bg-surface-2/40 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                <select
+                  value={activeThreadId || ""}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setShowGuide(false);
+                      loadThread(e.target.value);
+                    }
+                  }}
+                  className="flex-1 basis-40 min-w-0 bg-transparent text-muted hover:text-ink truncate outline-none"
+                >
+                  {threads.length === 0 && <option value="">New conversation</option>}
+                  {threads.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowGuide((g) => !g)}
+                  className={`flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium transition-colors ${
+                    showGuide
+                      ? "bg-accent text-on-accent"
+                      : "text-muted hover:text-ink hover:bg-surface-3"
+                  }`}
+                  title="Show capabilities rundown and 1-click demos"
+                >
+                  <Sparkles size={11} /> Capabilities
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveThreadId(null);
+                    setMessages([]);
+                    setProposals([]);
+                    setShowGuide(false);
+                  }}
+                  className="flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium text-muted hover:text-ink hover:bg-surface-3"
+                >
+                  <Plus size={11} /> New
+                </button>
+              </div>
+
+              {/* Message Feed */}
+              <div ref={scrollRef} className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+                {(messages.length === 0 || showGuide) && (
+                  <div className="rounded-2xl border border-line bg-surface-2/40 p-3 space-y-3">
+                    <div className="space-y-1">
+                      <div className="text-[13px] text-ink font-medium">
+                        Hey {pulse?.user_name || "there"}, here is what I can do for you
+                      </div>
+                      <div className="text-[11.5px] text-muted leading-relaxed">
+                        Runs 100% on your Ecliptr server with auto-rotating free AI slots and strict
+                        per-account isolation.
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {CAPABILITY_ITEMS.map((c) => (
+                        <div
+                          key={c.title}
+                          className="rounded-xl bg-surface border border-line px-2.5 py-1.5"
+                        >
+                          <div className="text-[11.5px] font-medium text-ink">{c.title}</div>
+                          <div className="text-[11px] text-muted">{c.desc}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
+                          1-Click Live Demonstrations
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowGuide(false);
+                            sendMessage("What can you do?");
+                          }}
+                          className="text-[11px] text-ink underline hover:opacity-80"
+                        >
+                          Ask in chat
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5">
+                        {DEMO_ACTIONS.map((d) => (
+                          <button
+                            key={d.label}
+                            type="button"
+                            disabled={sending}
+                            onClick={() => {
+                              setShowGuide(false);
+                              sendMessage(d.prompt);
+                            }}
+                            className="w-full text-left rounded-xl bg-surface hover:bg-surface-3 border border-line px-3 py-2 transition-colors disabled:opacity-50"
+                          >
+                            <div className="text-[12px] font-medium text-ink">{d.label}</div>
+                            <div className="text-[10.5px] text-muted">{d.sub}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {messages.map((m) => {
+                  const isUser = m.role === "user";
+                  const msgProposals = proposals.filter((p) => p.message_id === m.id);
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}
+                    >
+                      {!isUser && m.tool_traces && m.tool_traces.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {m.tool_traces.map((tr, idx) => (
+                            <span
+                              key={`${m.id}-tr-${idx}`}
+                              className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 text-muted border border-line"
+                            >
+                              {tr.summary}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap break-words ${
+                          isUser
+                            ? "bg-accent text-on-accent rounded-br-sm"
+                            : "bg-surface-2 text-ink border border-line rounded-bl-sm"
+                        }`}
+                      >
+                        {m.content}
+                      </div>
+
+                      {!isUser && m.provider_used && (
+                        <span className="text-[10px] text-faint px-1">{m.provider_used}</span>
+                      )}
+
+                      {/* Inline Muse-style Sentinel Approval Cards */}
+                      {msgProposals.map((p) => (
+                        <div
+                          key={p.id}
+                          className="w-[92%] rounded-xl border border-line bg-surface p-3 shadow-sm space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="text-[12.5px] font-medium text-ink">{p.title}</div>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
+                                p.status === "approved"
+                                  ? "bg-success-bg text-success-ink"
+                                  : p.status === "dismissed"
+                                  ? "bg-surface-3 text-muted"
+                                  : "bg-warning-bg text-warning-ink"
+                              }`}
+                            >
+                              {p.status}
+                            </span>
+                          </div>
+                          <div className="text-[11.5px] text-muted">{p.summary}</div>
+                          {p.status === "pending" && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                disabled={resolvingId === p.id}
+                                onClick={() => handleResolveProposal(p.id, true)}
+                                className="flex items-center gap-1 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
+                              >
+                                <Check size={12} /> Approve
+                              </button>
+                              <button
+                                disabled={resolvingId === p.id}
+                                onClick={() => handleResolveProposal(p.id, false)}
+                                className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+
+                {sending && (
+                  <div className="flex items-center gap-2 text-[12px] text-muted px-1">
+                    <RefreshCw size={12} className="animate-spin" />
+                    <span>Thinking across workspace...</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Chat Composer */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendMessage();
+                }}
+                className="p-2.5 border-t border-line bg-surface flex items-end gap-2 flex-shrink-0"
+              >
+                <textarea
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      sendMessage();
+                    }
+                  }}
+                  placeholder="Ask anything, log a note, set a goal, or book a date..."
+                  className="flex-1 resize-none max-h-24 rounded-xl bg-surface-2 border border-line px-3 py-2 text-[12.5px] text-ink placeholder:text-faint outline-none focus:border-ink/30"
+                />
+                <button
+                  type="submit"
+                  disabled={!draft.trim() || sending}
+                  className="h-9 w-9 rounded-xl bg-accent text-on-accent flex items-center justify-center disabled:opacity-40 transition-opacity flex-shrink-0"
+                  aria-label="Send message"
+                >
+                  <Send size={14} />
+                </button>
+              </form>
+            </>
+          )}
+
+          {/* TAB 2: ORGANIZED JOURNAL & COMPANY NOTES */}
+          {tab === "journal" && (
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+              <div className="flex items-center gap-1">
+                {(["all", "personal", "company"] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    onClick={() => setJournalScope(sc)}
+                    className={`px-2.5 h-7 rounded-lg text-[11.5px] font-medium capitalize ${
+                      journalScope === sc
+                        ? "bg-surface-3 text-ink"
+                        : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {sc === "personal" ? "Private Journal" : sc === "company" ? "Company Notes" : "All"}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={handleCreateNote} className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    value={newNoteTitle}
+                    onChange={(e) => setNewNoteTitle(e.target.value)}
+                    placeholder="Title (e.g. Q1 Sourcing Rules)"
+                    className="flex-1 bg-surface rounded-lg border border-line px-2.5 h-7 text-[12px] text-ink outline-none"
+                  />
+                  <select
+                    value={newNoteScope}
+                    onChange={(e) => setNewNoteScope(e.target.value as "personal" | "company")}
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  >
+                    <option value="personal">Private</option>
+                    <option value="company">Company</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  value={newNoteBody}
+                  onChange={(e) => setNewNoteBody(e.target.value)}
+                  placeholder="Write a journal reflection or company note..."
+                  className="w-full bg-surface rounded-lg border border-line p-2 text-[12px] text-ink outline-none resize-none"
+                />
+                <div className="flex items-center justify-between">
+                  {newNoteScope === "company" ? (
+                    <label className="flex items-center gap-1.5 text-[11px] text-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pinSticky}
+                        onChange={(e) => setPinSticky(e.target.checked)}
+                      />
+                      Also pin to Sticky Notes board
+                    </label>
+                  ) : (
+                    <span className="text-[11px] text-faint">Visible only to your login</span>
+                  )}
+                  <button
+                    type="submit"
+                    className="px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium"
+                  >
+                    Save Note
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {journalEntries.length === 0 && stickyNotes.length === 0 && (
+                  <div className="text-[12px] text-muted py-4 text-center">
+                    No entries yet. Brain-dump in Chat or add a note above.
+                  </div>
+                )}
+                {journalEntries.map((j) => (
+                  <div key={j.id} className="rounded-xl border border-line p-3 bg-surface space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-ink">{j.title}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-muted capitalize">
+                        {j.scope} · {j.category}
+                      </span>
+                    </div>
+                    <div className="text-[12px] text-muted whitespace-pre-wrap">{j.body}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: GOALS TRACKER */}
+          {tab === "goals" && (
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+              <form onSubmit={handleCreateGoal} className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-2">
+                <input
+                  value={goalTitle}
+                  onChange={(e) => setGoalTitle(e.target.value)}
+                  placeholder="New goal (e.g. Close 12 footwear lots in Q1)"
+                  className="w-full bg-surface rounded-lg border border-line px-2.5 h-7 text-[12px] text-ink outline-none"
+                />
+                <div className="grid grid-cols-4 gap-1.5">
+                  <select
+                    value={goalScope}
+                    onChange={(e) => setGoalScope(e.target.value as "personal" | "company")}
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  >
+                    <option value="personal">My Goal</option>
+                    <option value="company">Company</option>
+                  </select>
+                  <input
+                    value={goalTarget}
+                    onChange={(e) => setGoalTarget(e.target.value)}
+                    placeholder="Target"
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  />
+                  <input
+                    value={goalUnit}
+                    onChange={(e) => setGoalUnit(e.target.value)}
+                    placeholder="Unit (%, $)"
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  />
+                  <input
+                    type="date"
+                    value={goalDue}
+                    onChange={(e) => setGoalDue(e.target.value)}
+                    className="bg-surface rounded-lg border border-line px-1.5 h-7 text-[11px] text-ink"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium"
+                  >
+                    Add Goal
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {goals.length === 0 && (
+                  <div className="text-[12px] text-muted py-4 text-center">
+                    No goals tracked yet. Set personal or company goals above or tell the Companion in Chat.
+                  </div>
+                )}
+                {goals.map((g) => {
+                  const pct = Math.min(
+                    100,
+                    Math.max(0, Math.round((g.current_value / Math.max(g.target_value, 0.01)) * 100))
+                  );
+                  return (
+                    <div key={g.id} className="rounded-xl border border-line p-3 bg-surface space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex-1 basis-40 min-w-0">
+                          <div className="text-[12.5px] font-medium text-ink">{g.title}</div>
+                          <div className="text-[11px] text-muted">
+                            {g.scope === "company" ? "Company" : "Personal"} · {g.current_value}/
+                            {g.target_value} {g.unit}
+                            {g.due_day ? ` · Due ${g.due_day}` : ""}
+                          </div>
+                        </div>
+                        {g.status === "done" ? (
+                          <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                            Done
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleBumpGoal(g, false)}
+                              className="px-2 h-6 rounded bg-surface-2 hover:bg-surface-3 text-[11px] text-ink"
+                            >
+                              +25%
+                            </button>
+                            <button
+                              onClick={() => handleBumpGoal(g, true)}
+                              className="px-2 h-6 rounded bg-accent text-on-accent text-[11px]"
+                            >
+                              Done
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="h-1.5 rounded-full bg-surface-3 overflow-hidden">
+                        <div
+                          className="h-full bg-accent transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: CALENDAR DATES & FOLLOW-UPS */}
+          {tab === "calendar" && (
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+              <form onSubmit={handleCreateEvent} className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-2">
+                <input
+                  value={evTitle}
+                  onChange={(e) => setEvTitle(e.target.value)}
+                  placeholder="Event or deadline title..."
+                  className="w-full bg-surface rounded-lg border border-line px-2.5 h-7 text-[12px] text-ink outline-none"
+                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="date"
+                    value={evDay}
+                    onChange={(e) => setEvDay(e.target.value)}
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  />
+                  <input
+                    type="time"
+                    value={evTime}
+                    onChange={(e) => setEvTime(e.target.value)}
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  />
+                  <select
+                    value={evScope}
+                    onChange={(e) => setEvScope(e.target.value as "company" | "personal")}
+                    className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
+                  >
+                    <option value="company">Company + GCal</option>
+                    <option value="personal">Personal Brief</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] text-muted">
+                    Company dates auto-sync to Google Calendar &amp; Brief
+                  </span>
+                  <button
+                    type="submit"
+                    className="px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium"
+                  >
+                    Add Date
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-muted uppercase tracking-wider">
+                  Upcoming Dates &amp; Follow-Ups (21d)
+                </div>
+                {schedule?.calendar_events.map((ev) => (
+                  <div key={ev.id} className="rounded-xl border border-line p-2.5 bg-surface flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium text-ink truncate">{ev.title}</div>
+                      <div className="text-[11px] text-muted">
+                        {ev.day} {ev.start_time ? `at ${ev.start_time} CT` : "(All day)"} · {ev.scope}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {schedule?.booked_calls.map((c) => (
+                  <div key={c.id} className="rounded-xl border border-line p-2.5 bg-surface">
+                    <div className="text-[12.5px] font-medium text-ink">Call: {c.name}</div>
+                    <div className="text-[11px] text-muted">{c.scheduled_at.slice(0, 16).replace("T", " ")}</div>
+                  </div>
+                ))}
+                {schedule?.client_followups.map((f) => (
+                  <div key={f.client_id} className="rounded-xl border border-line p-2.5 bg-surface flex items-center justify-between">
+                    <div className="text-[12px] text-ink font-medium">Follow up: {f.name}</div>
+                    <span className="text-[11px] text-muted">{f.follow_up_date.slice(0, 10)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: ADMIN FREE AI MODEL ROTATION POOL */}
+          {tab === "providers" && (
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+              <div className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-medium text-ink">
+                    Auto-Rotating Free Cloud Pool
+                  </span>
+                  <span className="text-[11px] text-muted">
+                    {provStatus?.pool.healthy_slots ?? 0} / {provStatus?.pool.total_slots ?? 0} healthy
+                  </span>
+                </div>
+                <div className="text-[11.5px] text-muted leading-relaxed">
+                  Paste one or more free API keys (comma or newline separated). The server seals them
+                  in <code className="text-ink">org_secrets</code> and auto-rotates on 429 rate limits
+                  at $0 client load.
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveProviders} className="space-y-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-muted mb-1">
+                    Groq Free Keys ({provStatus?.org_counts.groq_keys ?? 0} workspace keys saved)
+                  </label>
+                  <input
+                    type="password"
+                    value={groqInput}
+                    onChange={(e) => setGroqInput(e.target.value)}
+                    placeholder="gsk_... (comma-separated for multiple keys)"
+                    className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-muted mb-1">
+                    Google Gemini AI Studio Free Keys ({provStatus?.org_counts.gemini_keys ?? 0} saved)
+                  </label>
+                  <input
+                    type="password"
+                    value={geminiInput}
+                    onChange={(e) => setGeminiInput(e.target.value)}
+                    placeholder="AIzaSy..."
+                    className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-muted mb-1">
+                      Cloudflare Account ID
+                    </label>
+                    <input
+                      value={cfAccountInput}
+                      onChange={(e) => setCfAccountInput(e.target.value)}
+                      placeholder="32-char account ID"
+                      className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-muted mb-1">
+                      Workers AI Token ({provStatus?.org_counts.cloudflare_keys ?? 0})
+                    </label>
+                    <input
+                      type="password"
+                      value={cfKeyInput}
+                      onChange={(e) => setCfKeyInput(e.target.value)}
+                      placeholder="CF token (10k free neurons/day)"
+                      className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-muted mb-1">
+                    OpenRouter Free Keys ({provStatus?.org_counts.openrouter_keys ?? 0} saved)
+                  </label>
+                  <input
+                    type="password"
+                    value={orInput}
+                    onChange={(e) => setOrInput(e.target.value)}
+                    placeholder="sk-or-v1-... (uses openrouter/free)"
+                    className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingProv}
+                  className="w-full h-8 rounded-lg bg-accent text-on-accent text-[12px] font-medium"
+                >
+                  {savingProv ? "Sealing keys..." : "Save to Encrypted Rotation Pool"}
+                </button>
+              </form>
+
+              {provStatus && provStatus.pool.slots.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-medium text-muted uppercase tracking-wider">
+                    Live Rotation Slots
+                  </div>
+                  {provStatus.pool.slots.map((s) => (
+                    <div
+                      key={s.id}
+                      className="rounded-lg border border-line px-2.5 py-2 bg-surface flex items-center justify-between text-[11.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-ink truncate">{s.label}</div>
+                        <div className="text-[10.5px] text-muted">
+                          {s.successes} ok · {s.rate_limits} rotated ·{" "}
+                          {s.last_latency_ms ? `${s.last_latency_ms}ms` : "ready"}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                          s.healthy
+                            ? "bg-success-bg text-success-ink"
+                            : "bg-warning-bg text-warning-ink"
+                        }`}
+                      >
+                        {s.healthy ? "Healthy" : `Cooling ${s.cooldown_secs}s`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}

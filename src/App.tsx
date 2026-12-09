@@ -43,6 +43,7 @@ import { PaneBoundary } from "./components/ErrorBoundary";
 import QuickLogModal from "./components/QuickLogModal";
 import UpdateNotification from "./components/UpdateNotification";
 import { ToastHost, toast } from "./components/Toast";
+import { CompanionDock } from "./components/CompanionDock";
 import CommandPalette from "./components/CommandPalette";
 import ShortcutsModal from "./components/ShortcutsModal";
 import AutomationLogView from "./components/AutomationLogView";
@@ -1631,6 +1632,7 @@ export default function App() {
           onDone={() => { setReconnectHidden(false); pollNet(); }}
         />
       )}
+      {!logisticsOnly && <CompanionDock accountKey={`${me.id}:${me.email}`} />}
       <ToastHost />
     </div>
   );

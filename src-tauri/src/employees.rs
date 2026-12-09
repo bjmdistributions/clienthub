@@ -644,6 +644,29 @@ pub async fn team_request(method: String, path: String, body: Option<Value>) -> 
     Ok(value)
 }
 
+/// Server-hosted Ecliptr Companion proxy (`/api/agent/*` on clienthub-api). Scoped on the server to
+/// the active login and workspace; zero model weights run on the client machine.
+#[tauri::command]
+pub async fn agent_request(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    let m = method.trim().to_ascii_uppercase();
+    if !matches!(m.as_str(), "GET" | "POST") || !path.starts_with("/api/agent/") || path.contains("..") {
+        return Err("That request is not allowed here.".into());
+    }
+    let (status, value) = crate::netsync::server_request(&m, &path, body).await.map_err(|e| {
+        let s = e.to_string();
+        if s.starts_with("Sign in") { s } else { "Could not reach the server. Check your connection and try again.".to_string() }
+    })?;
+    if !(200..300).contains(&status) {
+        let said = value.get("error").and_then(|e| e.as_str()).map(|s| s.to_string());
+        return Err(said.unwrap_or_else(|| match status {
+            401 => "Sign in again to use Ecliptr Companion.".to_string(),
+            403 => "Your account does not have permission for that.".to_string(),
+            _ => "The server could not complete that right now.".to_string(),
+        }));
+    }
+    Ok(value)
+}
+
 /// What the server said when it refused, or the plain sentence for the status.
 fn team_refusal(status: u16, bytes: &[u8]) -> String {
     let said = serde_json::from_slice::<Value>(bytes).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()));

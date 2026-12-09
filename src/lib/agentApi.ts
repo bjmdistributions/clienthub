@@ -1,0 +1,246 @@
+// Client wrapper for Ecliptr's server-hosted native AI companion (`/api/agent/*`).
+// Proxies through Tauri's `agent_request` command (using the active signed-in workspace session)
+// so zero model weights ever run on the client machine and accounts stay 100% isolated.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AgentPulse {
+  today: string;
+  user_name: string;
+  badge_count: number;
+  urgent: boolean;
+  mood: "idle" | "nudge";
+  status_label: string;
+  is_admin?: boolean;
+  ai_pool?: {
+    total_slots: number;
+    healthy_slots: number;
+  };
+  counts: {
+    pending_proposals: number;
+    active_goals: number;
+    open_todos: number;
+    upcoming_events_7d: number;
+    due_followups: number;
+    overdue_invoices: number;
+    overdue_invoices_total: number;
+    active_deal_flows: number;
+    waiting_email_replies: number;
+  };
+}
+
+export interface AgentThreadSummary {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentToolTrace {
+  tool: string;
+  summary: string;
+}
+
+export interface AgentProposal {
+  id: string;
+  message_id?: string;
+  action_kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "approved" | "dismissed" | string;
+  created_at: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  tool_traces?: AgentToolTrace[];
+  provider_used?: string;
+  created_at: string;
+}
+
+export interface AgentChatResult {
+  thread_id: string;
+  message_id: string;
+  reply: string;
+  provider_used: string;
+  tool_traces: AgentToolTrace[];
+  proposals: AgentProposal[];
+  mood: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  scope: "personal" | "company";
+  category: string;
+  title: string;
+  body: string;
+  tags: string;
+  author: string;
+  updated_at: string;
+}
+
+export interface StickyNoteSummary {
+  id: string;
+  body: string;
+  color: string;
+  pinned: boolean;
+  author: string;
+  updated_at: string;
+}
+
+export interface GoalItem {
+  id: string;
+  scope: "personal" | "company";
+  title: string;
+  notes: string;
+  current_value: number;
+  target_value: number;
+  unit: string;
+  due_day: string;
+  status: "active" | "done" | string;
+  owner: string;
+  updated_at: string;
+}
+
+export interface ScheduleSnapshot {
+  window: { from: string; to: string };
+  calendar_events: {
+    id: string;
+    scope: "personal" | "company";
+    title: string;
+    detail: string;
+    day: string;
+    start_time: string;
+    duration_min: number;
+  }[];
+  booked_calls: {
+    id: string;
+    name: string;
+    company: string;
+    scheduled_at: string;
+    notes: string;
+  }[];
+  client_followups: {
+    client_id: string;
+    name: string;
+    company: string;
+    follow_up_date: string;
+  }[];
+}
+
+export interface ProvidersStatus {
+  secret_store_ready: boolean;
+  is_superadmin: boolean;
+  org_counts: {
+    groq_keys: number;
+    gemini_keys: number;
+    cloudflare_keys: number;
+    cloudflare_account_id: string;
+    openrouter_keys: number;
+    custom_base_url: string;
+    custom_model: string;
+    has_custom_key: boolean;
+  };
+  platform_counts?: {
+    groq_keys: number;
+    gemini_keys: number;
+    cloudflare_keys: number;
+    cloudflare_account_id: string;
+    openrouter_keys: number;
+  } | null;
+  pool: {
+    total_slots: number;
+    healthy_slots: number;
+    slots: {
+      id: string;
+      provider: string;
+      label: string;
+      model: string;
+      healthy: boolean;
+      cooldown_secs: number;
+      successes: number;
+      rate_limits: number;
+      errors: number;
+      last_latency_ms: number;
+      last_error: string;
+    }[];
+  };
+}
+
+async function agentRequest<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (hasTauri) {
+    return invoke<T>("agent_request", { method, path, body: body ?? null });
+  }
+  const resp = await fetch(path, {
+    method,
+    credentials: "include",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data && data.error) || `HTTP ${resp.status}`);
+  }
+  return data as T;
+}
+
+export const agentApi = {
+  pulse: () => agentRequest<AgentPulse>("GET", "/api/agent/pulse"),
+  threads: () => agentRequest<{ threads: AgentThreadSummary[] }>("GET", "/api/agent/threads"),
+  createThread: (title?: string) =>
+    agentRequest<{ ok: boolean; thread_id: string; title: string }>("POST", "/api/agent/threads", {
+      title: title || "New conversation",
+    }),
+  thread: (id: string) =>
+    agentRequest<{
+      thread_id: string;
+      title: string;
+      messages: AgentMessage[];
+      proposals: AgentProposal[];
+    }>("GET", `/api/agent/threads/${encodeURIComponent(id)}`),
+  chat: (message: string, threadId?: string | null) =>
+    agentRequest<AgentChatResult>("POST", "/api/agent/chat", {
+      message,
+      ...(threadId ? { thread_id: threadId } : {}),
+    }),
+  resolveProposal: (proposalId: string, approve: boolean) =>
+    agentRequest<{ ok: boolean; status: string; id: string; result?: unknown }>(
+      "POST",
+      `/api/agent/proposals/${encodeURIComponent(proposalId)}/resolve`,
+      { approve }
+    ),
+  journal: (scope: "all" | "personal" | "company" = "all", q = "") =>
+    agentRequest<{ journal_entries: JournalEntry[]; company_sticky_notes: StickyNoteSummary[] }>(
+      "GET",
+      `/api/agent/journal?scope=${encodeURIComponent(scope)}&q=${encodeURIComponent(q)}`
+    ),
+  saveJournal: (entry: {
+    scope: "personal" | "company";
+    category: string;
+    title: string;
+    body: string;
+    tags?: string;
+    pin_sticky_board?: boolean;
+  }) => agentRequest<{ ok: boolean; id: string }>("POST", "/api/agent/journal", entry),
+  goals: () => agentRequest<{ goals: GoalItem[] }>("GET", "/api/agent/goals"),
+  manageGoal: (payload: Record<string, unknown>) =>
+    agentRequest<{ ok: boolean; id?: string }>("POST", "/api/agent/goals", payload),
+  schedule: () => agentRequest<ScheduleSnapshot>("GET", "/api/agent/schedule"),
+  addSchedule: (payload: {
+    kind?: "event" | "client_call";
+    scope: "company" | "personal";
+    title: string;
+    day: string;
+    start_time?: string;
+    duration_min?: number;
+    detail?: string;
+    client_name?: string;
+  }) => agentRequest<{ ok: boolean; id: string }>("POST", "/api/agent/schedule", payload),
+  providers: () => agentRequest<ProvidersStatus>("GET", "/api/agent/providers"),
+  saveProviders: (payload: Record<string, unknown>) =>
+    agentRequest<{ ok: boolean; pool: ProvidersStatus["pool"] }>("POST", "/api/agent/providers", payload),
+};
