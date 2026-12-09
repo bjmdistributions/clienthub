@@ -1560,7 +1560,9 @@ mod tests {
         assert!(mine(&v).is_empty());
         let cleared = v.floors.iter().find(|x| x.id == f.id).and_then(|x| x.cleared.clone()).map(|c| c.count).unwrap_or(0);
         assert!(cleared >= 3, "{cleared}");
-        assert_eq!(crate::warehouse_floors::clear_warehouse_floor(f.id.clone(), None).await.unwrap_err(), "The map is already clear.");
+        // R-755: a pallet waiting off the plan that holds stock always shows, and the shared store holds other tests'
+        // stocked pallets, so a second clear may still find something to clear. It never brings these back.
+        if let Ok(v) = crate::warehouse_floors::clear_warehouse_floor(f.id.clone(), None).await { assert!(mine(&v).is_empty()); }
         let v = crate::warehouse_floors::unclear_warehouse_floor(f.id.clone()).await.unwrap();
         let back = mine(&v);
         assert_eq!(back.len(), 3);
@@ -2035,8 +2037,9 @@ mod tests {
         assert!(mine(&l).iter().all(|r| !r.1.starts_with('B')));
     }
 
-    /// R-725, on invented data: a pallet brought in before the map was drawn (boxes on a pallet with no spot, one of
-    /// them sold from) goes onto an empty drawn pallet. The boxes keep their ids and what was sold stays sold; the
+    /// R-725, on invented data: a pallet brought in after its row was drawn (boxes on a pallet with no spot, one of
+    /// them sold from) goes onto an empty drawn pallet. The row is drawn first: since R-750 a row drawn later takes the
+    /// load's counted pallets itself. The boxes keep their ids and what was sold stays sold; the
     /// pallet they left is gone from the list; a pallet off the map or one holding something is refused.
     #[tokio::test]
     async fn a_pallet_off_the_map_goes_onto_a_drawn_one() {
@@ -2044,6 +2047,7 @@ mod tests {
         let _db = crate::db::init_test_store();
         let fl = create_warehouse_floor("Onto".into(), 100.0, 60.0, None).await.unwrap().floor;
         let load = create_warehouse_load("Onto truck".into(), "o.xlsx".into(), vec![line("a", "K1", &[("7", 40)])], None, None).await.unwrap().load.id;
+        draw_pallet_row(fl.id.clone(), load.clone(), None, 6.0, 10.0, true, 2, false, None).await.unwrap();
         let put = |pallet: i64, pairs: i64| save_warehouse_case(load.clone(), None, pallet, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs }], None, None, None, None, None, None, None);
         put(5, 6).await.unwrap();
         let d = put(5, 4).await.unwrap();
@@ -2052,7 +2056,6 @@ mod tests {
         let d = take_load_pairs(load.clone(), None, Some("Invented order".into()), None, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs: 3 }], None, None).await.unwrap();
         let left = d.stock.left;
         assert_eq!(left, 7);
-        draw_pallet_row(fl.id.clone(), load.clone(), None, 6.0, 10.0, true, 2, false, None).await.unwrap();
         let drawn: Vec<i64> = list_warehouse_floors().await.unwrap().pallets.iter().filter(|p| p.load_id == load && !p.floor_id.is_empty()).map(|p| p.number).collect();
         assert_eq!(drawn.len(), 2);
         assert!(!drawn.contains(&5));
@@ -2080,9 +2083,10 @@ mod tests {
         let _db = crate::db::init_test_store();
         let fl = create_warehouse_floor("Tidy".into(), 100.0, 60.0, None).await.unwrap().floor;
         let load = create_warehouse_load("Tidy truck".into(), "t.xlsx".into(), vec![line("a", "K1", &[("7", 40)])], None, None).await.unwrap().load.id;
-        // Pallet 5 holds a box; two pallets are drawn in a row; then 20 and 21 are empty and off the plan.
-        save_warehouse_case(load.clone(), None, 5, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs: 6 }], None, None, None, None, None, None, None).await.unwrap();
+        // Two pallets are drawn in a row; then pallet 5 gets a box off the plan (drawn first, since R-750 a row takes
+        // the load's counted pallets); 20 and 21 are empty and off the plan.
         draw_pallet_row(fl.id.clone(), load.clone(), None, 6.0, 10.0, true, 2, false, None).await.unwrap();
+        save_warehouse_case(load.clone(), None, 5, vec![CaseLine { line_id: "a".into(), size: "7".into(), pairs: 6 }], None, None, None, None, None, None, None).await.unwrap();
         for n in [20, 21] {
             save_load_pallet(load.clone(), n, None, None, None, None, None, None, None, None, None).await.unwrap();
         }
