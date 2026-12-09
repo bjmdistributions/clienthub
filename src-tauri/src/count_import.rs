@@ -768,8 +768,17 @@ mod tests {
             )
             .unwrap();
         }
+        // The test store is shared and Stock joins products by name: add up this load's own places.
+        let mine = |s: &Value| {
+            let places: Vec<&Value> = s["products"].as_array().unwrap().iter()
+                .flat_map(|p| p["variants"].as_array().unwrap().iter())
+                .flat_map(|v| v["places"].as_array().unwrap().iter())
+                .filter(|pl| pl["load_id"] == "ld_r715")
+                .collect();
+            (places.iter().map(|pl| pl["qty"].as_i64().unwrap()).sum::<i64>(), places.iter().map(|pl| pl["boxes"].as_i64().unwrap()).sum::<i64>())
+        };
         let s = warehouse_stock().await.unwrap();
-        assert_eq!((s["units"].as_i64(), s["boxes"].as_i64()), (Some(40), Some(1)), "{s}");
+        assert_eq!(mine(&s), (40, 1), "{s}");
         pool()
             .get()
             .unwrap()
@@ -779,7 +788,7 @@ mod tests {
             )
             .unwrap();
         let s = warehouse_stock().await.unwrap();
-        assert_eq!((s["units"].as_i64(), s["boxes"].as_i64()), (Some(0), Some(0)), "{s}");
+        assert_eq!(mine(&s), (0, 0), "{s}");
     }
 
     /// R-716 and R-717, on invented data: one sheet counting two loads goes on the pallets chosen, the map's first; a

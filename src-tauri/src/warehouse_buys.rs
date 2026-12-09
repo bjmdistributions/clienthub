@@ -2595,9 +2595,14 @@ mod tests {
         assert_eq!(d.short, Some(vec![]));
         assert_eq!(on_map(), (2, 1, 3), "one box empty, three left in the other");
         let s = crate::count_import::warehouse_stock().await.unwrap();
-        // The test store is shared: read this load's own line of Stock.
-        let mine = s["products"].as_array().unwrap().iter().find(|p| p["variants"][0]["places"][0]["load_id"] == "ld_g").cloned().unwrap();
-        assert_eq!((mine["qty"].as_i64(), mine["variants"][0]["places"][0]["place"].as_str()), (Some(3), Some("A1")), "{s}");
+        // The test store is shared and Stock joins products by name: read this load's own place, wherever it sits.
+        let mine = s["products"].as_array().unwrap().iter()
+            .flat_map(|p| p["variants"].as_array().unwrap().iter())
+            .flat_map(|v| v["places"].as_array().unwrap().iter())
+            .find(|pl| pl["load_id"] == "ld_g")
+            .cloned()
+            .unwrap();
+        assert_eq!((mine["qty"].as_i64(), mine["place"].as_str()), (Some(3), Some("A1")), "{s}");
 
         // Off the load: the boxes are back.
         let oid = core::order_id("g-inv", &id);
