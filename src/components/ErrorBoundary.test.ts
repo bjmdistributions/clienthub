@@ -208,10 +208,11 @@ describe("App.tsx wiring of the pane boundaries", () => {
     expect(appSource).toMatch(/<PaneBoundary key=\{t\} [^>]*>\{paneContent\(t\)\}<\/PaneBoundary>/);
   });
 
-  it("guards the main pane, the split's left pane and the split's right pane, each Back going to its own Dashboard", () => {
-    expect(appSource.match(/guardedPane\(tab, \(\) => setTab\("dashboard"\)\)/g)).toHaveLength(2);
+  // R-762: the main pane is one element whether split view is open or not, so it has one guarded call.
+  it("guards the main pane (split or not) and the split's right pane, each Back going to its own Dashboard", () => {
+    expect(appSource.match(/guardedPane\(tab, \(\) => setTab\("dashboard"\)\)/g)).toHaveLength(1);
     expect(appSource.match(/guardedPane\(splitTab, \(\) => setSplit\("dashboard"\)\)/g)).toHaveLength(1);
-    expect(appSource.match(/\bguardedPane\(/g)).toHaveLength(3); // no fourth, unguarded way to open a pane
+    expect(appSource.match(/\bguardedPane\(/g)).toHaveLength(2); // no third, unguarded way to open a pane
   });
 
   it("offers no Back to Dashboard on the Dashboard itself or to a Logistics-only account", () => {
