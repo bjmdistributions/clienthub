@@ -3520,6 +3520,44 @@ export interface ResoldMove {
   /** R-442: the first buyer, the payee of a buy-back. */
   buyer?: string;
 }
+/** R-757: a deal's invoice rows, units and what one unit cost, for the resell panel (`resale_core`). */
+export interface ResaleInfo {
+  deal_flow_id: string;
+  invoice_number?: string | null;
+  client_name?: string | null;
+  rows: { description: string; qty: number; rate: number; amount: number; unit: boolean }[];
+  units: number;
+  units_away: number;
+  units_available: number;
+  unit_cost: number;
+  /** True when no cost line carries a quantity: the goods cost over the units on the invoice. */
+  unit_cost_estimated: boolean;
+  goods: number;
+  sale: number;
+}
+export interface ResaleChainDeal {
+  id: string; invoice_number: string; client_name: string; stage: string;
+  from_id: string | null; from_invoice: string | null;
+  units: number; units_in: number; units_away: number; units_kept: number;
+  sale: number; refunded: number; owed_left: number; owed_cancelled: number; refund: number; cost: number; profit: number;
+  chain_complete: boolean;
+}
+export interface ResaleChainLink {
+  from_id: string; to_id: string; from_invoice: string; to_invoice: string | null; to_client: string | null;
+  units: number | null; amount: number; refund: number | null; at: string; cost_ok: boolean;
+}
+export interface ResaleChain {
+  status: "complete" | "owed" | "ready";
+  deals: ResaleChainDeal[];
+  links: ResaleChainLink[];
+  totals: { sale: number; refunded: number; owed_left: number; owed_cancelled: number; refund: number; cost: number; profit: number;
+    goods_at_start: number; first_alone: number; vs_first_alone: number };
+  checks: { adds_up: boolean; profit_sum: number; units_known: boolean; units_start: number; units_end: number; units_ok: boolean;
+    cost_once: boolean; cost_issues: { from_invoice: string; to_invoice: string | null }[] };
+}
+/** R-757: the live cost moves joining deals into resale chains (a retired buy-back is not one). */
+export const liveResale = (m: ResoldMove) => !m.undone_at && m.kind !== "refunds";
+
 export function resoldMoves(flow: { metadata?: string | null } | null | undefined, key: "resold_to" | "resold_from"): ResoldMove[] {
   try { return (JSON.parse(flow?.metadata || "{}")[key] || []) as ResoldMove[]; } catch { return []; }
 }
@@ -4747,6 +4785,14 @@ export const api = {
   // When the checked Undo refuses: take back whatever of the move still exists.
   forceUndoResold: (fromId: string, toId: string, at: string) =>
     invoke<{ undone: boolean; notes: string[] }>("force_undo_resold", { fromId, toId, at }),
+  // R-757: resell a deal to another client. What the resell panel needs about a deal, the resale itself (units,
+  // the refund Jack will pay the earlier buyer, the supplier payments that paid for the goods), and the chain.
+  resaleInfo: (dealFlowId: string) => invoke<ResaleInfo>("resale_info", { dealFlowId }),
+  resellUnits: (fromId: string, toId: string, units: number, refund: number, allocIds: string[]) =>
+    invoke<{ moved: number; moved_bank: number; units: number; refund: number; refund_owed: number }>("resell_units", { fromId, toId, units, refund, allocIds }),
+  resaleChain: (dealFlowId: string) => invoke<ResaleChain>("resale_chain", { dealFlowId }),
+  completeResaleChain: (dealFlowId: string) => invoke<ResaleChain & { notes: string[] }>("complete_resale_chain", { dealFlowId }),
+  reopenResaleChain: (dealFlowId: string) => invoke<ResaleChain>("reopen_resale_chain", { dealFlowId }),
   // R-277 freight tracking (Priority1 emails)
   listShipments: () => invoke<Shipment[]>("list_shipments"),
   linkShipment: (id: string, dealFlowId: string) => invoke<void>("link_shipment", { id, dealFlowId }),

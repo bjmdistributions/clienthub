@@ -2,7 +2,7 @@ import { Check, ChevronRight, ExternalLink, FileDown, Link2, Mail, Package, Plus
 import { Fragment, useEffect, useState, useCallback, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 import {
-  api, DealFlow, SupplierPayment, Invoice, Supplier, PayoutShare, dealPayoutSplit, isResoldLine, isBuyLine, removeLineAsk, allocateDealPayout, dealPayoutIncluded, dealPayoutRecipients,
+  api, DealFlow, SupplierPayment, Invoice, Supplier, PayoutShare, dealPayoutSplit, isResoldLine, isBuyLine, resoldMoves, liveResale, removeLineAsk, allocateDealPayout, dealPayoutIncluded, dealPayoutRecipients,
   type FreightBooking, type FreightFile, type DealReconciliation,
 } from "../lib/api";
 import { fmtAmount, primarySupplierLabel, localDay, parseLocalDay, parseAmount, projectedCostOf, shippingEstimateOf, isShippingLine, owedToSupplier } from "../lib/format";
@@ -13,6 +13,7 @@ import ReconciliationPanel from "./ReconciliationPanel";
 import OpenLegReasons from "./OpenLegReasons";
 import RefundWorkspace from "./RefundWorkspace";
 import ResoldNote from "./ResoldNote";
+import { ResaleChainView, ResellPanel, openResaleChain, openResell } from "./ResaleChain";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import StatusPill from "./StatusPill";
 import { DealPayoutsBox } from "./PayoutLedger";
@@ -178,6 +179,17 @@ export default function DealFlowView() {
   // while this view is already open, so the cards remount and the asked-for one opens.
   const [openNonce, setOpenNonce] = useState(0);
   const [missingOpen, setMissingOpen] = useState(false); // R-601
+  // R-757: the resale chain or the resell panel asked for from a card (or the chain view itself).
+  const [chainOf, setChainOf] = useState<string | null>(null);
+  const [resellOf, setResellOf] = useState<string | null>(null);
+  const [resalesOpen, setResalesOpen] = useState(true);
+  useEffect(() => {
+    const onChain = (e: Event) => setChainOf((e as CustomEvent<string>).detail);
+    const onResell = (e: Event) => setResellOf((e as CustomEvent<string>).detail);
+    window.addEventListener("open-resale-chain", onChain);
+    window.addEventListener("open-resell", onResell);
+    return () => { window.removeEventListener("open-resale-chain", onChain); window.removeEventListener("open-resell", onResell); };
+  }, []);
   // R-402: the category and brand each deal carries (R-583: open deals too, from list_open_deal_labels).
   const [labels, setLabels] = useState<Record<string, { category: string; brand: string }>>({});
   const [labelsOpen, setLabelsOpen] = useState(false);
@@ -541,6 +553,21 @@ export default function DealFlowView() {
     { id: "inventory", label: "Inventory" },
   ];
 
+  // R-757: deals joined by live resold moves, each chain from its first deal in the order the goods went.
+  const resaleChains: DealFlow[][] = (() => {
+    const byId = new Map(flows.map((f) => [f.id, f]));
+    const next = (f: DealFlow) => resoldMoves(f, "resold_to").filter(liveResale).sort((a, b) => a.at.localeCompare(b.at))
+      .map((m) => byId.get(m.deal_flow_id)).filter((x): x is DealFlow => !!x);
+    const roots = flows.filter((f) => resoldMoves(f, "resold_to").some(liveResale)
+      && !resoldMoves(f, "resold_from").some((m) => liveResale(m) && byId.has(m.deal_flow_id)));
+    return roots.map((r) => {
+      const out: DealFlow[] = [];
+      const walk = (f: DealFlow) => { if (out.includes(f)) return; out.push(f); next(f).forEach(walk); };
+      walk(r);
+      return out;
+    }).filter((c) => c.length > 1);
+  })();
+
   return (
     <div>
       <style>{`
@@ -648,6 +675,48 @@ export default function DealFlowView() {
 
       {/* ── The six Pipeline sections (R-486) ───────────────────────────────────────── */}
       {mode === "pipeline" && DEAL_SECTIONS.map(renderSection)}
+
+      {/* ── R-757: deals resold to another client, each chain together ───────────────── */}
+      {mode === "pipeline" && resaleChains.length > 0 && (
+        <>
+          <div className="hsep my-2" />
+          <PipelineSection title="Resales" count={resaleChains.length} open={resalesOpen} onToggle={() => setResalesOpen((v) => !v)}
+            badge={<span className="text-[12.5px] text-muted truncate">Deals resold to another client, linked in order</span>}>
+            <ul className="list-none m-0 p-0">
+              {resaleChains.map((chain) => {
+                const owed = chain.reduce((s, f) => s + (refundMap[f.id]?.remaining ?? 0), 0);
+                const done = chain.every((f) => { try { return !!JSON.parse(f.metadata || "{}").resale_chain?.complete_at; } catch { return false; } });
+                return (
+                  <li key={chain[0].id}>
+                    <button type="button" onClick={() => setChainOf(chain[0].id)} title="See the chain and its breakdown"
+                      className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-surface-2 transition-colors duration-150">
+                      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="text-[14px] text-ink font-medium flex-1 basis-40 min-w-0 truncate">
+                          {chain[0].client_name || chain[0].invoice_number} · resale chain of {chain.length} deals
+                        </span>
+                        {done ? <StatusPill tone="success">Complete</StatusPill>
+                          : owed > 0.005 ? <StatusPill tone="warning">Open: {fmtAmount(owed)} refund owed</StatusPill>
+                          : <StatusPill tone="neutral">Ready to complete</StatusPill>}
+                      </span>
+                      <span className="block mt-1">
+                        {chain.map((f, i) => (
+                          <span key={f.id} className="flex items-center gap-2 text-[13px] text-ink-2 py-0.5 min-w-0">
+                            <span className={`w-2 h-2 rounded-full border-2 ${i === 0 ? "border-ink-2" : "border-muted"} flex-shrink-0`} />
+                            <span className="tabular-nums text-muted flex-shrink-0">{f.invoice_number}</span>
+                            <span className="truncate min-w-0">{f.client_name || "Unknown"}{i === 0 ? ", first sale" : ""}</span>
+                          </span>
+                        ))}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </PipelineSection>
+        </>
+      )}
+      {chainOf && <ResaleChainView dealFlowId={chainOf} onClose={() => setChainOf(null)} onChanged={load} />}
+      {resellOf && <ResellPanel fromId={resellOf} onClose={() => setResellOf(null)} onDone={(id) => { setResellOf(null); load(); setChainOf(id); }} />}
 
       {/* ── Active deals ──────────────────────────────────────────────── */}
       {mode === "inventory" ? null : mode === "payments" ? (
@@ -1225,6 +1294,10 @@ function DealFlowCard({
             {lines && <DealLines lines={lines} />}
             {/* R-489: what was sold, at reading size; freight and shipping lines are charges, not goods. */}
             <div className="mt-1.5 flex items-center gap-2 min-w-0">
+              {(resoldMoves(flow, "resold_to").some(liveResale) || resoldMoves(flow, "resold_from").some(liveResale)) && (
+                <button type="button" onClick={(e) => { e.stopPropagation(); openResaleChain(flow.id); }} title="See the deals this one was resold through, and the breakdown"
+                  className="text-[12.5px] text-accent hover:text-ink underline underline-offset-2 flex-shrink-0">Resale chain</button>
+              )}
               {label && (label.category || label.brand) && (
                 <span className="flex items-center gap-1.5 flex-shrink-0">
                   {label.category && <StatusPill tone="neutral" title="Category">{label.category}</StatusPill>}
@@ -1509,6 +1582,10 @@ function DealFlowCard({
             {/* Row actions */}
             <div className="hsep mt-5" />
             <div className="flex flex-wrap justify-end gap-1.5 pt-3">
+              <button onClick={(e) => { e.stopPropagation(); openResell(flow.id); }} className="ui-btn ui-btn-sm !border-transparent text-muted hover:text-ink"
+                title="Sell some or all of this deal's units to another client; the cost moves with them and the chain shows both deals">
+                <RotateCcw size={14} /> Resell to another client
+              </button>
               <TurnIntoPurchase flow={flow} onReload={onReload} />
               <button
                 onClick={async (e) => {

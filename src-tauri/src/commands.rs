@@ -7130,6 +7130,12 @@ fn resold_move_of_line(d: &DealFlow, line: &SupplierPayment) -> Option<(String, 
 /// buyer's money on the refunded deal and is not touched.
 #[tauri::command]
 pub async fn move_resold_cost(from_id: String, to_id: String, amount: f64, alloc_ids: Option<Vec<String>>) -> Result<Value, String> {
+    move_resold_cost_inner(from_id, to_id, amount, alloc_ids, Map::new())
+}
+
+/// The move itself. `extra` is merged into the record on both deals (R-757 records the units and the refund a
+/// resale carried).
+fn move_resold_cost_inner(from_id: String, to_id: String, amount: f64, alloc_ids: Option<Vec<String>>, extra: Map<String, Value>) -> Result<Value, String> {
     let amt = r2(amount);
     if from_id == to_id { return Err("Pick the new buyer's deal, not this one.".into()); }
     if amt <= 0.0 { return Err("Enter the cost of what was resold.".into()); }
@@ -7279,10 +7285,12 @@ pub async fn move_resold_cost(from_id: String, to_id: String, amount: f64, alloc
     let mark = |d: &DealFlow, key: &str, other: &DealFlow, lines: Vec<Value>, other_lines: Vec<Value>| -> Result<(), String> {
         let mut meta = deal_metadata(&read_df(&d.id)?);
         let mut list = meta.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        list.push(json!({
+        let mut entry = json!({
             "deal_flow_id": other.id, "invoice_number": other.invoice_number, "amount": amt,
             "moved_bank": moved_bank, "at": now, "lines": lines, "other_lines": other_lines, "allocs": moves,
-        }));
+        });
+        if let Some(o) = entry.as_object_mut() { for (k, v) in &extra { o.insert(k.clone(), v.clone()); } }
+        list.push(entry);
         meta.insert(key.into(), Value::Array(list));
         write_deal_metadata(&d.id, meta)
     };
@@ -7313,6 +7321,14 @@ pub async fn move_resold_cost(from_id: String, to_id: String, amount: f64, alloc
 /// written, which the move shared with its metadata entry (`at`).
 #[tauri::command]
 pub async fn undo_resold_cost(from_id: String, to_id: String, at: String) -> Result<Value, String> {
+    // R-757: a resale added a refund owed to the earlier buyer; taking the resale back takes that refund off too.
+    let added = resale_refund_added(&from_id, &to_id, &at);
+    let v = undo_resold_cost_body(from_id.clone(), to_id, at).await?;
+    if added > 0.005 { lower_refund_owed(&from_id, added)?; }
+    Ok(v)
+}
+
+async fn undo_resold_cost_body(from_id: String, to_id: String, at: String) -> Result<Value, String> {
     let from = read_df(&from_id)?;
     let to = read_df(&to_id)?;
     // R-442: a buy-back (refunds that became the new deal's cost) is taken back its own way.
@@ -7824,6 +7840,14 @@ async fn undo_resold_refunds(from: DealFlow, to: DealFlow, at: String) -> Result
 /// Refused only when the goods were resold on again from the other deal (undo that first).
 #[tauri::command]
 pub async fn force_undo_resold(from_id: String, to_id: String, at: String) -> Result<Value, String> {
+    // R-757: a resale added a refund owed to the earlier buyer; taking the resale back takes that refund off too.
+    let added = resale_refund_added(&from_id, &to_id, &at);
+    let v = force_undo_resold_body(from_id.clone(), to_id, at).await?;
+    if added > 0.005 { lower_refund_owed(&from_id, added)?; }
+    Ok(v)
+}
+
+async fn force_undo_resold_body(from_id: String, to_id: String, at: String) -> Result<Value, String> {
     let from = read_df(&from_id)?;
     let to = read_df(&to_id)?;
     let mut fm = deal_metadata(&from);
@@ -8052,6 +8076,249 @@ fn restore_refund_owed(owed: f64, delta: f64, sale: f64) -> f64 {
     if owed + 0.005 >= delta { return r2(owed); }
     let back = owed + delta;
     r2(if sale > 0.005 { back.min(sale.max(owed)) } else { back })
+}
+
+// ── R-757: resell a deal to another client, and the chain of deals that makes ──
+// The math is in `resale_core.rs` (byte-identical on the server); this reads and writes the rows.
+
+/// The R-757 refund a resale added to what is owed the earlier buyer (0 for a move made before R-757).
+fn resale_refund_added(from_id: &str, to_id: &str, at: &str) -> f64 {
+    let Ok(from) = read_df(from_id) else { return 0.0 };
+    deal_metadata(&from).get("resold_to").and_then(|v| v.as_array()).and_then(|l| l.iter().find(|e|
+        e.get("deal_flow_id").and_then(|v| v.as_str()) == Some(to_id) && e.get("at").and_then(|v| v.as_str()) == Some(at)
+        && e.get("undone_at").is_none()))
+        .and_then(|e| e.get("refund").and_then(|v| v.as_f64())).unwrap_or(0.0)
+}
+
+fn write_refund_owed(id: &str, owed: f64) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    let mut cols = Map::new();
+    cols.insert("refund_owed".into(), json!(owed));
+    cols.insert("updated_at".into(), json!(now));
+    sync::record_upsert("deal_flows", id, cols).map_err(|e| e.to_string())?;
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE deal_flows SET refund_owed=?1, updated_at=?2 WHERE id=?3", rusqlite::params![owed, now, id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn refund_owed_now(id: &str) -> Result<f64, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    Ok(conn.query_row("SELECT COALESCE(refund_owed,0) FROM deal_flows WHERE id=?1", [id], |r| r.get::<_, f64>(0)).unwrap_or(0.0))
+}
+
+fn lower_refund_owed(id: &str, by: f64) -> Result<(), String> {
+    write_refund_owed(id, crate::resale_core::owed_after_undo(refund_owed_now(id)?, by))
+}
+
+/// What has gone back to a deal's buyer (the `refund_status_all` rule: each refund counted once).
+fn refunded_of(conn: &rusqlite::Connection, id: &str) -> f64 {
+    conn.query_row(
+        "SELECT COALESCE((SELECT SUM(amount) FROM refunds r WHERE r.deal_flow_id=?1 AND COALESCE(r.bank_txn_id,'')=''),0)
+              + COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.deal_flow_id=?1 AND a.role='refund_out'
+                           AND EXISTS (SELECT 1 FROM bank_txn bt WHERE bt.id=a.bank_txn_id)),0)",
+        [id], |r| r.get::<_, f64>(0)).map(r2).unwrap_or(0.0)
+}
+
+fn invoice_rows(invoice_id: &str) -> Vec<crate::invoice::LineItem> {
+    let Ok(conn) = pool().get() else { return vec![] };
+    let j: String = conn.query_row("SELECT COALESCE(line_items_json,'[]') FROM invoices WHERE id=?1", [invoice_id], |r| r.get(0))
+        .unwrap_or_else(|_| "[]".into());
+    serde_json::from_str(&j).unwrap_or_default()
+}
+
+fn row_value(l: &crate::invoice::LineItem) -> f64 { if l.amount != 0.0 { l.amount } else { l.qty * l.rate } }
+
+fn core_cost_lines(d: &DealFlow) -> Vec<crate::resale_core::CostLine> {
+    d.supplier_payments.iter().map(|p| crate::resale_core::CostLine {
+        amount: p.amount, quantity: p.quantity,
+        goods: !p.kept && matches!(p.category.as_deref(), None | Some("") | Some("supplier")),
+        resold: is_resold_line(p),
+        resold_out: p.notes.as_deref().map_or(false, |n| n.starts_with("Resold: cost moved to ")),
+    }).collect()
+}
+
+/// The live R-435/R-757 cost moves out of a deal (a retired buy-back is not a resale of goods).
+fn live_moves_to(d: &DealFlow) -> Vec<Value> {
+    deal_metadata(d).get("resold_to").and_then(|v| v.as_array()).cloned().unwrap_or_default().into_iter()
+        .filter(|e| e.get("undone_at").is_none() && e.get("kind").and_then(|k| k.as_str()) != Some("refunds")).collect()
+}
+
+/// What the resell panel needs about a deal: its invoice rows, its units, what one unit cost and how many are left.
+fn resale_info_of(d: &DealFlow) -> Value {
+    use crate::resale_core as rc;
+    let rows = invoice_rows(&d.invoice_id);
+    let core_rows: Vec<rc::InvRow> = rows.iter().map(|l| rc::InvRow { qty: l.qty }).collect();
+    let units = rc::invoice_units(&core_rows);
+    let lines = core_cost_lines(d);
+    let uc = rc::unit_cost(&lines, units);
+    let goods = rc::goods_cost(&lines);
+    // A move made before R-757 recorded an amount, not units; its units are what that amount bought.
+    let away: f64 = live_moves_to(d).iter().map(|m| m.get("units").and_then(|v| v.as_f64())
+        .unwrap_or_else(|| if uc.rate > 0.0 { m.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0) / uc.rate } else { 0.0 })).sum();
+    let any_multi = rows.iter().any(|l| l.qty > 1.0);
+    let sale = if d.stage == "complete" && d.gross_revenue > 0.0 { d.gross_revenue } else { rows.iter().filter(|l| l.qty > 0.0).map(row_value).sum() };
+    json!({
+        "deal_flow_id": d.id, "invoice_number": d.invoice_number, "client_name": d.client_name,
+        "rows": rows.iter().map(|l| json!({ "description": l.description, "qty": l.qty, "rate": l.rate, "amount": r2(row_value(l)),
+            "unit": l.qty > 0.0 && (l.qty > 1.0 || !any_multi) })).collect::<Vec<_>>(),
+        "units": units, "units_away": away, "units_available": (units - away).max(0.0),
+        "unit_cost": uc.rate, "unit_cost_estimated": uc.estimated, "goods": goods, "sale": r2(sale),
+    })
+}
+
+#[tauri::command]
+pub async fn resale_info(deal_flow_id: String) -> Result<Value, String> {
+    Ok(resale_info_of(&read_df(&deal_flow_id)?))
+}
+
+/// R-757: resell `units` of a deal to another client's deal. The cost those units carry (units x what one cost, or
+/// all that is left when they are the last) moves through the R-435 resold move, with the supplier payments ticked;
+/// `refund` is what Jack will pay the earlier buyer back for them, typed by him, added to that deal's refund owed.
+/// The move records both, so the chain can show them and Undo takes the refund back off.
+#[tauri::command]
+pub async fn resell_units(from_id: String, to_id: String, units: f64, refund: f64, alloc_ids: Option<Vec<String>>) -> Result<Value, String> {
+    use crate::resale_core as rc;
+    if !(refund >= 0.0) { return Err("Enter what you will pay the first buyer back, 0 if nothing.".into()); }
+    let refund = r2(refund);
+    let from = read_df(&from_id)?;
+    let info = resale_info_of(&from);
+    let available = info["units_available"].as_f64().unwrap_or(0.0);
+    let rate = info["unit_cost"].as_f64().unwrap_or(0.0);
+    let goods = info["goods"].as_f64().unwrap_or(0.0);
+    let amount = rc::cost_of_units(units, available, rate, goods)?;
+    let mut extra = Map::new();
+    extra.insert("units".into(), json!(units));
+    extra.insert("refund".into(), json!(refund));
+    extra.insert("unit_cost".into(), json!(r2(rate)));
+    let moved = move_resold_cost_inner(from_id.clone(), to_id, amount, alloc_ids, extra)?;
+    if refund > 0.005 {
+        write_refund_owed(&from_id, r2(refund_owed_now(&from_id)? + refund))?;
+        crate::netsync::push_now();
+    }
+    Ok(json!({ "moved": moved["moved"], "moved_bank": moved["moved_bank"], "units": units, "refund": refund, "refund_owed": refund_owed_now(&from_id)? }))
+}
+
+/// Every deal joined to this one through live resold moves, either way.
+fn chain_ids(start: &str) -> Result<Vec<String>, String> {
+    let mut seen: Vec<String> = vec![start.to_string()];
+    let mut i = 0;
+    while i < seen.len() {
+        let d = read_df(&seen[i])?;
+        let meta = deal_metadata(&d);
+        for key in ["resold_to", "resold_from"] {
+            for e in meta.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                if e.get("undone_at").is_some() || e.get("kind").and_then(|k| k.as_str()) == Some("refunds") { continue; }
+                if let Some(o) = e.get("deal_flow_id").and_then(|v| v.as_str()) {
+                    if !seen.iter().any(|s| s == o) && read_df(o).is_ok() { seen.push(o.to_string()); }
+                }
+            }
+        }
+        i += 1;
+        if seen.len() > 200 { break; }
+    }
+    Ok(seen)
+}
+
+fn chain_deals(start: &str) -> Result<Vec<crate::resale_core::ChainDeal>, String> {
+    use crate::resale_core as rc;
+    let ids = chain_ids(start)?;
+    let mut out = Vec::new();
+    for id in ids {
+        let d = read_df(&id)?;
+        let info = resale_info_of(&d);
+        let (refunded, owed) = {
+            let conn = pool().get().map_err(|e| e.to_string())?;
+            (refunded_of(&conn, &id), refund_owed_now(&id)?)
+        };
+        let cost = if d.stage == "complete" { d.total_cost } else { d.supplier_payments.iter().filter(|p| !p.kept).map(|p| p.amount).sum() };
+        let meta = deal_metadata(&d);
+        let rcm = meta.get("resale_chain").cloned().unwrap_or(Value::Null);
+        let strs = |v: Option<&Value>| v.and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        out.push(rc::ChainDeal {
+            id: d.id.clone(),
+            invoice_number: d.invoice_number.clone().unwrap_or_default(),
+            client_name: d.client_name.clone().or(d.name.clone()).unwrap_or_default(),
+            stage: d.stage.clone(),
+            units: info["units"].as_f64().unwrap_or(0.0),
+            sale: info["sale"].as_f64().unwrap_or(0.0),
+            refunded, refund_owed: owed, cost: r2(cost),
+            lines: d.supplier_payments.iter().map(|p| (p.id.clone(), p.amount)).collect(),
+            moves_to: live_moves_to(&d).iter().map(|m| rc::ChainMove {
+                to: m.get("deal_flow_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                at: m.get("at").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                amount: m.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                units: m.get("units").and_then(|v| v.as_f64()),
+                refund: m.get("refund").and_then(|v| v.as_f64()),
+                lines: strs(m.get("lines")), other_lines: strs(m.get("other_lines")),
+            }).collect(),
+            owed_cancelled: rcm.get("owed_cancelled").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            chain_complete: rcm.get("complete_at").and_then(|v| v.as_str()).is_some(),
+        });
+    }
+    Ok(out)
+}
+
+/// R-757: the chain a deal is part of, added up. A deal with no resale is a chain of one.
+#[tauri::command]
+pub async fn resale_chain(deal_flow_id: String) -> Result<Value, String> {
+    Ok(crate::resale_core::chain_value(&chain_deals(&deal_flow_id)?))
+}
+
+/// R-757 Mark complete, Jack: "if i hit the deal is fully complete and no more money to be sent. that trumps all
+/// and closes the deal marked complete." What is still owed back on any deal of the chain is cancelled (the refund
+/// counts as what was paid; that deal keeps the rest as revenue), each refund is closed, and each deal not yet
+/// complete is completed. A deal its own completion check refuses (goods not arrived, a payment not linked) is named
+/// with the reason rather than forced; the chain is still marked complete.
+#[tauri::command]
+pub async fn complete_resale_chain(deal_flow_id: String) -> Result<Value, String> {
+    let deals = chain_deals(&deal_flow_id)?;
+    if deals.len() < 2 { return Err("This deal is not part of a resale.".into()); }
+    let now = Utc::now().to_rfc3339();
+    let plan = crate::resale_core::complete_owed(&deals);
+    for (i, d) in deals.iter().enumerate() {
+        let cancel = plan.iter().find(|p| p.0 == i);
+        if let Some((_, after, _)) = cancel { write_refund_owed(&d.id, *after)?; }
+        let mut meta = deal_metadata(&read_df(&d.id)?);
+        let had_refund = d.refund_owed > 0.005 || d.refunded > 0.005;
+        let set_done = had_refund && !meta.get("refund_done").and_then(|v| v.as_bool()).unwrap_or(false);
+        meta.insert("resale_chain".into(), json!({
+            "complete_at": now, "owed_before": r2(d.refund_owed),
+            "owed_cancelled": cancel.map(|c| c.2).unwrap_or(0.0), "set_refund_done": set_done,
+        }));
+        if set_done { meta.insert("refund_done".into(), json!(true)); meta.insert("refund_done_at".into(), json!(now)); }
+        write_deal_metadata(&d.id, meta)?;
+    }
+    let mut notes: Vec<String> = Vec::new();
+    for d in &deals {
+        if d.stage == "complete" { continue; }
+        if let Err(e) = complete_deal_flow(d.id.clone(), None, None, None, None, None).await {
+            notes.push(format!("{} is not complete yet: {}", if d.invoice_number.is_empty() { "A deal" } else { &d.invoice_number }, e));
+        }
+    }
+    crate::netsync::push_now();
+    let mut v = crate::resale_core::chain_value(&chain_deals(&deal_flow_id)?);
+    v["notes"] = json!(notes);
+    Ok(v)
+}
+
+/// R-757 Reopen: what Mark complete cancelled is owed again and the refunds it closed reopen. Deals it completed stay
+/// complete (reopen one on its own page).
+#[tauri::command]
+pub async fn reopen_resale_chain(deal_flow_id: String) -> Result<Value, String> {
+    for id in chain_ids(&deal_flow_id)? {
+        let mut meta = deal_metadata(&read_df(&id)?);
+        let Some(rcm) = meta.remove("resale_chain") else { continue };
+        if rcm.get("owed_cancelled").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.005 {
+            write_refund_owed(&id, rcm.get("owed_before").and_then(|v| v.as_f64()).unwrap_or(0.0))?;
+        }
+        if rcm.get("set_refund_done").and_then(|v| v.as_bool()).unwrap_or(false) {
+            meta.insert("refund_done".into(), json!(false));
+            meta.remove("refund_done_at");
+        }
+        write_deal_metadata(&id, meta)?;
+    }
+    crate::netsync::push_now();
+    Ok(crate::resale_core::chain_value(&chain_deals(&deal_flow_id)?))
 }
 
 /// Recalculate a completed deal's recorded numbers from its linked bank
@@ -35833,5 +36100,92 @@ mod r701_timing {
         let c = pool().get().unwrap();
         c.execute("DELETE FROM bank_txn WHERE id LIKE 'r701t_%'", []).unwrap();
         c.execute("DELETE FROM plaid_items WHERE id='pi_r701t'", []).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod r757_resale_chain_tests {
+    use super::*;
+
+    /// A deal with invoice rows `(qty, rate)` and one goods line of `cost` for `qty` units.
+    fn deal(tag: &str, rows: &[(f64, f64)], cost: Option<(f64, f64)>) -> String {
+        let id = format!("df-r757-{tag}");
+        let items: Vec<Value> = rows.iter().map(|(q, r)| json!({"description": "Athletic shoes", "qty": q, "rate": r, "amount": q * r})).collect();
+        let total: f64 = rows.iter().map(|(q, r)| q * r).sum();
+        let lines: Vec<Value> = cost.into_iter().map(|(amt, q)| json!({"id": format!("sp_{tag}"), "supplier_name": "Sample supplier", "supplier_id": "s1",
+            "amount": amt, "original_amount": null, "price_changed": false, "quantity": q, "unit_price": amt / q,
+            "method": null, "notes": null, "paid": false, "paid_at": null, "category": "supplier", "kept": false, "supplier_billed": false})).collect();
+        let conn = pool().get().unwrap();
+        conn.execute("INSERT OR IGNORE INTO clients (id, name, created_at, updated_at) VALUES ('c-r757', 'Sample buyer', '2026-12-01', '2026-12-01')", []).unwrap();
+        conn.execute(
+            "INSERT INTO invoices (id, client_id, number, issue_date, due_date, line_items_json, subtotal, total, created_at)
+             VALUES (?1, 'c-r757', ?2, '2026-12-01', '2026-12-30', ?3, ?4, ?4, '2026-12-01')",
+            rusqlite::params![format!("inv-r757-{tag}"), format!("INV-R757-{tag}"), Value::Array(items).to_string(), total]).unwrap();
+        let c: f64 = lines.iter().map(|l| l["amount"].as_f64().unwrap()).sum();
+        conn.execute(
+            "INSERT INTO deal_flows (id, invoice_id, stage, created_at, updated_at, supplier_payments_json, total_supplier_cost, payment_received_amount, metadata)
+             VALUES (?1, ?2, 'payment_received', '2026-12-01', '2026-12-01', ?3, ?4, ?5, '{}')",
+            rusqlite::params![id, format!("inv-r757-{tag}"), Value::Array(lines).to_string(), c, total]).unwrap();
+        id
+    }
+    fn refund(deal_id: &str, amount: f64) {
+        pool().get().unwrap().execute(
+            "INSERT INTO refunds (id, deal_flow_id, amount, created_at, updated_at) VALUES (?1, ?2, ?3, '2026-12-09', '2026-12-09')",
+            rusqlite::params![format!("rf_{}", uuid::Uuid::new_v4().simple()), deal_id, amount]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_shoes_resold_in_part_add_up_and_undo_cleanly() {
+        let _db = crate::db::init_test_store();
+        let a = deal("a", &[(1000.0, 10.0)], Some((4000.0, 1000.0)));
+        let b = deal("b", &[(600.0, 8.0)], None);
+        let info = resale_info(a.clone()).await.unwrap();
+        assert_eq!((info["units"].as_f64(), info["unit_cost"].as_f64(), info["unit_cost_estimated"].as_bool()), (Some(1000.0), Some(4.0), Some(false)));
+
+        let r = resell_units(a.clone(), b.clone(), 600.0, 6000.0, Some(vec![])).await.unwrap();
+        assert_eq!(r["moved"], json!(2400.0));
+        assert_eq!(r["refund_owed"], json!(6000.0));
+        refund(&a, 4800.0);
+
+        let v = resale_chain(b.clone()).await.unwrap();
+        assert_eq!(v["deals"][0]["id"], json!(a));
+        assert_eq!(v["deals"][0]["profit"], json!(2400.0));
+        assert_eq!(v["deals"][1]["profit"], json!(2400.0));
+        assert_eq!(v["totals"]["profit"], json!(4800.0));
+        assert_eq!(v["totals"]["owed_left"], json!(1200.0));
+        assert_eq!(v["checks"]["units_ok"], json!(true));
+        assert_eq!(v["checks"]["cost_once"], json!(true));
+        // 400 left on A to resell, at the same $4.
+        let info = resale_info(a.clone()).await.unwrap();
+        assert_eq!((info["units_available"].as_f64(), info["unit_cost"].as_f64()), (Some(400.0), Some(4.0)));
+        // More than is left is refused.
+        assert!(resell_units(a.clone(), b.clone(), 401.0, 0.0, Some(vec![])).await.is_err());
+
+        // Undo takes the cost and the refund it added back.
+        let at = v["links"][0]["at"].as_str().unwrap().to_string();
+        undo_resold_cost(a.clone(), b.clone(), at).await.unwrap();
+        assert_eq!(refund_owed_now(&a).unwrap(), 0.0);
+        assert_eq!(resale_chain(a.clone()).await.unwrap()["deals"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mark_complete_cancels_what_is_owed_and_reopen_puts_it_back() {
+        let _db = crate::db::init_test_store();
+        let a = deal("ca", &[(1000.0, 10.0)], Some((4000.0, 1000.0)));
+        let b = deal("cb", &[(600.0, 8.0)], None);
+        resell_units(a.clone(), b.clone(), 600.0, 6000.0, Some(vec![])).await.unwrap();
+        refund(&a, 4800.0);
+        let v = complete_resale_chain(a.clone()).await.unwrap();
+        assert_eq!(v["status"], json!("complete"));
+        assert_eq!(refund_owed_now(&a).unwrap(), 4800.0);
+        assert_eq!(v["totals"]["owed_cancelled"], json!(1200.0));
+        assert_eq!(v["deals"][0]["owed_left"], json!(0.0));
+        // Harbor keeps the $1,200 as revenue: 10,000 - 4,800 - 1,600.
+        assert_eq!(v["deals"][0]["profit"], json!(3600.0));
+        assert!(deal_metadata(&read_df(&a).unwrap())["refund_done"].as_bool().unwrap());
+        let v = reopen_resale_chain(b.clone()).await.unwrap();
+        assert_eq!(v["status"], json!("owed"));
+        assert_eq!(refund_owed_now(&a).unwrap(), 6000.0);
+        assert_eq!(deal_metadata(&read_df(&a).unwrap())["refund_done"], json!(false));
     }
 }

@@ -68,6 +68,8 @@ mod warehouse_core;
 mod pallet_fit;
 mod case_core;
 mod count_core;
+// R-757: a deal resold to another client and the chain it makes (resale_core.rs is byte-identical on the server).
+mod resale_core;
 mod count_import;
 // R-550: the floor plan. floor_core.rs is byte-identical on the server (`snap` is the drag rule the
 // screens copy, so it is not called from Rust).
@@ -993,6 +995,11 @@ fn main() {
             move_resold_cost,
             undo_resold_cost,
             force_undo_resold,
+            resale_info,
+            resell_units,
+            resale_chain,
+            complete_resale_chain,
+            reopen_resale_chain,
             employees::resume_switch_login,
             employees::active_workspace,
             employees::list_staff,
