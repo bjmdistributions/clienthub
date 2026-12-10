@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, Share2, Sparkles, X } from "lucide-react";
 import StatusPill from "./StatusPill";
 import { AddressInput, PageActions, Tabs, useCountUp } from "./ui";
 import ColdCallsMap from "./ColdCallsMap";
+import ColdCallsAnalyticsStrip from "./ColdCallsAnalyticsStrip";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
 import { toast } from "./Toast";
 import { shrinkLogo } from "../lib/logo";
@@ -11,7 +12,7 @@ import { can } from "../lib/permissions";
 import { useSessionMe } from "../lib/useSessionMe";
 import { api, type Supplier } from "../lib/api";
 import {
-  ANSWERED_HOW, KIND_LABEL, OVERSEAS_CHECKS, isOverseas, OUTCOMES, OUTCOME_LABEL, REACH, REPLY_TAG, STATUSES, STATUS_LABEL, TOKENS, attemptLine, emailedLine, inReach, MAIL, mailLines, mailOf, nextLine, noEmail, rollout,
+  AI_CATEGORY_LABEL, ANSWERED_HOW, KIND_LABEL, OVERSEAS_CHECKS, isOverseas, OUTCOMES, OUTCOME_LABEL, REACH, REPLY_TAG, STATUSES, STATUS_LABEL, TOKENS, attemptLine, emailedLine, inReach, MAIL, mailLines, mailOf, nextLine, noEmail, rollout,
   COLD_LEAD_OPEN_KEY, outreach, rate, saidLine, sendable, type DraftEmail, type ImportAnswer, type LeadListName, type Lead, type LeadDetail, type LeadList, type LeadStatus, type MailStage, type OutreachReply, type PumpState, type Skipped,
 } from "../lib/outreach";
 
@@ -140,8 +141,9 @@ export default function ColdCallsView() {
   // Make supplier writes a supplier, the suppliers write bar (the server checks it too).
   const mayAddSupplier = can(me, "inventory:edit");
 
+  const [refreshTick, setRefreshTick] = useState(0);
   const load = useCallback(async () => {
-    try { setData(await outreach.list()); setError(""); }
+    try { setData(await outreach.list()); setError(""); setRefreshTick((n) => n + 1); }
     catch (e) { setError(msg(e)); }
   }, []);
   useEffect(() => {
@@ -167,13 +169,20 @@ export default function ColdCallsView() {
   // R-631: overseas suppliers live in their own tab, never among the warehouses, the map or the texts.
   const leads = useMemo(() => everyLead.filter((l) => !isOverseas(l) && (!pickedList || l.list === pickedList)), [everyLead, pickedList]);
   const overseas = useMemo(() => everyLead.filter(isOverseas), [everyLead]);
+  const bouncedCount = useMemo(() => leads.filter((l) => l.delivery_status === "bounced" || l.delivery_status === "blocked").length, [leads]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return leads.filter((l) => inReach(l, filter) && (!status || l.status === status)
-      && (!q || `${l.company} ${l.city} ${l.state} ${l.email} ${l.contact_name} ${l.phone}`.toLowerCase().includes(q)));
+    return leads.filter((l) => {
+      const okFilter = filter === "bounced"
+        ? (l.delivery_status === "bounced" || l.delivery_status === "blocked")
+        : inReach(l, filter);
+      return okFilter && (!status || l.status === status)
+        && (!q || `${l.company} ${l.city} ${l.state} ${l.email} ${l.contact_name} ${l.phone} ${l.delivery_error ?? ""}`.toLowerCase().includes(q));
+    });
   }, [leads, filter, status, query]);
   const chips: [string, string, number][] = [["all", "All", leads.length] as [string, string, number]]
-    .concat(REACH.map(([k, lb]): [string, string, number] => [k, lb, leads.filter((l) => inReach(l, k)).length]));
+    .concat(REACH.map(([k, lb]): [string, string, number] => [k, lb, leads.filter((l) => inReach(l, k)).length]))
+    .concat(bouncedCount > 0 ? [["bounced", "Bounced / blocked", bouncedCount]] : []);
   // R-654: how many stand where with the first email, by the server's one rule.
   const mailCount = useMemo(() => {
     const c: Partial<Record<MailStage, number>> = {};
@@ -277,6 +286,12 @@ export default function ColdCallsView() {
               ))}
             </div>
           )}
+          <ColdCallsAnalyticsStrip
+            listName={pickedList}
+            refreshTick={refreshTick}
+            onShowReplies={() => setView("replies")}
+            onShowBounced={() => { setView("leads"); setFilter("bounced"); setStatus(""); }}
+          />
           <Overview leads={leads} count={mailCount} filter={filter} shownList={shownList} list={data}
             onFilter={(k) => { setView("leads"); setFilter(filter === k ? "all" : k); setStatus(""); }} onSettings={() => setSettingsOpen(true)} />
 
@@ -296,7 +311,7 @@ export default function ColdCallsView() {
           : view === "replies" ? <Replies settings={data.settings} onOpenLead={setOpenId} onChanged={load} onSettings={() => setSettingsOpen(true)} />
           : view === "map" ? <ColdCallsMap leads={leads} onOpen={setOpenId} />
           : view === "text" ? <TextList leads={leads} onOpen={setOpenId} onChanged={load} />
-          : view === "noemail" ? <NoEmailList leads={leads} onOpen={setOpenId} onChanged={load} /> : <>
+          : view === "noemail" ? <NoEmailList leads={leads} logisticsEnabled={Boolean(data.logistics_share_enabled)} onOpen={setOpenId} onChanged={load} /> : <>
           <div className="flex flex-wrap items-center gap-2 mb-2">
             {chips.map(([k, l, n]) => (
               <button key={k} onClick={() => setFilter(k)} className={`ui-opt ${filter === k ? "on" : ""}`}>
@@ -365,10 +380,23 @@ export default function ColdCallsView() {
                         {l.texted && <div className="text-[12px] text-success-ink">Texted {agoDay(l.texted.at)}</div>}
                       </td>
                       <td className="max-w-0 w-[22%]">
-                        <div className={`text-[13.5px] font-medium truncate ${MAIL_TONE[m]}`}>{what}</div>
-                        <div className="text-[12px] text-muted truncate" title={m === "failed" ? l.failed_error : when}>
-                          {m === "failed" ? (l.failed_error || when) : when}{l.queued && m !== "waiting" ? `${when ? ", " : ""}${l.queued} to send` : ""}
-                        </div>
+                        {l.delivery_status ? (
+                          <>
+                            <div className="text-[13.5px] font-medium truncate text-danger-ink">
+                              {l.delivery_status === "blocked" ? "Blocked" : "Bounced"}
+                            </div>
+                            <div className="text-[12px] text-danger-ink/80 truncate" title={l.delivery_error || "Could not get through"}>
+                              {l.delivery_error || "Could not get through"}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className={`text-[13.5px] font-medium truncate ${MAIL_TONE[m]}`}>{what}</div>
+                            <div className="text-[12px] text-muted truncate" title={m === "failed" ? l.failed_error : when}>
+                              {m === "failed" ? (l.failed_error || when) : when}{l.queued && m !== "waiting" ? `${when ? ", " : ""}${l.queued} to send` : ""}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="hidden xl:table-cell max-w-0 w-[26%]">
                         {said ? <div className={`text-[13px] truncate ${l.said?.kind === "reply" ? "text-ink" : "text-ink-2"}`} title={said}>{said}</div>
@@ -749,7 +777,7 @@ function TextList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id: st
 
 /** R-674: every warehouse with no email address, so none is left without a reach out. Each is Not attempted until it
  *  is marked attempted (a call, their website form, a visit), texted, or moved past New. Tick several to mark them at once. */
-function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id: string) => void; onChanged: () => void }) {
+function NoEmailList({ leads, logisticsEnabled, onOpen, onChanged }: { leads: Lead[]; logisticsEnabled: boolean; onOpen: (id: string) => void; onChanged: () => void }) {
   const [which, setWhich] = useState<"not" | "done" | "all">("not");
   const [busy, setBusy] = useState(false);
   const [ticked, setTicked] = useState<Set<string>>(() => new Set());
@@ -759,6 +787,18 @@ function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id:
   const picked = shown.filter((l) => ticked.has(l.id));
   const allTicked = shown.length > 0 && picked.length === shown.length;
   const done = pool.length - notYet.length;
+  const sharedCount = pool.filter((l) => l.shared_logistics).length;
+  const allShared = pool.length > 0 && sharedCount === pool.length;
+  const shareAllLogistics = async (shared: boolean) => {
+    if (!pool.length || busy) return;
+    setBusy(true);
+    try {
+      const r = await outreach.shareWithLogistics({ share_all_no_email: true, shared });
+      toast(shared ? `Shared ${r.updated} no-email leads with Logistics` : `Removed ${r.updated} leads from Logistics`);
+      onChanged();
+    } catch (e) { toast(msg(e), "error"); }
+    setBusy(false);
+  };
   const mark = async (ids: string[], on: boolean) => {
     if (!ids.length || busy) return;
     setBusy(true);
@@ -776,7 +816,7 @@ function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id:
   return (
     <>
       <div className="cc-panel p-5 mb-4 flex flex-wrap items-center gap-x-8 gap-y-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <div className="text-[18px] font-medium tracking-[-0.3px] text-ink tabular-nums">
             {pool.length === 0 ? "Every warehouse has an email address"
               : notYet.length === 0 ? `All ${pool.length} with no email have been attempted`
@@ -785,11 +825,27 @@ function NoEmailList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id:
           <div className="text-[12.5px] text-muted mt-0.5">Call them, use their website form, or stop by, then mark them attempted. A logged call or a text counts too.</div>
           <div className="cc-meter !h-2 max-w-[520px]"><i className="bg-success" style={{ width: `${pool.length ? (done / pool.length) * 100 : 0}%` }} /></div>
         </div>
-        {notYet.length > 0 && (
-          <button className={ghost} disabled={busy} onClick={() => { setWhich("not"); setTicked(new Set(notYet.map((l) => l.id))); }}>
-            <ListChecks size={14} /> Select all not attempted ({notYet.length})
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {logisticsEnabled && pool.length > 0 && (
+            <button
+              className={allShared ? ghost : solid}
+              disabled={busy}
+              onClick={() => shareAllLogistics(!allShared)}
+            >
+              <Share2 size={14} />
+              {allShared
+                ? `Shared with Logistics (${sharedCount})`
+                : sharedCount > 0
+                  ? `Share remaining with Logistics (${sharedCount}/${pool.length})`
+                  : `Share all with Logistics (${pool.length})`}
+            </button>
+          )}
+          {notYet.length > 0 && (
+            <button className={ghost} disabled={busy} onClick={() => { setWhich("not"); setTicked(new Set(notYet.map((l) => l.id))); }}>
+              <ListChecks size={14} /> Select all not attempted ({notYet.length})
+            </button>
+          )}
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-2">
         {chips.map(([k, lb, n]) => (
@@ -877,7 +933,7 @@ function Replies({ settings, onOpenLead, onChanged, onSettings }: {
   settings: LeadList["settings"]; onOpenLead: (leadId: string) => void; onChanged: () => void; onSettings: () => void;
 }) {
   const [list, setList] = useState<OutreachReply[] | null>(null);
-  const [all, setAll] = useState(false);
+  const [bucket, setBucket] = useState<"waiting" | "meaningful" | "positive" | "noise" | "all">("waiting");
   const [openId, setOpenId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -890,8 +946,17 @@ function Replies({ settings, onOpenLead, onChanged, onSettings }: {
   }, [load]);
 
   if (!list) return <div className="py-16 text-center text-[13px] text-muted">Loading replies...</div>;
-  const waiting = list.filter((r) => !r.answered);
-  const shown = all ? list : waiting;
+  const isMeaningful = (r: OutreachReply) => r.ai_meaningful !== false;
+  const isPositive = (r: OutreachReply) => isMeaningful(r) && ["hot_stock", "warm_interest", "referral"].includes(r.ai_category ?? "");
+  const waiting = list.filter((r) => !r.answered && isMeaningful(r));
+  const meaningful = list.filter(isMeaningful);
+  const positive = list.filter(isPositive);
+  const noise = list.filter((r) => !isMeaningful(r));
+  const shown = bucket === "waiting" ? waiting
+    : bucket === "meaningful" ? meaningful
+    : bucket === "positive" ? positive
+    : bucket === "noise" ? noise
+    : list;
   const open = list.find((r) => r.id === openId) ?? null;
   // The wide inbox always shows an email: the one picked, else the first in the list.
   const side = open ?? shown[0] ?? null;
@@ -899,32 +964,51 @@ function Replies({ settings, onOpenLead, onChanged, onSettings }: {
     try { await outreach.markAnswered(r.id); toast("Marked answered"); await load(); onChanged(); }
     catch (e) { toast(msg(e), "error"); }
   };
+  const flipMeaningful = async (r: OutreachReply, nextVal: boolean) => {
+    try {
+      await outreach.overrideClassify(r.id, nextVal);
+      toast(nextVal ? "Marked as meaningful human answer" : "Marked as blocked / noise (excluded from rate)");
+      await load();
+      onChanged();
+    } catch (e) { toast(msg(e), "error"); }
+  };
   const done = async () => { await load(); onChanged(); };
   const pane = (r: OutreachReply) => (
-    <EmailPane key={r.id} r={r} settings={settings} onAnswer={() => answer(r)} onSent={done} onSettings={onSettings}
+    <EmailPane key={r.id} r={r} settings={settings} onAnswer={() => answer(r)} onFlipMeaningful={(v) => flipMeaningful(r, v)} onSent={done} onSettings={onSettings}
       onOpenLead={() => { setOpenId(null); onOpenLead(r.lead_id); }} />
   );
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 mb-3">
-        {([[false, "To answer", waiting.length], [true, "All replies", list.length]] as [boolean, string, number][]).map(([k, lb, n]) => (
-          <button key={lb} onClick={() => setAll(k)}
-            className={`ui-opt ${all === k ? "on" : ""}`}>
+        {(
+          [
+            ["waiting", "To answer", waiting.length],
+            ["positive", "Positive", positive.length],
+            ["meaningful", "Meaningful", meaningful.length],
+            ["noise", "Noise / Blocked", noise.length],
+            ["all", "All", list.length],
+          ] as ["waiting" | "meaningful" | "positive" | "noise" | "all", string, number][]
+        ).map(([k, lb, n]) => (
+          <button key={k} onClick={() => setBucket(k)}
+            className={`ui-opt ${bucket === k ? "on" : ""}`}>
             {lb} <span className="tabular-nums opacity-60 ml-1">{n}</span>
           </button>
         ))}
-        <span className="text-[12px] text-muted">A reply counts as answered once you reply here or from your mailbox, log a call, or mark it.</span>
+        <span className="text-[12px] text-muted">Blocked, bounced, and auto-replies are separated so they never inflate your response rate.</span>
       </div>
       {shown.length === 0 ? (
         <div className="py-16 text-center text-[13px] text-muted">
-          {list.length === 0 ? "No replies yet. When a warehouse answers a cold email it shows here." : "You have answered every reply."}
+          {list.length === 0 ? "No replies yet. When a warehouse answers a cold email it shows here."
+            : bucket === "waiting" ? "You have answered every meaningful reply."
+            : "No replies in this bucket."}
         </div>
       ) : (
         <div className="xl:grid xl:grid-cols-[minmax(320px,400px)_1fr] xl:border xl:border-line xl:rounded-2xl xl:overflow-hidden xl:h-[calc(100vh-260px)] xl:min-h-[520px]">
           <div className="divide-y divide-line border-t border-line xl:border-t-0 xl:border-r xl:overflow-y-auto min-w-0">
             {shown.map((r) => {
               const picked = side?.id === r.id;
+              const aiMeta = r.ai_category ? AI_CATEGORY_LABEL[r.ai_category] : undefined;
               return (
                 <button key={r.id} onClick={() => setOpenId(r.id)}
                   className={`w-full text-left block px-3 xl:px-4 py-3.5 hover:bg-surface-2 transition-colors duration-150 min-w-0 ${picked ? "xl:bg-surface-2" : ""}`}>
@@ -935,14 +1019,15 @@ function Replies({ settings, onOpenLead, onChanged, onSettings }: {
                   </div>
                   <div className="text-[12.5px] text-ink-2 truncate mt-0.5">{r.subject || "(no subject)"}</div>
                   <div className={`text-[13px] mt-0.5 line-clamp-2 ${r.answered ? "text-muted" : "text-ink"}`}>
-                    {r.gist || "No new words in it. Open it to see the whole email."}
+                    {r.ai_summary || r.gist || "No new words in it. Open it to see the whole email."}
                   </div>
-                  <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap min-w-0">
+                  <div className="mt-1.5 flex items-center gap-1.5 whitespace-nowrap min-w-0 overflow-hidden">
                     {r.my_reply ? <StatusPill tone={r.my_reply.status === "failed" ? "danger" : "step"} size="md">{r.my_reply.status === "failed" ? "Reply failed" : "Reply sending"}</StatusPill>
+                      : r.ai_meaningful === false ? <StatusPill tone="danger" size="md">{aiMeta?.[0] ?? "Noise"}</StatusPill>
                       : r.answered ? <span className="text-[12px] text-muted inline-flex items-center gap-1"><Check size={13} />{ANSWERED_HOW[r.answered_how] ?? "Answered"}</span>
                       : <StatusPill tone="warning" size="md">To answer</StatusPill>}
-                    {r.tags.slice(0, 2).map(tagPill)}
-                    {r.tags.length > 2 && <span className="text-[11.5px] text-muted">+{r.tags.length - 2}</span>}
+                    {r.ai_meaningful !== false && aiMeta && <StatusPill tone={aiMeta[1]} size="md">{aiMeta[0]}</StatusPill>}
+                    {!aiMeta && r.tags.slice(0, 2).map(tagPill)}
                   </div>
                 </button>
               );
@@ -961,8 +1046,8 @@ function Replies({ settings, onOpenLead, onChanged, onSettings }: {
 }
 
 /** R-638: one reply laid out as an email (who, to, when, subject, what they said, your email before it), with Reply. */
-function EmailPane({ r, settings, onAnswer, onSent, onOpenLead, onSettings }: {
-  r: OutreachReply; settings: LeadList["settings"]; onAnswer: () => void; onSent: () => void; onOpenLead: () => void; onSettings: () => void;
+function EmailPane({ r, settings, onAnswer, onFlipMeaningful, onSent, onOpenLead, onSettings }: {
+  r: OutreachReply; settings: LeadList["settings"]; onAnswer: () => void; onFlipMeaningful: (v: boolean) => void; onSent: () => void; onOpenLead: () => void; onSettings: () => void;
 }) {
   const [whole, setWhole] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
@@ -978,6 +1063,8 @@ function EmailPane({ r, settings, onAnswer, onSent, onOpenLead, onSettings }: {
     ? "No computer is sending right now. It goes once Ecliptr is open on the computer with Send from this computer on."
     : `Goes from ${settings.send_from || "your email"} within a minute, in the same thread as their email.`;
   const pending = r.my_reply && r.my_reply.status !== "failed";
+  const aiMeta = r.ai_category ? AI_CATEGORY_LABEL[r.ai_category] : undefined;
+  const isMeaningful = r.ai_meaningful !== false;
   const send = async () => {
     if (!draft?.trim()) { toast("Write your reply first.", "error"); return; }
     setBusy(true);
@@ -1000,8 +1087,47 @@ function EmailPane({ r, settings, onAnswer, onSent, onOpenLead, onSettings }: {
           {settings.send_from && <div className="text-[12.5px] text-muted truncate">To {me}</div>}
         </div>
       </div>
+      {/* AI classification & manual override bar */}
+      <div className="mt-3 rounded-lg border border-line bg-surface-2/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {aiMeta && <StatusPill tone={aiMeta[1]} size="md">{aiMeta[0]}</StatusPill>}
+          {!isMeaningful && (
+            <span className="text-danger-ink font-medium">
+              {r.ai_reason || "Excluded from meaningful answer rate"}
+            </span>
+          )}
+          {isMeaningful && r.ai_summary && <span className="text-muted">{r.ai_summary}</span>}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => onFlipMeaningful(!isMeaningful)}
+            className="text-[11.5px] text-muted hover:text-ink underline"
+          >
+            {isMeaningful ? "Mark as blocked / noise" : "Mark as meaningful"}
+          </button>
+          {isMeaningful && (
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("eclipse-ask", {
+                    detail: {
+                      prompt: `Help me draft a short, natural manual reply to ${r.company} (${who}). Do NOT send anything automatically. Here is what they wrote: "${(r.new_text || r.body).slice(0, 600)}"`,
+                    },
+                  })
+                )
+              }
+              className="text-[11.5px] text-accent hover:underline inline-flex items-center gap-1"
+            >
+              <Sparkles size={11} />
+              Draft with Eclipse
+            </button>
+          )}
+        </div>
+      </div>
       {(r.tags.length > 0 || r.phone) && (
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {r.tags.map(tagPill)}
           {r.phone && <span className="text-[12.5px] text-ink-2 inline-flex items-center gap-1 select-text"><Phone size={12} className="text-muted" />{r.phone}</span>}
         </div>

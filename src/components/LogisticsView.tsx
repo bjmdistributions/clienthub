@@ -22,6 +22,8 @@ import { CarriersView } from "./LogisticsCarriers";
 import { PayCarriersView } from "./LogisticsPayCarriers";
 import { toast } from "./Toast";
 import SendToLogistics from "./SendToLogistics";
+import LogisticsColdCallsTab from "./LogisticsColdCallsTab";
+import { logisticsColdCalls } from "../lib/outreach";
 import LogisticsBookingForm, {
   FreightStatusPill, PickupNumberPill, UrgentPill, routeLabel, timingLine, useNetsyncApplied,
 } from "./LogisticsBookingForm";
@@ -190,7 +192,21 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   // R-583: the screen's own tabs. Loads is the board; Week holds the delivery chart and the trucks booked each week;
   // Map (R-485) is the delivered freight on the road, for whoever may see load addresses.
   const canMap = canViewFreightMap(me);
-  const [tab, setTab] = useState<"loads" | "week" | "map" | "carriers" | "pay" | "shipments">("loads");
+  const [tab, setTab] = useState<"loads" | "week" | "map" | "carriers" | "pay" | "shipments" | "coldcalls">("loads");
+  const [coldCallsEnabled, setColdCallsEnabled] = useState(false);
+  const [coldCallsTodo, setColdCallsTodo] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    logisticsColdCalls.list().then((r) => {
+      if (!alive) return;
+      setColdCallsEnabled(Boolean(r.enabled));
+      if (r.enabled) {
+        const todo = (r.leads ?? []).filter((l) => !l.logistics_called_at).length;
+        setColdCallsTodo(todo);
+      }
+    }).catch(() => { /* older server or disabled */ });
+    return () => { alive = false; };
+  }, [tab]);
   const [carrierId, setCarrierId] = useState<string | undefined>(undefined);
   const [payRev, setPayRev] = useState(0);
   const [rows, setRows] = useState<FreightBooking[] | null>(null);
@@ -283,6 +299,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
     { id: "carriers", label: "Carriers" },
     ...(seePay ? [{ id: "pay", label: "Pay carriers" }] : []),
     ...(canShipments ? [{ id: "shipments", label: "All shipments" }] : []),
+    ...(coldCallsEnabled ? [{ id: "coldcalls", label: "Cold calls", count: coldCallsTodo > 0 ? coldCallsTodo : undefined }] : []),
   ];
   const needle = q.trim().toLowerCase();
   const match = (b: FreightBooking) => !needle || loadHaystack(b).includes(needle);
@@ -369,6 +386,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
 
       <div key={tab} className="animate-page-slide-in space-y-5 min-w-0">
       {tab === "shipments" && canShipments ? <LogisticsShipments />
+        : tab === "coldcalls" && coldCallsEnabled ? <LogisticsColdCallsTab />
         : tab === "carriers" ? <CarriersView openId={carrierId} onHostClose={() => setCarrierId(undefined)} onOpenLoad={(id) => { setTab("loads"); openLoad(id); }} />
         : tab === "pay" && seePay ? <PayCarriersView rev={payRev} onOpenLoad={(id, step) => openLoad(id, step)} />
         : tab === "map" && canMap ? <LogisticsMap me={me} />

@@ -288,10 +288,28 @@ async fn scan_replies() -> Result<(), String> {
             }));
         }
     }
-    if replies.is_empty() && sent.is_empty() {
+    // Cold Calls v2: also scan for mailer-daemon / postmaster / Undeliverable bounce & spam-block notices
+    // so the server can flag the exact lead with a plain-English delivery error and stop bumping it.
+    let mut bounces = Vec::new();
+    let bounce_query = format!(
+        "SINCE {day} OR FROM \"mailer-daemon\" OR FROM \"postmaster\" OR SUBJECT \"Undeliverable\" OR SUBJECT \"Delivery Status\" SUBJECT \"Mail Delivery\""
+    );
+    match crate::email::search_inbox(&inbox.id, bounce_query, 40, 200_000).await {
+        Ok(found) => {
+            for m in found {
+                let Some(mid) = m.message_id.clone().filter(|x| !x.trim().is_empty()) else { continue };
+                bounces.push(json!({
+                    "from": m.from, "message_id": mid, "subject": m.subject,
+                    "text": m.body_text.chars().take(20_000).collect::<String>(), "at": m.date.unwrap_or_default(),
+                }));
+            }
+        }
+        Err(e) => tracing::info!("cold calls: bounce scan: {e}"),
+    }
+    if replies.is_empty() && sent.is_empty() && bounces.is_empty() {
         return Ok(());
     }
-    crate::netsync::server_request("POST", "/api/outreach/pump/replies", Some(json!({ "replies": replies, "sent": sent })))
+    crate::netsync::server_request("POST", "/api/outreach/pump/replies", Some(json!({ "replies": replies, "sent": sent, "bounces": bounces })))
         .await
         .map_err(|e| e.to_string())?;
     Ok(())

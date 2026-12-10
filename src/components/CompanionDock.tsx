@@ -190,8 +190,17 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
         setOpen((v) => !v);
       }
     };
+    const onAsk = (e: Event) => {
+      const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt?.trim();
+      setOpen(true);
+      if (prompt) setDraft(prompt);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("eclipse-ask", onAsk);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("eclipse-ask", onAsk);
+    };
   }, []);
 
   const loadThread = useCallback(async (tid: string) => {

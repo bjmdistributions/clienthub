@@ -91,6 +91,14 @@ export interface Lead {
   // R-631, absent from a server before it:
   country?: string;
   checks?: Checks;
+  // Cold Calls v2: delivery bounce/block tracking and org-gated logistics sharing.
+  delivery_status?: "" | "bounced" | "blocked";
+  delivery_error?: string;
+  shared_logistics?: boolean;
+  logistics_called_at?: string;
+  logistics_called_by?: string;
+  logistics_outcome?: string;
+  logistics_notes?: string;
 }
 
 /** R-581: one thing they said or we heard: a reply's gist and tags, a call's outcome and note, or a note. */
@@ -137,6 +145,8 @@ export interface LeadList {
   replies_waiting?: number;
   /** R-581: each list, in the order they came in. */
   lists?: LeadListName[];
+  /** Cold Calls v2: org-gated feature flag for sharing no-email leads with the logistics team. */
+  logistics_share_enabled?: boolean;
 }
 
 export interface LeadEvent { id: string; kind: string; outcome: string; subject: string; body: string; at: string; by: string }
@@ -146,14 +156,75 @@ export interface LeadDetail { lead: Lead; events: LeadEvent[]; queue: QueuedEmai
 export interface DraftEmail { lead_id: string; company: string; to: string; subject: string; body: string; reply_to: string; bump: boolean }
 export interface Skipped { lead_id?: string; row?: number; company: string; reason: string }
 
-/** R-563: one reply, with what they said at a glance (rules on the server, no AI) and whether it was answered. */
+/** R-563 + Cold Calls v2: one reply with AI classification (meaningful vs blocked/bounced/OOO/auto-ack). */
 export interface OutreachReply {
   id: string; lead_id: string; company: string; contact_name: string; email: string; status: LeadStatus;
   subject: string; at: string; body: string; new_text: string; gist: string; tags: string[]; phone: string;
   answered: boolean; answered_how: string; answered_at: string;
+  ai_category?: string;
+  ai_meaningful?: boolean;
+  ai_summary?: string;
+  ai_reason?: string;
+  ai_extracted?: { referral_name?: string; referral_email?: string; follow_up_date?: string; pallets?: string };
+  ai_overridden?: boolean;
+  ai_classified?: boolean;
   yours: { subject: string; body: string; at: string } | null;
   /** R-638: his reply still waiting to send, or the one that failed (with his words, to try again). */
   my_reply?: { status: "queued" | "sending" | "failed"; error: string; text: string; at: string } | null;
+}
+
+export const AI_CATEGORY_LABEL: Record<string, [string, "neutral" | "step" | "accent" | "warning" | "success" | "danger"]> = {
+  hot_stock: ["Has stock", "success"],
+  warm_interest: ["Interested", "accent"],
+  referral: ["Referral", "step"],
+  future_maybe: ["Check back later", "warning"],
+  polite_no: ["Human no", "neutral"],
+  hard_stop: ["Asked to stop", "danger"],
+  blocked_spam: ["Blocked / Spam filter", "danger"],
+  hard_bounce: ["Bounced", "danger"],
+  soft_bounce: ["Mailbox full / Soft bounce", "warning"],
+  auto_ooo: ["Out of office", "neutral"],
+  auto_ack: ["Auto-reply / Ticket", "neutral"],
+};
+
+export interface OutreachAnalytics {
+  window_days: number;
+  list: string;
+  sent: {
+    total: number; cold: number; bumps: number; manual_replies: number;
+    unique_leads_emailed: number; today: number; waiting: number; failed_smtp: number;
+  };
+  delivery: {
+    delivered: number; delivered_leads: number; bounced: number; blocked: number;
+    bounced_or_blocked: number; deliverability_rate: number; bounce_block_rate: number;
+    top_errors: { reason: string; count: number }[];
+  };
+  answers: {
+    raw_replies: number; meaningful: number; meaningful_leads: number; meaningful_rate: number;
+    positive: number; positive_leads: number; positive_rate: number;
+    hot_stock: number; warm_interest: number; referral: number; future_maybe: number;
+    polite_no: number; hard_stop: number; noise: number; auto_ooo: number; auto_ack: number;
+    blocked_replies: number; unanswered_meaningful: number; unclassified: number;
+  };
+  leads: {
+    total: number; new_cold_in_window: number; new_supplier_in_window: number; new_total_in_window: number;
+    referrals_found: number; talking: number; has_goods: number; suppliers: number; converted: number; conversion_rate: number;
+  };
+  lists: {
+    name: string; total: number; emailed: number; delivered: number; bounced_blocked: number;
+    meaningful: number; positive: number; meaningful_rate: number; positive_rate: number;
+    suppliers: number; converted: number; new_in_window: number;
+  }[];
+  logistics_share: {
+    enabled: boolean; shared: number; called: number; talking: number; has_goods: number; converted: number;
+  };
+}
+
+export interface LogisticsColdCallsResponse {
+  enabled: boolean;
+  leads: Lead[];
+  script: { subject: string; body: string; from_name: string } | null;
+  stats: { total?: number; called?: number; talking?: number; has_goods?: number; converted?: number };
 }
 
 export const REPLY_TAG: Record<string, [string, "neutral" | "step" | "accent" | "warning" | "success" | "danger"]> = {
@@ -163,7 +234,7 @@ export const REPLY_TAG: Record<string, [string, "neutral" | "step" | "accent" | 
 };
 
 export const ANSWERED_HOW: Record<string, string> = {
-  answer: "You emailed them", call: "You called", email: "Email sent", answered: "Marked answered", stop: "Asked to stop",
+  answer: "You emailed them", call: "You called", email: "Email sent", answered: "Marked answered", stop: "Asked to stop", noise: "Filtered noise",
 };
 
 /** R-643: the warehouse to open when Cold calls is reached from a supplier's From Cold calls tag. */
@@ -250,8 +321,37 @@ export const outreach = {
   check: (leadId: string, key: string, done: boolean) => call<{ checks: Checks }>("POST", `/api/outreach/leads/${id(leadId)}/check`, { key, done }),
   renameList: (from: string, to: string) => call<{ renamed: number }>("POST", "/api/outreach/lists/rename", { from, to }),
   map: () => call<MapAnswer>("GET", "/api/outreach/map"),
+  analytics: (days?: number, list?: string) => {
+    const qs = new URLSearchParams();
+    if (days && days > 0) qs.set("days", String(days));
+    if (list) qs.set("list", list);
+    const q = qs.toString();
+    return call<OutreachAnalytics>("GET", q ? `/api/outreach/analytics?${q}` : "/api/outreach/analytics");
+  },
+  classifyBackfill: (limit = 40) =>
+    call<{ classified_ai: number; classified_rules: number; flagged_blocked: number; remaining: number }>(
+      "POST", "/api/outreach/classify-backfill", { limit },
+    ),
+  overrideClassify: (replyId: string, meaningful: boolean, category?: string) =>
+    call<{ ok: boolean; meaningful: boolean; category: string }>(
+      "POST", `/api/outreach/replies/${id(replyId)}/classify`, { meaningful, category: category ?? "" },
+    ),
+  shareWithLogistics: (opts: { share_all_no_email?: boolean; lead_ids?: string[]; shared: boolean }) =>
+    call<{ ok: boolean; shared: boolean; updated: number }>("POST", "/api/outreach/logistics-share", opts),
   pump: () => invoke<PumpState>("outreach_pump_get"),
   setPump: (on: boolean) => invoke<void>("outreach_pump_set", { on }),
+};
+
+const logCall = <T>(method: "GET" | "POST", path: string, body?: unknown) =>
+  invoke<T>("logistics_request", { method, path, body: body ?? null });
+
+/** Org-gated (org_default) logistics team access to shared no-email cold-call leads and call script. */
+export const logisticsColdCalls = {
+  list: () => logCall<LogisticsColdCallsResponse>("GET", "/api/logistics/cold-calls"),
+  update: (
+    leadId: string,
+    payload: { reached: boolean; outcome?: string; notes?: string; status?: string; next_touch?: string },
+  ) => logCall<{ ok: boolean; status: LeadStatus; called_at: string }>("POST", `/api/logistics/cold-calls/${id(leadId)}/update`, payload),
 };
 
 /** "Due today", "Due since Tue, Oct 20", "Next Fri, Oct 23", or "" with no date. */
