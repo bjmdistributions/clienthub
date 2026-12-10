@@ -344,6 +344,42 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     }
   };
 
+  const handleOpenNewsletterProposal = async (p: AgentProposal) => {
+    const pl = (p.payload || {}) as Record<string, unknown>;
+    const clientIds = Array.isArray(pl.client_ids) ? pl.client_ids.map(String).filter(Boolean) : [];
+    const subject = typeof pl.subject === "string" ? pl.subject : "";
+    const body = typeof pl.body === "string" ? pl.body : "";
+    if (p.status === "pending") {
+      setResolvingId(p.id);
+      try {
+        await agentApi.resolveProposal(p.id, true);
+        setProposals((prev) =>
+          prev.map((x) => (x.id === p.id ? { ...x, status: "approved" } : x))
+        );
+        flashMood("celebrate", 2000);
+        refreshPulse();
+      } catch (e) {
+        toast(e instanceof Error ? e.message : "Could not open newsletter outreach", "error");
+        setResolvingId(null);
+        return;
+      } finally {
+        setResolvingId(null);
+      }
+    }
+    if (clientIds.length > 0) {
+      sessionStorage.setItem("email_preselect_ids", JSON.stringify(clientIds));
+      sessionStorage.setItem("email_preselect_source", "Eclipse");
+    }
+    if (subject || body) {
+      sessionStorage.setItem("newsletter_prefill_content", JSON.stringify({ subject, body }));
+    }
+    setFullScreen(false);
+    setOpen(false);
+    window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "newsletter" }));
+    window.dispatchEvent(new CustomEvent("newsletter-prefill"));
+    toast(`Opened Newsletter with ${clientIds.length} recipient${clientIds.length === 1 ? "" : "s"} selected`);
+  };
+
   const handleCreateNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newNoteTitle.trim() && !newNoteBody.trim()) return;
@@ -851,23 +887,46 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                                   </span>
                                 </div>
                                 <div className="text-[11.5px] text-muted">{p.summary}</div>
-                                {p.status === "pending" && (
-                                  <div className="flex items-center gap-2 pt-1">
-                                    <button
-                                      disabled={resolvingId === p.id}
-                                      onClick={() => handleResolveProposal(p.id, true)}
-                                      className="flex items-center gap-1 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
-                                    >
-                                      <Check size={12} /> Approve
-                                    </button>
-                                    <button
-                                      disabled={resolvingId === p.id}
-                                      onClick={() => handleResolveProposal(p.id, false)}
-                                      className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
-                                    >
-                                      Dismiss
-                                    </button>
-                                  </div>
+                                {p.action_kind === "open_newsletter_outreach" ? (
+                                  p.status !== "dismissed" && (
+                                    <div className="flex items-center gap-2 pt-1">
+                                      <button
+                                        disabled={resolvingId === p.id}
+                                        onClick={() => handleOpenNewsletterProposal(p)}
+                                        className="flex items-center gap-1.5 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
+                                      >
+                                        <Send size={11} /> Open in Newsletter
+                                      </button>
+                                      {p.status === "pending" && (
+                                        <button
+                                          disabled={resolvingId === p.id}
+                                          onClick={() => handleResolveProposal(p.id, false)}
+                                          className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
+                                        >
+                                          Dismiss
+                                        </button>
+                                      )}
+                                    </div>
+                                  )
+                                ) : (
+                                  p.status === "pending" && (
+                                    <div className="flex items-center gap-2 pt-1">
+                                      <button
+                                        disabled={resolvingId === p.id}
+                                        onClick={() => handleResolveProposal(p.id, true)}
+                                        className="flex items-center gap-1 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
+                                      >
+                                        <Check size={12} /> Approve
+                                      </button>
+                                      <button
+                                        disabled={resolvingId === p.id}
+                                        onClick={() => handleResolveProposal(p.id, false)}
+                                        className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
+                                      >
+                                        Dismiss
+                                      </button>
+                                    </div>
+                                  )
                                 )}
                               </div>
                             ))}

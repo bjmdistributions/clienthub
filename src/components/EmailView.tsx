@@ -588,6 +588,7 @@ function NewsletterTab() {
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [pickedSource, setPickedSource] = useState<string>("Clients");
   const [showAllCats, setShowAllCats] = useState(false);
   const [showAllStates, setShowAllStates] = useState(false);
   const [peopleTab, setPeopleTab] = useState<"in" | "out">("in");
@@ -646,17 +647,36 @@ function NewsletterTab() {
   const defaultBody = "Hi {first_name},\n\nI hope you're doing well. I wanted to reach out and share some updates.\n\n[Your message here]\n\nBest regards,\n{sender_name}";
 
   useEffect(() => {
-    api.listClients().then((cs) => {
-      setClients(cs);
-      // Recipients pre-selected from the Clients view "Email" bulk action.
-      // Stashed in sessionStorage to avoid a mount-race with the navigate event.
-      // Blacklisted, No bulk and unsubscribed clients in the hand-off stay locked out by the
-      // same rules as everyone else (lockReason), so they are not filtered here.
+    const consumeStash = (applyDefaultIfEmpty: boolean) => {
       const raw = sessionStorage.getItem("email_preselect_ids");
       if (raw) {
         sessionStorage.removeItem("email_preselect_ids");
-        try { setPicked(new Set<string>(JSON.parse(raw))); } catch { /* ignore malformed stash */ }
+        const src = sessionStorage.getItem("email_preselect_source") || "Clients";
+        sessionStorage.removeItem("email_preselect_source");
+        try {
+          setPicked(new Set<string>(JSON.parse(raw)));
+          setPickedSource(src);
+          setRemoved(new Set());
+          setAdded(new Set());
+        } catch { /* ignore malformed stash */ }
       }
+      const prefill = sessionStorage.getItem("newsletter_prefill_content");
+      if (prefill) {
+        sessionStorage.removeItem("newsletter_prefill_content");
+        try { const p = JSON.parse(prefill); if (p.subject) setSubject(p.subject); if (p.body) setBody(p.body); } catch { /* ignore */ }
+      } else if (applyDefaultIfEmpty && !subject && !body) {
+        setSubject(defaultSubject);
+        setBody(defaultBody);
+      }
+    };
+
+    api.listClients().then((cs) => {
+      setClients(cs);
+      // Recipients pre-selected from Clients "Email" bulk action or Eclipse "Open in Newsletter".
+      // Stashed in sessionStorage to avoid a mount-race with the navigate event.
+      // Blacklisted, No bulk and unsubscribed clients in the hand-off stay locked out by the
+      // same rules as everyone else (lockReason), so they are not filtered here.
+      consumeStash(false);
     });
     // Inventory > "Send to newsletter" hands over the lots' categories as the category filter.
     const rawCats = sessionStorage.getItem("newsletter_preselect_categories");
@@ -670,18 +690,18 @@ function NewsletterTab() {
     api.listCategories().then(setAllCategories);
     api.listNewsletters().then(setTemplates);
     api.listScheduledSends().then(setScheduledSends);
-    // Body/subject preloaded from Inventory → "Send to newsletter" (the product list is
-    // already composed there). Falls back to the default greeting otherwise.
+    // Body/subject preloaded from Inventory → "Send to newsletter" or Eclipse.
+    // Falls back to the default greeting otherwise.
     const rawLots = sessionStorage.getItem("newsletter_lot_ids");
     if (rawLots) {
       sessionStorage.removeItem("newsletter_lot_ids");
       try { setLotIds((JSON.parse(rawLots) as unknown[]).map(String).filter(Boolean)); } catch { /* ignore malformed stash */ }
     }
-    const prefill = sessionStorage.getItem("newsletter_prefill_content");
-    if (prefill) {
-      sessionStorage.removeItem("newsletter_prefill_content");
-      try { const p = JSON.parse(prefill); if (p.subject) setSubject(p.subject); if (p.body) setBody(p.body); } catch { /* ignore */ }
-    } else if (!subject && !body) { setSubject(defaultSubject); setBody(defaultBody); }
+    consumeStash(true);
+
+    const onPrefill = () => consumeStash(false);
+    window.addEventListener("newsletter-prefill", onPrefill);
+    return () => window.removeEventListener("newsletter-prefill", onPrefill);
   }, []);
 
   useEffect(() => {
@@ -1039,7 +1059,7 @@ function NewsletterTab() {
 
         {picked ? (
           <div className="px-1 py-3 shadow-[inset_0_1px_0_rgb(var(--c-line))] text-[13px] text-ink-2 leading-snug">
-            {picked.size} {picked.size === 1 ? "person" : "people"} picked from Clients.
+            {picked.size} {picked.size === 1 ? "person" : "people"} picked from {pickedSource}.
             {(() => {
               const n = locked.filter((r) => picked.has(r.client.id)).length;
               return n > 0 ? ` ${n} of them can never get bulk email (see Not receiving).` : "";
