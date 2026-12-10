@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { gazeOffset, gazeReach } from "../../lib/companionGaze";
 import "./companionAnimations.css";
 
 export type CompanionMood =
@@ -17,6 +18,8 @@ export interface CompanionAvatarProps {
   urgent?: boolean;
   statusLabel?: string;
   interactive?: boolean;
+  /** R-782: whether the eyes follow the mouse. By default the same as `interactive`. */
+  gaze?: boolean;
   onClick?: () => void;
   className?: string;
   title?: string;
@@ -57,6 +60,7 @@ export function CompanionAvatar({
   urgent = false,
   statusLabel,
   interactive = true,
+  gaze,
   onClick,
   className,
   title,
@@ -183,22 +187,22 @@ export function CompanionAvatar({
       el.style.setProperty("--eca-gy", `${gy.toFixed(2)}px`);
     };
 
-    if (!interactive || reducedMotion || !TRACKABLE_MOODS.has(mood)) {
+    if (!(gaze ?? interactive) || reducedMotion || !TRACKABLE_MOODS.has(mood)) {
       pointerActiveRef.current = false;
       setGaze(0, 0);
       return;
     }
 
-    // R-771: the eyes follow the mouse anywhere in the window, at full strength once it is
-    // off the face (inside 44px they ease toward the middle so they do not flick).
-    const MAX_GX = mood === "nudge" ? 2.1 : 3.4;
-    const MAX_GY = mood === "nudge" ? 1.6 : 2.6;
+    // R-771: the eyes follow the mouse anywhere in the window. R-782: they keep moving all the
+    // way across a big screen (`gazeOffset`), travel further, and look at the box being typed in.
+    const MAX_GX = mood === "nudge" ? 3.0 : 5.0;
+    const MAX_GY = mood === "nudge" ? 2.3 : 3.8;
 
     const invalidateRect = () => {
       cachedRectRef.current = null;
     };
 
-    const onPointerMove = (e: PointerEvent) => {
+    const lookAt = (x: number, y: number) => {
       const now = performance.now();
       let cached = cachedRectRef.current;
       if (!cached || now - cached.ts > 250) {
@@ -208,17 +212,27 @@ export function CompanionAvatar({
         cachedRectRef.current = cached;
       }
 
-      const dx = e.clientX - cached.cx;
-      const dy = e.clientY - cached.cy;
-      const dist = Math.hypot(dx, dy);
-
       pointerActiveRef.current = true;
-      if (dist > 1) {
-        const dirScale = Math.min(1, dist / 44);
-        setGaze((dx / dist) * MAX_GX * dirScale, (dy / dist) * MAX_GY * dirScale);
-      } else {
-        setGaze(0, 0);
-      }
+      const g = gazeOffset(
+        x - cached.cx,
+        y - cached.cy,
+        gazeReach(window.innerWidth, window.innerHeight),
+        MAX_GX,
+        MAX_GY
+      );
+      setGaze(g.gx, g.gy);
+    };
+
+    const onPointerMove = (e: PointerEvent) => lookAt(e.clientX, e.clientY);
+
+    // While he types, the eyes go to the box he is typing in.
+    const onKeyDown = () => {
+      const a = document.activeElement;
+      if (!(a instanceof HTMLElement)) return;
+      if (!(a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || a.isContentEditable)) return;
+      const r = a.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      lookAt(r.left + Math.min(r.width * 0.5, 160), r.top + r.height * 0.5);
     };
 
     const onWindowBlur = () => {
@@ -227,6 +241,7 @@ export function CompanionAvatar({
     };
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("keydown", onKeyDown, { passive: true });
     window.addEventListener("resize", invalidateRect, { passive: true });
     window.addEventListener("scroll", invalidateRect, { passive: true, capture: true });
     window.addEventListener("blur", onWindowBlur);
@@ -260,6 +275,7 @@ export function CompanionAvatar({
     return () => {
       cancelled = true;
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", invalidateRect);
       window.removeEventListener("scroll", invalidateRect, true);
       window.removeEventListener("blur", onWindowBlur);
@@ -267,7 +283,7 @@ export function CompanionAvatar({
       if (glanceResetTimer !== undefined) window.clearTimeout(glanceResetTimer);
       setGaze(0, 0);
     };
-  }, [interactive, mood, reducedMotion]);
+  }, [interactive, gaze, mood, reducedMotion]);
 
   const isClickable = Boolean(onClick) && interactive !== false;
   const showBadge = typeof badgeCount === "number" && badgeCount > 0;

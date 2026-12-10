@@ -572,7 +572,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
           >
             {/* Header */}
             <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
-              <CompanionAvatar mood={activeMood} size={36} interactive={false} />
+              <CompanionAvatar mood={activeMood} size={36} interactive={false} gaze />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-[14px] font-medium text-ink truncate">
