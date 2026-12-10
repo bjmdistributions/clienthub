@@ -4614,7 +4614,7 @@ export default function FinancialsView() {
               <div className="flex items-center gap-3 min-w-0">
                 <div className="min-w-0 flex-1">
                   <div className="text-[12.5px] font-medium text-ink">Open Ecliptr when this computer starts</div>
-                  <div className="text-[12px] text-muted">The bank feed only runs while Ecliptr is open on the computer that holds the bank link.</div>
+                  <div className="text-[12px] text-muted">Your bank only comes in while Ecliptr is running on this computer, so this starts turned on. Ecliptr keeps running after you close its window.</div>
                 </div>
                 <Switch
                   on={autostart}

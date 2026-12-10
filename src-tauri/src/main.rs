@@ -641,8 +641,11 @@ fn main() {
             // Best-effort — plaid_sync errors when no banks are connected or keys are
             // missing, so we just log and keep looping. This also backfills Plaid's
             // progressively-extracted history without the user clicking Sync.
-            tauri::async_runtime::spawn(async {
+            let autostart_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                // R-788: a computer that holds a bank link opens Ecliptr when it starts, unless he turned that off.
+                commands::autostart_default_once(&autostart_app);
                 match commands::plaid_sync().await {
                     Ok(v) => tracing::info!("plaid auto-sync: imported {}", v.get("imported").and_then(|n| n.as_i64()).unwrap_or(0)),
                     Err(e) => tracing::warn!("plaid auto-sync failed: {}", e),
@@ -653,6 +656,7 @@ fn main() {
                 interval.tick().await;
                 loop {
                     interval.tick().await;
+                    commands::autostart_default_once(&autostart_app);
                     match commands::plaid_sync().await {
                         Ok(v) => tracing::info!("plaid auto-sync: imported {}", v.get("imported").and_then(|n| n.as_i64()).unwrap_or(0)),
                         Err(e) => tracing::warn!("plaid auto-sync failed: {}", e),

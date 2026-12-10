@@ -25031,7 +25031,8 @@ pub async fn plaid_reconnect_poll(link_token: String, id: String) -> Result<Valu
 }
 
 /// R-518: whether Ecliptr opens when this computer starts. The bank feed runs only while the app is open on the
-/// computer that holds the bank link, so a reboot used to stop it until someone opened the app. Off unless chosen.
+/// computer that holds the bank link, so a reboot used to stop it until someone opened the app. Off unless chosen,
+/// except that since R-788 a computer holding a bank link starts with it on (`autostart_default_once`).
 #[tauri::command]
 pub async fn autostart_get(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
@@ -25044,7 +25045,69 @@ pub async fn autostart_set(app: tauri::AppHandle, on: bool) -> Result<bool, Stri
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
     if on { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
+    // R-788: the switch has been used on this computer, so the default is never applied over it. Kept here only.
+    if let Ok(conn) = pool().get() {
+        let _ = conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('autostart_chosen', ?1)", [if on { "on" } else { "off" }]);
+    }
     al.is_enabled().map_err(|e| e.to_string())
+}
+
+/// R-788: whether opening at startup is turned on by itself: only on a computer that holds a bank link, and only
+/// while nobody has chosen. `chosen` is this computer's `autostart_chosen` setting, absent until the default is
+/// applied or the switch is used. After either it is never applied again, so turning the switch off sticks.
+fn autostart_defaults_on(has_bank_link: bool, chosen: Option<&str>) -> bool {
+    has_bank_link && chosen.is_none()
+}
+
+/// R-788 (Jack, 2026-12-10, "Yes, default on"): a computer that holds a bank link opens Ecliptr when it starts, so
+/// a restart does not stop the bank coming in. Turned on once per computer and said once; the switch is his after
+/// that. Called by the bank pull loop, so a computer picks it up at start and within ten minutes of its first bank
+/// being connected. Never in a build run from source: that would set a development copy to open at every login.
+pub fn autostart_default_once(app: &tauri::AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    use tauri_plugin_notification::NotificationExt;
+    if cfg!(debug_assertions) { return; }
+    let has_bank_link = keeps_pulling();
+    let Ok(conn) = pool().get() else { return };
+    let chosen: Option<String> = conn.query_row("SELECT value FROM settings WHERE key='autostart_chosen'", [], |r| r.get(0)).ok();
+    if !autostart_defaults_on(has_bank_link, chosen.as_deref()) { return; }
+    let al = app.autolaunch();
+    let was_on = al.is_enabled().unwrap_or(false);
+    // A refusal by the system is not recorded, so the next pull tries again.
+    if !was_on && al.enable().is_err() { return; }
+    let _ = conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('autostart_chosen', 'default')", []);
+    if !was_on {
+        let _ = app.notification().builder()
+            .title("Ecliptr will open when this computer starts")
+            .body("So your bank keeps coming in after a restart. You can turn this off in Financials, under Import and bank.")
+            .show();
+    }
+}
+
+#[cfg(test)]
+mod r788_autostart_default_tests {
+    use super::autostart_defaults_on;
+
+    #[test]
+    fn a_computer_with_a_bank_link_and_no_choice_made_is_turned_on() {
+        assert!(autostart_defaults_on(true, None));
+    }
+
+    #[test]
+    fn a_computer_with_no_bank_link_is_left_alone() {
+        assert!(!autostart_defaults_on(false, None));
+    }
+
+    #[test]
+    fn a_switch_he_turned_off_is_never_turned_back_on() {
+        assert!(!autostart_defaults_on(true, Some("off")));
+    }
+
+    #[test]
+    fn the_default_is_applied_once_not_at_every_pull() {
+        assert!(!autostart_defaults_on(true, Some("default")));
+        assert!(!autostart_defaults_on(true, Some("on")));
+    }
 }
 
 /// Force a full re-pull: reset every bank's sync cursor to the start, then sync.
