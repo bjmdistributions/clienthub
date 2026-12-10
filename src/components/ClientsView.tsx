@@ -891,6 +891,8 @@ export default function ClientsView() {
               return (
                 <tr
                   key={c.id}
+                  data-eclipse-kind="client"
+                  data-eclipse-name={c.name}
                   onClick={() => setDetailId(c.id)}
                   aria-selected={selectedIds.has(c.id) ? true : undefined}
                 >

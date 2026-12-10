@@ -223,7 +223,19 @@ export function CompanionAvatar({
       setGaze(g.gx, g.gy);
     };
 
-    const onPointerMove = (e: PointerEvent) => lookAt(e.clientX, e.clientY);
+    // R-783: a right-click "Ask Eclipse" sends the eyes to the thing clicked and holds them
+    // there a moment, so the mouse moving to the menu does not pull them off it.
+    let holdUntil = 0;
+    const onPointerMove = (e: PointerEvent) => {
+      if (performance.now() < holdUntil) return;
+      lookAt(e.clientX, e.clientY);
+    };
+    const onLook = (e: Event) => {
+      const d = (e as CustomEvent<{ x: number; y: number }>).detail;
+      if (!d) return;
+      holdUntil = performance.now() + 1800;
+      lookAt(d.x, d.y);
+    };
 
     // While he types, the eyes go to the box he is typing in.
     const onKeyDown = () => {
@@ -242,6 +254,7 @@ export function CompanionAvatar({
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("keydown", onKeyDown, { passive: true });
+    window.addEventListener("eclipse-look", onLook);
     window.addEventListener("resize", invalidateRect, { passive: true });
     window.addEventListener("scroll", invalidateRect, { passive: true, capture: true });
     window.addEventListener("blur", onWindowBlur);
@@ -276,6 +289,7 @@ export function CompanionAvatar({
       cancelled = true;
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("eclipse-look", onLook);
       window.removeEventListener("resize", invalidateRect);
       window.removeEventListener("scroll", invalidateRect, true);
       window.removeEventListener("blur", onWindowBlur);

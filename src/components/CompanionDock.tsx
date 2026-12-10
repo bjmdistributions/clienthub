@@ -164,6 +164,24 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     };
   }, [refreshPulse]);
 
+  // R-783: the right-click "Ask Eclipse" menu hands a question over. Open on Chat and ask it,
+  // or start the message box when the rest is his to type.
+  const askRef = useRef<(a: EclipseAction) => void>(() => {});
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const d = (e as CustomEvent<{ send?: string; fill?: string }>).detail;
+      if (!d || (!d.send && !d.fill)) return;
+      setSleeping(false);
+      localStorage.setItem(SLEEP_KEY, "0");
+      setTab("chat");
+      setOpen(true);
+      // The drawer has to be on screen before the message box can take the words.
+      window.setTimeout(() => askRef.current({ label: "", send: d.send, fill: d.fill }), 80);
+    };
+    window.addEventListener("eclipse-ask", onAsk);
+    return () => window.removeEventListener("eclipse-ask", onAsk);
+  }, []);
+
   // Keyboard shortcut: Ctrl/Cmd + Shift + . toggles the companion drawer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -320,6 +338,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
       box.setSelectionRange(box.value.length, box.value.length);
     });
   };
+  askRef.current = pickAction;
 
   const handleResolveProposal = async (proposalId: string, approve: boolean) => {
     setResolvingId(proposalId);

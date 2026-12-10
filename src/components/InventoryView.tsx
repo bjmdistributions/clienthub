@@ -1016,7 +1016,7 @@ function LotRow({
   const item = "w-full text-left px-3 py-2 text-[13px] text-ink-2 hover:bg-surface-2 flex items-center gap-2 transition-colors";
 
   return (
-    <div onClick={onOpen} title="Open lot"
+    <div onClick={onOpen} title="Open lot" data-eclipse-kind="lot" data-eclipse-name={lot.name}
       className={`${LOT_COLS} min-h-[64px] py-2 border-b border-line last:border-b-0 last:rounded-b-xl cursor-pointer transition-colors duration-150 ${selected ? "bg-surface-2" : "hover:bg-surface-2"}`}>
       {/* Tick box: a wider target than the box itself, and it never opens the lot */}
       <label onClick={stop} title="Select" className="-m-2.5 p-2.5 grid place-items-center cursor-pointer">

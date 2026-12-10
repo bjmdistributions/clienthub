@@ -44,6 +44,7 @@ import QuickLogModal from "./components/QuickLogModal";
 import UpdateNotification from "./components/UpdateNotification";
 import { ToastHost, toast } from "./components/Toast";
 import { CompanionDock } from "./components/CompanionDock";
+import { EclipseAskMenu } from "./components/companion/EclipseAskMenu";
 import CommandPalette from "./components/CommandPalette";
 import ShortcutsModal from "./components/ShortcutsModal";
 import AutomationLogView from "./components/AutomationLogView";
@@ -1633,6 +1634,7 @@ export default function App() {
         />
       )}
       {!logisticsOnly && <CompanionDock accountKey={`${me.id}:${me.email}`} />}
+      {!logisticsOnly && <EclipseAskMenu />}
       <ToastHost />
     </div>
   );
