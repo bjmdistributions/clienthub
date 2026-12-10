@@ -694,7 +694,7 @@ fn team_id(id: &str) -> bool {
 #[tauri::command]
 pub async fn team_send_file(request: tauri::ipc::Request<'_>) -> Result<Value, String> {
     let head = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-    let (to, caption, reply) = (head("x-team-to"), head("x-team-caption"), head("x-team-reply"));
+    let (to, caption, reply, name) = (head("x-team-to"), head("x-team-caption"), head("x-team-reply"), head("x-team-name"));
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("That file could not be read.".into()) };
     if !team_id(&to) {
         return Err("That person is not on your team.".into());
@@ -702,6 +702,10 @@ pub async fn team_send_file(request: tauri::ipc::Request<'_>) -> Result<Value, S
     let mut headers: Vec<(&str, String)> = Vec::new();
     if !caption.is_empty() {
         headers.push(("x-team-caption", caption));
+    }
+    // R-772: a document's name, base64 like the words; the server reads its kind from the name and the bytes together.
+    if !name.is_empty() {
+        headers.push(("x-team-name", name));
     }
     if team_id(&reply) {
         headers.push(("x-team-reply", reply));
@@ -717,14 +721,82 @@ pub async fn team_send_file(request: tauri::ipc::Request<'_>) -> Result<Value, S
 /// people of that message.
 #[tauri::command]
 pub async fn team_file(id: String) -> Result<tauri::ipc::Response, String> {
-    if !team_id(&id) {
+    Ok(tauri::ipc::Response::new(team_file_bytes(&id).await?))
+}
+
+async fn team_file_bytes(id: &str) -> Result<Vec<u8>, String> {
+    if !team_id(id) {
         return Err("That file could not be found.".into());
     }
     let (status, out) = crate::netsync::server_bytes("GET", &format!("/api/team/file/{id}"), &[], None).await.map_err(team_unreachable)?;
     if !(200..300).contains(&status) {
         return Err(team_refusal(status, &out));
     }
-    Ok(tauri::ipc::Response::new(out))
+    Ok(out)
+}
+
+/// R-772: the documents a message carries besides pictures and videos. The server reads each again from its bytes.
+const TEAM_DOC_EXTS: &[&str] = &["pdf", "xlsx", "xls", "docx", "doc", "csv", "txt", "zip"];
+const TEAM_MEDIA_EXTS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "webm"];
+/// The largest file a message carries: a 50 MB video.
+const TEAM_DROP_MAX: u64 = 50 * 1024 * 1024;
+
+fn team_ext(path: &std::path::Path) -> String {
+    path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// R-772: the bytes of a file dropped on a conversation. A drop hands the page the file's path, not its bytes; this
+/// reads them, only for the kinds a message can carry and only up to the largest one.
+#[tauri::command]
+pub async fn team_read_drop(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = std::path::PathBuf::from(&path);
+    let ext = team_ext(&p);
+    if !TEAM_DOC_EXTS.contains(&ext.as_str()) && !TEAM_MEDIA_EXTS.contains(&ext.as_str()) {
+        return Err("Send a picture, a video, or a PDF, Excel, Word, CSV, text or zip file.".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(|_| "That file could not be read.".to_string())?;
+    if !meta.is_file() {
+        return Err("Drop a file, not a folder.".into());
+    }
+    if meta.len() > TEAM_DROP_MAX {
+        return Err("That file is too big to send.".into());
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "That file could not be read.".to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// R-772: open a document from a message in the computer's own app for it (Excel for a sheet, the PDF reader for a
+/// PDF). It is written under the name it was sent with to a folder of its own in the temp folder, then opened.
+#[tauri::command]
+pub async fn team_open_file(id: String, name: String) -> Result<(), String> {
+    let safe: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let safe = safe.trim().trim_start_matches('.').to_string();
+    if !TEAM_DOC_EXTS.contains(&team_ext(std::path::Path::new(&safe)).as_str()) {
+        return Err("That file cannot be opened here. Use Save to computer.".into());
+    }
+    let bytes = team_file_bytes(&id).await?;
+    let dir = std::env::temp_dir().join("Ecliptr messages").join(&id);
+    std::fs::create_dir_all(&dir).map_err(|_| "That file could not be opened.".to_string())?;
+    let path = dir.join(&safe);
+    std::fs::write(&path, bytes).map_err(|_| "That file could not be opened.".to_string())?;
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd).arg(&path).spawn().map(|_| ()).map_err(|_| "That file could not be opened.".to_string())
+}
+
+/// R-773: Save to computer. The picture, video or document of a message, from the server, written where the person
+/// chose in the Save dialog.
+#[tauri::command]
+pub async fn team_save_file(id: String, dest: String) -> Result<(), String> {
+    let bytes = team_file_bytes(&id).await?;
+    std::fs::write(&dest, bytes).map_err(|_| "That file could not be saved there.".to_string())
 }
 
 // ──────────────────────── Team management (admin) ────────────────────────

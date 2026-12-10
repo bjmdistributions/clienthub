@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>R-772 members harness</title>
+    <!--
+      DEV ONLY. Not referenced by index.html, so Vite never bundles it into a release.
+      Members (R-744) with R-772 (documents, several files, files dropped on the window) and R-773 (the menu on a
+      message: Reply, Forward, Copy text, reactions, Save to computer, Delete), answered from invented data in
+      src/__r772-harness.tsx. Run `npm run dev` and open /harness/r772-harness.html. window.__drag(type, paths, x, y)
+      plays the window's own drag events the way Tauri sends them.
+    -->
+    <script>
+      window.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args, opts) => Promise.resolve(window.__FIXTURE ? window.__FIXTURE(cmd, args, opts) : null),
+        transformCallback: (cb) => { const id = (window.__cbN = (window.__cbN || 0) + 1); (window.__cbs = window.__cbs || {})[id] = cb; window.__cb = cb; return id; },
+        convertFileSrc: (p) => p,
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { windowLabel: "main", label: "main" },
+        },
+        plugins: {},
+      };
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+      window.__drag = (type, paths, x, y) => {
+        const ev = { enter: "tauri://drag-enter", over: "tauri://drag-over", drop: "tauri://drag-drop", leave: "tauri://drag-leave" }[type];
+        const k = window.devicePixelRatio || 1;
+        (window.__listeners || []).filter((l) => l.event === ev).forEach((l) => window.__cbs[l.handler]({ event: ev, id: 1, payload: { paths: paths || [], position: { x: x * k, y: y * k } } }));
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/__r772-harness.tsx"></script>
+  </body>
+</html>

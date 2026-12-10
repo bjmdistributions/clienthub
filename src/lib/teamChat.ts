@@ -73,8 +73,30 @@ export const myReaction = (m: TeamMessage): string => m.reactions?.find((r) => r
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 /** R-747: a picture is sent at its real size, so the limit is a camera's largest and not a shrunk copy's. */
 export const MAX_PICTURE_BYTES = 25 * 1024 * 1024;
-/** What the picker offers. The server reads the type again from the bytes. */
-export const CHAT_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm";
+/** What the picker offers. The server reads the type again from the bytes. R-772: and the documents. */
+export const CHAT_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,.pdf,.xlsx,.xls,.docx,.doc,.csv,.txt,.zip";
+
+// R-772: the documents a message carries besides pictures and videos (Jack, 2026-12-09: PDF, Excel, Word, CSV, text
+// and zip, up to 25 MB), by extension, with the type each is sent as. The phone's MB_DOCS in www/app.js holds the
+// same list, and the server's `document_kind` reads each again from its bytes.
+export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+const DOC_TYPES: Record<string, string> = {
+  pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xls: "application/vnd.ms-excel",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", doc: "application/msword",
+  csv: "text/csv", txt: "text/plain", zip: "application/zip",
+};
+const MEDIA_TYPES: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+};
+const extOf = (name: string): string => (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? "").toLowerCase();
+/** The type a file is sent as, read from its name: a dropped file arrives as a path, with no type of its own. */
+export const chatMimeOf = (name: string): string => MEDIA_TYPES[extOf(name)] ?? DOC_TYPES[extOf(name)] ?? "";
+/** What a file is to a conversation: a picture, a video, a document, or null for a kind it does not carry. */
+export function chatKindOf(f: { name?: string; type: string }): "image" | "video" | "file" | null {
+  if (f.type.startsWith("video/")) return "video";
+  if (f.type.startsWith("image/")) return "image";
+  return DOC_TYPES[extOf(f.name ?? "")] ? "file" : null;
+}
 
 /** "412 KB", "1.4 MB", "14 MB". */
 export function sizeLabel(bytes: number): string {
@@ -82,18 +104,31 @@ export function sizeLabel(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-/** A message with a file and no words of its own says only "Picture" or "Video"; the bubble then shows the file alone. */
-export function captionOf(m: { body: string; file?: { kind: string } | null }): string {
+/** A message with a file and no words of its own says only "Picture" or "Video"; the bubble then shows the file alone.
+ *  R-772: a document with no words says its name, which the document's line already shows. */
+export function captionOf(m: { body: string; file?: { kind: string; name?: string } | null }): string {
   if (!m.file) return m.body;
+  if (m.file.kind === "file") return m.body === (m.file.name ?? "") ? "" : m.body;
   return m.body === "Picture" || m.body === "Video" ? "" : m.body;
 }
 
-/** Why a picked file cannot be sent, or "" when it can. */
-export function fileRefusal(f: { type: string; size: number }): string {
-  const video = f.type.startsWith("video/");
-  if (!video && !f.type.startsWith("image/")) return "Send a picture or a video.";
-  if (video && f.size > MAX_VIDEO_BYTES) return "That video is over 50 MB. Send a shorter one.";
-  if (!video && f.size > MAX_PICTURE_BYTES) return "That picture is over 25 MB.";
+/** R-773: the name Save to computer offers: a document's own, or "Picture.jpg" / "Video.mp4" from the file's type. */
+export function fileNameOf(f: { kind: string; mime: string; name?: string }): string {
+  if (f.name) return f.name;
+  const ext = Object.keys(MEDIA_TYPES).find((e) => MEDIA_TYPES[e] === f.mime) ?? "";
+  return `${f.kind === "video" ? "Video" : "Picture"}${ext ? `.${ext}` : ""}`;
+}
+
+/** R-773: what Copy text puts on the clipboard: the message's own words, "" for a picture, video or document alone. */
+export const copyWords = (m: { body: string; file?: { kind: string; name?: string } | null }): string => (m.file ? captionOf(m) : m.body);
+
+/** Why a picked or dropped file cannot be sent, or "" when it can. */
+export function fileRefusal(f: { name?: string; type: string; size: number }): string {
+  const kind = chatKindOf(f);
+  if (!kind) return "Send a picture, a video, or a PDF, Excel, Word, CSV, text or zip file.";
+  if (kind === "video" && f.size > MAX_VIDEO_BYTES) return "That video is over 50 MB. Send a shorter one.";
+  if (kind === "image" && f.size > MAX_PICTURE_BYTES) return "That picture is over 25 MB.";
+  if (kind === "file" && f.size > MAX_DOCUMENT_BYTES) return "That file is over 25 MB.";
   return "";
 }
 

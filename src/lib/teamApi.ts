@@ -8,6 +8,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { api, type Me } from "./api";
 import { desktopNoticesOn, readSeen, writeSeen } from "./notices";
+import { chatMimeOf } from "./teamChat";
 
 export interface TeamMember {
   id: string;
@@ -82,15 +83,20 @@ export interface TeamMessage {
   from_name?: string;
   task?: TeamTask | null;
   card?: TeamCard | null;
-  /** R-744 release 2: the picture or video the message carries, or null. */
+  /** R-744 release 2: the picture or video the message carries, or null. R-772: or a document. */
   file?: TeamFile | null;
+  /** R-773: a copy of a message from another conversation. */
+  forwarded?: boolean;
 }
 
 export interface TeamFile {
   id: string;
-  kind: "image" | "video";
+  /** R-772: "file" is a document (PDF, Excel, Word, CSV, text, zip), opened in the computer's own app. */
+  kind: "image" | "video" | "file";
   mime: string;
   size: number;
+  /** R-772: the name a document was sent with. */
+  name?: string;
 }
 
 export interface TeamUnread {
@@ -115,11 +121,29 @@ export const teamApi = {
   moveTask: (taskId: string, status: TaskStatus) => teamRequest<{ task: TeamTask }>("POST", `/api/team/task/${encodeURIComponent(taskId)}`, { status }),
   /** The tasks sent to the caller that are not done. */
   tasks: () => teamRequest<{ tasks: TeamTask[] }>("GET", "/api/team/tasks"),
-  /** R-744 release 2: send a picture or a video, with words or without. The bytes go as the raw body of the call. */
-  sendFile: async (id: string, file: Blob, caption: string, replyTo?: string) =>
+  /** R-744 release 2: send a picture or a video, with words or without. The bytes go as the raw body of the call.
+   *  R-772: or a document, whose name goes with it. */
+  sendFile: async (id: string, file: Blob, caption: string, replyTo?: string, name?: string) =>
     invoke<TeamMessage>("team_send_file", new Uint8Array(await file.arrayBuffer()), {
-      headers: { "x-team-to": id, ...(caption ? { "x-team-caption": base64Words(caption) } : {}), ...(replyTo ? { "x-team-reply": replyTo } : {}) },
+      headers: {
+        "x-team-to": id, ...(caption ? { "x-team-caption": base64Words(caption) } : {}), ...(replyTo ? { "x-team-reply": replyTo } : {}),
+        ...(name ? { "x-team-name": base64Words(name) } : {}),
+      },
     }),
+  /** R-773: send a copy of a message, with its picture, video, document or record, to a person or to Everyone. */
+  forward: (messageId: string, to: string) => teamRequest<TeamMessage>("POST", `/api/team/forward/${encodeURIComponent(messageId)}`, { to }),
+  /** R-773: delete a message you sent. It leaves the conversation for both people. */
+  remove: (messageId: string) => teamRequest<{ ok: boolean }>("POST", `/api/team/delete/${encodeURIComponent(messageId)}`, {}),
+  /** R-772: a file dropped on a conversation, read from the path the drop gave. */
+  readDrop: async (path: string): Promise<File> => {
+    const bytes = await invoke<ArrayBuffer>("team_read_drop", { path });
+    const name = path.split(/[/\\]/).pop() || "file";
+    return new File([bytes], name, { type: chatMimeOf(name) });
+  },
+  /** R-772: open a document in the computer's own app for it. */
+  openFile: (file: TeamFile) => invoke<void>("team_open_file", { id: file.id, name: file.name || "" }),
+  /** R-773: Save to computer, at the place picked in the Save dialog. */
+  saveFile: (file: TeamFile, dest: string) => invoke<void>("team_save_file", { id: file.id, dest }),
   /** R-744: tell the other person you are typing (or stopped). Nothing is stored. */
   typing: (id: string, on: boolean) => teamRequest<{ ok: boolean }>("POST", `/api/team/typing/${encodeURIComponent(id)}`, { on }),
   /** R-744: put your reaction on a message, or take it off with "". */

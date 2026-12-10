@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamMessage, TeamTask } from "./teamApi";
-import { TASK_KINDS, captionOf, cardCaption, dayLabel, fileRefusal, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskDue, taskHasCustomer, taskLines, taskMeta, taskTitle } from "./teamChat";
+import { TASK_KINDS, captionOf, cardCaption, chatKindOf, chatMimeOf, copyWords, dayLabel, fileRefusal, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskDue, taskHasCustomer, taskLines, taskMeta, taskTitle } from "./teamChat";
 
 const msg = (id: string, from_me: boolean, at: string, extra: Partial<TeamMessage> = {}): TeamMessage =>
   ({ id, from_me, body: id, created_at: at, read_at: "", reply_to: null, reactions: [], ...extra });
@@ -64,7 +64,23 @@ describe("a picture or a video on a message", () => {
     expect(fileRefusal({ type: "image/png", size: 1000 })).toBe("");
     expect(fileRefusal({ type: "video/mp4", size: 51 * 1048576 })).toMatch(/over 50 MB/);
     expect(fileRefusal({ type: "image/jpeg", size: 26 * 1048576 })).toMatch(/over 25 MB/);
-    expect(fileRefusal({ type: "application/pdf", size: 1000 })).toBe("Send a picture or a video.");
+    expect(fileRefusal({ type: "application/x-msdownload", name: "setup.exe", size: 1000 })).toMatch(/^Send a picture, a video, or a PDF/);
+    expect(fileRefusal({ type: "", name: "notes.heic", size: 1000 })).toMatch(/^Send a picture/);
+  });
+  it("R-772: carries the documents Jack chose, up to 25 MB, and reads a dropped file's type from its name", () => {
+    expect(fileRefusal({ type: "application/pdf", name: "manifest-4471.pdf", size: 2 * 1048576 })).toBe("");
+    expect(fileRefusal({ type: "", name: "Truck list.XLSX", size: 1000 })).toBe("");
+    expect(fileRefusal({ type: "", name: "big.zip", size: 26 * 1048576 })).toBe("That file is over 25 MB.");
+    expect(chatKindOf({ type: "", name: "counts.csv" })).toBe("file");
+    expect(chatKindOf({ type: "image/gif", name: "wave.gif" })).toBe("image");
+    expect(chatKindOf({ type: "", name: "program.exe" })).toBeNull();
+    expect(chatMimeOf("C:/Users/x/clip.MOV")).toBe("video/quicktime");
+    expect(chatMimeOf("sheet.xlsx")).toMatch(/spreadsheetml/);
+    expect(chatMimeOf("noextension")).toBe("");
+    expect(captionOf({ body: "manifest-4471.pdf", file: { kind: "file", name: "manifest-4471.pdf" } })).toBe("");
+    expect(captionOf({ body: "The manifest", file: { kind: "file", name: "manifest-4471.pdf" } })).toBe("The manifest");
+    expect(copyWords({ body: "Picture", file: { kind: "image" } })).toBe("");
+    expect(copyWords({ body: "Truck is 2 hours late", file: null })).toBe("Truck is 2 hours late");
   });
 });
 

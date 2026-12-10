@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Check, ChevronLeft, CornerUpLeft, FileText, Heart, Image as ImageIcon, Laugh, ListTodo, Play, SlidersHorizontal, ThumbsUp, Users, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  ArrowUp, Check, ChevronLeft, Copy, CornerUpLeft, Download, FileText, Forward as ForwardIcon, Heart, Image as ImageIcon, Laugh, ListTodo, Play,
+  SlidersHorizontal, ThumbsUp, Trash2, Users, X,
+} from "lucide-react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Section } from "./ui";
 import StatusPill from "./StatusPill";
+import { toast } from "./Toast";
 import { api, type Client, type Me } from "../lib/api";
+import { copyText, COPY_FAILED } from "../lib/clipboard";
 import { fmtAmount, localDay } from "../lib/format";
 import { can } from "../lib/permissions";
 import {
@@ -10,8 +17,8 @@ import {
   type CardKind, type TaskKind, type TaskStatus, type TeamCard, type TeamFile, type TeamMember, type TeamMessage, type TeamRoom, type TeamTask,
 } from "../lib/teamApi";
 import {
-  CARD_WORDS, CHAT_FILE_ACCEPT, CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, TASK_KINDS, captionOf, cardCaption,
-  fileRefusal, firstName, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskHasCustomer, taskLines, taskMeta, taskNoteLabel, taskTitle, timeLabel,
+  CARD_WORDS, CHAT_FILE_ACCEPT, CHAT_TONES, CHAT_TONE_KEY, REACTIONS, REACTION_WORDS, TASK_KINDS, captionOf, cardCaption, chatKindOf, copyWords,
+  fileNameOf, fileRefusal, firstName, layOut, myReaction, readChatTone, seenLine, sizeLabel, taskDef, taskHasCustomer, taskLines, taskMeta, taskNoteLabel, taskTitle, timeLabel,
   type ChatTone, type Reaction,
 } from "../lib/teamChat";
 import { MEMBERS_OPEN_KEY, openCard, startTask, taskHand } from "../lib/teamOpen";
@@ -171,6 +178,18 @@ function ChatMedia({ file, onOpen }: { file: TeamFile; onOpen: () => void }) {
     return (
       <button type="button" className="chat-media chat-video" onClick={onOpen} aria-label="Play the video">
         <Play size={18} /> <span>Video, {sizeLabel(file.size)}</span>
+      </button>
+    );
+  }
+  // R-772: a document is one line with its name and size; a click opens it in the computer's own app for it.
+  if (file.kind === "file") {
+    return (
+      <button type="button" className="chat-doc" onClick={onOpen} title="Open it">
+        <span className="chat-doc-i"><FileText size={18} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium break-words">{file.name || "File"}</span>
+          <span className="block text-[12px] opacity-80">{sizeLabel(file.size)}</span>
+        </span>
       </button>
     );
   }
@@ -369,6 +388,120 @@ function TaskRow({ t, body, from, onAct }: { t: TeamTask; body: string; from: st
   );
 }
 
+/** R-773: what a right-click on a message offers. A task offers only Reply and Copy text: it is moved with its tick. */
+type MenuAct = "reply" | "forward" | "copy" | "save" | "delete" | Reaction;
+
+/** R-773: the menu a right-click on a message opens, where the pointer is. Escape, a click elsewhere or scrolling puts
+ *  it away. Delete asks once before it takes the message out for both people. */
+function MessageMenu({ m, x, y, onAct, onClose }: { m: TeamMessage; x: number; y: number; onAct: (a: MenuAct) => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [asking, setAsking] = useState(false);
+  const [at, setAt] = useState({ left: x, top: y });
+  const task = !!m.task;
+  const mine = myReaction(m);
+  useLayoutEffect(() => {
+    const r = box.current?.getBoundingClientRect();
+    if (!r) return;
+    setAt({ left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) });
+  }, [x, y, asking]);
+  useEffect(() => {
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("mousedown", away, true);
+    window.addEventListener("scroll", away, true);
+    window.addEventListener("resize", onClose);
+    window.addEventListener("blur", onClose);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", away, true);
+      window.removeEventListener("scroll", away, true);
+      window.removeEventListener("resize", onClose);
+      window.removeEventListener("blur", onClose);
+      window.removeEventListener("keydown", key);
+    };
+  }, [onClose]);
+  useEffect(() => { box.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [asking]);
+  const item = (act: MenuAct, Icon: typeof Copy, words: string, danger = false) => (
+    <button type="button" role="menuitem" className={danger ? "danger" : ""} onClick={() => (act === "delete" ? setAsking(true) : onAct(act))}>
+      <Icon size={15} /> <span>{words}</span>
+    </button>
+  );
+  return (
+    <div ref={box} className="chat-ctx" role="menu" aria-label="Message" style={{ left: at.left, top: at.top }} onContextMenu={(e) => e.preventDefault()}>
+      {asking ? (
+        <>
+          <p className="chat-ctx-q">Delete this message for both of you?</p>
+          <button type="button" role="menuitem" className="danger" onClick={() => onAct("delete")}><Trash2 size={15} /> <span>Delete</span></button>
+          <button type="button" role="menuitem" onClick={() => setAsking(false)}><X size={15} /> <span>Cancel</span></button>
+        </>
+      ) : (
+        <>
+          {!task && (
+            <div className="chat-ctx-reacts" role="group" aria-label="React">
+              {REACTIONS.map((r) => {
+                const Icon = REACTION_ICON[r];
+                return (
+                  <button key={r} type="button" role="menuitem" title={REACTION_WORDS[r]} aria-label={REACTION_WORDS[r]} aria-pressed={mine === r}
+                    className={mine === r ? "on" : ""} onClick={() => onAct(r)}><Icon size={16} /></button>
+                );
+              })}
+            </div>
+          )}
+          {item("reply", CornerUpLeft, "Reply")}
+          {!task && item("forward", ForwardIcon, "Forward")}
+          {copyWords(m) && item("copy", Copy, "Copy text")}
+          {m.file && item("save", Download, "Save to computer")}
+          {m.from_me && !task && item("delete", Trash2, "Delete", true)}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** R-773: pick where a copy of the message goes: a person, or Everyone. */
+function ForwardPicker({ m, onClose, onSent }: { m: TeamMessage; onClose: () => void; onSent: (to: TeamMember) => void }) {
+  const [list, setList] = useState<TeamMember[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    teamApi.members()
+      .then((r) => setList([...(r.room ? [roomAsMember(r.room)] : []), ...r.members.filter((x) => !x.me)]))
+      .catch((e) => setError(typeof e === "string" ? e : "Your team could not be read. Close this and try again."));
+  }, []);
+  const go = async (to: TeamMember) => {
+    if (busy) return;
+    setBusy(to.id);
+    setError("");
+    try {
+      await teamApi.forward(m.id, to.id);
+      onSent(to);
+    } catch (e) {
+      setError(typeof e === "string" ? e : "That was not forwarded. Try again.");
+      setBusy("");
+    }
+  };
+  const what = m.file ? (m.file.kind === "file" ? m.file.name || "File" : m.file.kind === "video" ? "Video" : "Picture") : m.card ? m.card.title : "";
+  const words = copyWords(m);
+  return (
+    <ChatSheet title="Forward to" onClose={onClose}>
+      <p className="text-[13px] text-muted mt-0 mb-3 break-words line-clamp-3">{[what, words].filter(Boolean).join(". ")}</p>
+      <div className="divide-y divide-line-2">
+        {!list && !error && <p className="text-[13px] text-muted py-3 m-0">Loading...</p>}
+        {list && list.length === 0 && <p className="text-[13px] text-muted py-3 m-0">No one else is in your organization yet.</p>}
+        {list?.map((x) => (
+          <button key={x.id} type="button" disabled={!!busy} onClick={() => go(x)}
+            className="flex items-center gap-3 w-full text-left py-2.5 px-1 hover:bg-surface-2 rounded-lg disabled:opacity-60">
+            {x.room ? <RoomAvatar size={32} /> : <Avatar m={x} size={32} />}
+            <span className="min-w-0 flex-1 basis-40 text-[14px] text-ink break-words">{x.display_name}</span>
+            {busy === x.id && <span className="text-[12px] text-muted flex-shrink-0">Sending...</span>}
+          </button>
+        ))}
+      </div>
+      {error && <p className="text-[13px] text-danger-ink mt-3 mb-0">{error}</p>}
+    </ChatSheet>
+  );
+}
+
 function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?: Me | null; onBack: () => void; wide?: boolean }) {
   const room = !!who.room;
   const [messages, setMessages] = useState<TeamMessage[] | null>(null);
@@ -384,11 +517,19 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [tone] = useState(() => readChatTone(storage()));
-  // The picture or video picked and not sent yet, and the one open over the page.
-  const [attach, setAttach] = useState<{ file: File; url: string } | null>(null);
+  // The pictures, videos and documents picked or dropped and not sent yet (R-772: several at once, each its own
+  // message), and the one open over the page.
+  const [attaches, setAttaches] = useState<{ file: File; url: string }[]>([]);
   const [viewing, setViewing] = useState<TeamFile | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const closeViewer = useCallback(() => setViewing(null), []);
+  // R-772: files are being dragged over the conversation. R-773: the right-click menu, and the message being forwarded.
+  const [dragOn, setDragOn] = useState(false);
+  const [menu, setMenu] = useState<{ m: TeamMessage; x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const [forwarding, setForwarding] = useState<TeamMessage | null>(null);
+  const closeForward = useCallback(() => setForwarding(null), []);
+  const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(true);
@@ -437,21 +578,58 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
     teamApi.typing(who.id, true).catch(() => {});
   };
 
-  const dropAttach = () => {
-    setAttach((a) => { if (a?.url) URL.revokeObjectURL(a.url); return null; });
+  /** Take one picked file off, or all of them. */
+  const dropAttach = (one?: File) => {
+    setAttaches((list) => list.filter((a) => {
+      if (one && a.file !== one) return true;
+      if (a.url) URL.revokeObjectURL(a.url);
+      return false;
+    }));
   };
-  const pick = (f: File | undefined) => {
-    if (!f) return;
-    const no = fileRefusal(f);
-    if (no) { setSendError(no); return; }
-    setSendError(null);
+  /** R-772: picked or dropped files wait above the box. One that cannot be sent is said why and left out. */
+  const pick = (files: readonly File[]) => {
+    const ok: File[] = [];
+    let no = "";
+    for (const f of files) {
+      const why = fileRefusal(f);
+      if (why) no = no || why;
+      else ok.push(f);
+    }
+    setSendError(no || null);
+    if (!ok.length) return;
     setCard(null);
-    setAttach((a) => {
-      if (a?.url) URL.revokeObjectURL(a.url);
-      return { file: f, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "" };
-    });
+    setAttaches((list) => [...list, ...ok.map((f) => ({ file: f, url: chatKindOf(f) === "image" ? URL.createObjectURL(f) : "" }))]);
     box.current?.focus();
   };
+  // R-772: files dropped from the computer onto this conversation. The window hands over their paths, not the files,
+  // and only a drop that lands on the conversation counts.
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  useEffect(() => {
+    let un: (() => void) | undefined;
+    let dead = false;
+    const inside = (pos?: { x: number; y: number }) => {
+      const r = root.current?.getBoundingClientRect();
+      if (!r || !pos) return false;
+      const k = window.devicePixelRatio || 1, x = pos.x / k, y = pos.y / k;
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "leave") { setDragOn(false); return; }
+      if (p.type === "enter" || p.type === "over") { setDragOn(inside(p.position)); return; }
+      setDragOn(false);
+      if (!inside(p.position) || !p.paths.length) return;
+      Promise.allSettled(p.paths.map((path) => teamApi.readDrop(path))).then((got) => {
+        if (dead) return;
+        const files = got.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
+        const failed = got.find((g): g is PromiseRejectedResult => g.status === "rejected");
+        pickRef.current(files);
+        if (failed) setSendError(typeof failed.reason === "string" ? failed.reason : "That file could not be read.");
+      });
+    }).then((fn) => { if (dead) fn(); else un = fn; }).catch(() => {});
+    return () => { dead = true; if (un) un(); };
+  }, []);
 
   // A message the server just answered with shows at once; the next read settles it.
   const landed = async (m: TeamMessage) => {
@@ -482,14 +660,24 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
 
   const send = async () => {
     const body = text.trim();
-    if ((!body && !attach && !card) || sending) return;
+    if ((!body && !attaches.length && !card) || sending) return;
     setSending(true);
     setSendError(null);
     try {
-      const m = attach
-        ? await teamApi.sendFile(who.id, attach.file, body, replyTo?.id)
-        : await teamApi.send(who.id, body, replyTo?.id, card ?? undefined);
-      if (attach) dropAttach();
+      if (attaches.length) {
+        // R-772: each file goes as its own message, in the order they were added; the words and the reply ride on the
+        // first. One that fails stops the rest, and what was not sent stays above the box.
+        let words = body, reply = replyTo?.id;
+        for (const a of attaches) {
+          const m = await teamApi.sendFile(who.id, a.file, words, reply, a.file.name);
+          dropAttach(a.file);
+          if (words || reply) { words = ""; reply = undefined; setText(""); setReplyTo(null); }
+          lastTyping.current = 0;
+          await landed(m);
+        }
+        return;
+      }
+      const m = await teamApi.send(who.id, body, replyTo?.id, card ?? undefined);
       setCard(null);
       setText("");
       setReplyTo(null);
@@ -514,6 +702,47 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
     load();
   };
 
+  // R-772: a document opens in the computer's own app; a picture or video opens over the page.
+  const openFile = (f: TeamFile) => {
+    if (f.kind !== "file") { setViewing(f); return; }
+    setSendError(null);
+    teamApi.openFile(f).catch((e) => setSendError(typeof e === "string" ? e : "That file could not be opened."));
+  };
+
+  // R-773: what the right-click menu does.
+  const onMenu = async (m: TeamMessage, act: MenuAct) => {
+    setMenu(null);
+    setSendError(null);
+    if (act === "reply") { setReplyTo(m); box.current?.focus(); return; }
+    if (act === "forward") { setForwarding(m); return; }
+    if (act === "copy") {
+      const ok = await copyText(copyWords(m));
+      toast(ok ? "Copied" : COPY_FAILED, ok ? "success" : "error");
+      return;
+    }
+    if (act === "save" && m.file) {
+      const f = m.file;
+      const dest = await saveDialog({ defaultPath: fileNameOf(f) }).catch(() => null);
+      if (typeof dest !== "string") return;
+      try { await teamApi.saveFile(f, dest); toast("Saved"); } catch (e) { setSendError(typeof e === "string" ? e : "That file could not be saved."); }
+      return;
+    }
+    if (act === "delete") {
+      // Gone from the screen at once; the next read from the server settles it either way.
+      if (replyTo?.id === m.id) setReplyTo(null);
+      setMessages((prev) => prev?.filter((x) => x.id !== m.id) ?? prev);
+      try { await teamApi.remove(m.id); } catch (e) { setSendError(typeof e === "string" ? e : "That was not deleted. Try again."); }
+      sig.current = "";
+      load();
+      return;
+    }
+    if (act !== "save") react(m, act);
+  };
+  const openMenu = (e: ReactMouseEvent, m: TeamMessage) => {
+    e.preventDefault();
+    setMenu({ m, x: e.clientX, y: e.clientY });
+  };
+
   const jumpTo = (id: string) => {
     const el = list.current?.querySelector<HTMLElement>(`[data-mid="${id}"]`);
     if (!el) return;
@@ -532,7 +761,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
   // Who a message, a quote or a reaction is from: the other person in a one-to-one, the sender's name in the shared one.
   const nameOf = (x: { from_name?: string; name?: string }) => (room ? firstName(x.from_name ?? x.name) || "Someone" : first);
   return (
-    <div className={`chat chat-tone-${tone} ${wide ? "h-full flex flex-col" : "max-w-[760px]"}`}>
+    <div ref={root} className={`chat chat-tone-${tone} relative ${wide ? "h-full flex flex-col" : "max-w-[760px]"}`}>
       {!wide && (
         <button type="button" onClick={onBack} className="ui-link muted mb-3">
           <ChevronLeft size={14} /> Members
@@ -565,8 +794,9 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
           if (m.task || m.card) {
             const c = m.card, words = c ? cardCaption(m) : "";
             return (
-              <div key={m.id} data-mid={m.id} className={`mt-3 ${fresh ? "chat-in" : ""}`}>
+              <div key={m.id} data-mid={m.id} className={`mt-3 ${fresh ? "chat-in" : ""}`} onContextMenu={(e) => openMenu(e, m)}>
                 {day && <div className="text-center text-[12px] text-muted my-3">{day}</div>}
+                {m.forwarded && <div className="chat-fwd"><ForwardIcon size={12} /> Forwarded</div>}
                 {m.task && <TaskRow t={m.task} body={m.body} from={nameOf(m)} onAct={(act) => actOnTask(m.task!, act)} />}
                 {c && (
                   <button type="button" className="chat-line chat-line-btn" title={`Open this ${CARD_WORDS[c.kind]?.toLowerCase() ?? "record"}`}
@@ -588,15 +818,16 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
             <div key={m.id} data-mid={m.id} className={`chat-row ${m.from_me ? "me" : "them"} ${head ? "mt-3" : "mt-0.5"} ${fresh ? "chat-in" : ""}`}>
               {day && <div className="text-center text-[12px] text-muted my-3">{day}</div>}
               {room && !m.from_me && head && <div className="text-[12px] text-muted ml-3 mb-0.5">{nameOf(m)}</div>}
-              <div className={`flex items-center gap-1.5 ${m.from_me ? "flex-row-reverse" : ""}`}>
-                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""} ${m.file ? "has-media" : ""}`}>
+              <div className={`flex items-center gap-1.5 ${m.from_me ? "flex-row-reverse" : ""}`} onContextMenu={(e) => openMenu(e, m)}>
+                <div className={`chat-bubble ${m.from_me ? "me" : "them"} ${tail ? "tail" : ""} ${m.file && m.file.kind !== "file" ? "has-media" : ""}`}>
+                  {m.forwarded && <span className="chat-fwd"><ForwardIcon size={12} /> Forwarded</span>}
                   {m.reply_to && (
                     <button type="button" onClick={() => jumpTo(m.reply_to!.id)} className="chat-quote" title="Show the message this answers">
                       <span className="font-medium">{m.reply_to.from_me ? "You" : nameOf(m.reply_to)}</span>
                       <span className="truncate">{m.reply_to.body.replace(/\s+/g, " ")}</span>
                     </button>
                   )}
-                  {m.file && <ChatMedia file={m.file} onOpen={() => setViewing(m.file!)} />}
+                  {m.file && <ChatMedia file={m.file} onOpen={() => openFile(m.file!)} />}
                   {m.file ? (captionOf(m) && <span className="chat-cap">{captionOf(m)}</span>) : m.body}
                 </div>
                 <div className="chat-acts" role="group" aria-label="Message actions">
@@ -642,17 +873,22 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
             <button type="button" className="ui-link muted flex-shrink-0" aria-label="Stop replying" onClick={() => setReplyTo(null)}><X size={13} /></button>
           </div>
         )}
-        {attach && (
-          <div className="flex items-center gap-2 mb-2 text-[12px] text-muted">
-            {attach.url
-              ? <img src={attach.url} alt="" className="w-11 h-11 rounded-lg object-cover flex-shrink-0" />
-              : <span className="w-11 h-11 rounded-lg bg-surface-2 text-ink flex items-center justify-center flex-shrink-0"><Play size={16} /></span>}
-            <span className="min-w-0 flex-1 basis-40">
-              {attach.url ? "Picture" : "Video"}, {sizeLabel(attach.file.size)}. {sending ? "Sending..." : "Add words or press Send."}
-            </span>
-            {!sending && <button type="button" className="ui-link muted flex-shrink-0" aria-label="Take it off" onClick={dropAttach}><X size={13} /></button>}
-          </div>
-        )}
+        {attaches.map((a, i) => {
+          const kind = chatKindOf(a.file);
+          const end = i === attaches.length - 1;
+          return (
+            <div key={`${i}-${a.file.name}`} className="flex flex-wrap items-center gap-2 mb-2 text-[12px] text-muted">
+              {a.url
+                ? <img src={a.url} alt="" className="w-11 h-11 rounded-lg object-cover flex-shrink-0" />
+                : <span className="w-11 h-11 rounded-lg bg-surface-2 text-ink flex items-center justify-center flex-shrink-0">{kind === "video" ? <Play size={16} /> : <FileText size={16} />}</span>}
+              <span className="min-w-0 flex-1 basis-40 break-words">
+                {kind === "image" ? "Picture" : kind === "video" ? "Video" : a.file.name}, {sizeLabel(a.file.size)}.
+                {end && (sending ? " Sending..." : attaches.length > 1 ? ` Add words or press Send. Each goes as its own message.` : " Add words or press Send.")}
+              </span>
+              {!sending && <button type="button" className="ui-link muted flex-shrink-0" aria-label="Take it off" onClick={() => dropAttach(a.file)}><X size={13} /></button>}
+            </div>
+          );
+        })}
         {card && (
           <div className="flex items-center gap-2 mb-2 text-[12px] text-muted">
             <span className="w-11 h-11 rounded-lg bg-surface-2 text-ink flex items-center justify-center flex-shrink-0"><FileText size={16} /></span>
@@ -664,13 +900,13 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
         )}
         {/* R-747: what a message can carry is always in sight, never behind a menu. */}
         <div className="chat-menu mb-2">
-          <button type="button" disabled={sending} onClick={() => picker.current?.click()}><ImageIcon size={15} /> <span>Picture or video</span></button>
+          <button type="button" disabled={sending} onClick={() => picker.current?.click()}><ImageIcon size={15} /> <span>Picture, video or file</span></button>
           {!room && <button type="button" disabled={sending} onClick={() => setSheet("task")}><ListTodo size={15} /> <span>Task</span></button>}
           <button type="button" disabled={sending} onClick={() => setSheet("record")}><FileText size={15} /> <span>Record</span></button>
         </div>
         <div className="flex items-end gap-2">
-          <input ref={picker} type="file" accept={CHAT_FILE_ACCEPT} className="hidden"
-            onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={picker} type="file" accept={CHAT_FILE_ACCEPT} multiple className="hidden"
+            onChange={(e) => { pick(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
           <textarea ref={box} value={text} rows={Math.min(5, Math.max(1, text.split("\n").length))}
             onChange={(e) => typed(e.target.value)}
             onKeyDown={(e) => {
@@ -681,7 +917,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
             aria-label={`Message ${who.display_name}`}
             maxLength={2000}
             className="flex-1 resize-none border border-line rounded-2xl px-3.5 py-2 text-[14px] bg-surface text-ink focus:outline-none focus:border-accent" />
-          <button type="button" onClick={send} disabled={(!text.trim() && !attach && !card) || sending} aria-label="Send" title="Send"
+          <button type="button" onClick={send} disabled={(!text.trim() && !attaches.length && !card) || sending} aria-label="Send" title="Send"
             className="chat-send flex-shrink-0">
             <ArrowUp size={16} />
           </button>
@@ -691,6 +927,12 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
           : <p className="text-[12px] text-muted mt-1.5 mb-0">Enter sends. Shift and Enter starts a new line.</p>}
       </div>
       {viewing && <ChatViewer file={viewing} onClose={closeViewer} />}
+      {dragOn && <div className="chat-drop" aria-hidden="true"><span>Drop to send to {room ? "Everyone" : who.display_name}</span></div>}
+      {menu && <MessageMenu m={menu.m} x={menu.x} y={menu.y} onClose={closeMenu} onAct={(a) => onMenu(menu.m, a)} />}
+      {forwarding && (
+        <ForwardPicker m={forwarding} onClose={closeForward}
+          onSent={(to) => { setForwarding(null); toast(`Forwarded to ${to.display_name}`); if (to.id === who.id) { sig.current = ""; load(); } }} />
+      )}
       {sheet === "task" && <TaskForm who={who} me={me} onClose={closeSheet} onSent={(m) => { setSheet(null); landed(m); }} />}
       {sheet === "record" && <RecordPicker me={me} onClose={closeSheet} onPick={(c) => { setSheet(null); dropAttach(); setCard(c); box.current?.focus(); }} />}
     </div>
