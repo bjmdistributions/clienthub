@@ -12,6 +12,8 @@ export interface AgentPulse {
   mood: "idle" | "nudge";
   status_label: string;
   is_admin?: boolean;
+  /** R-774: the Ecliptr owner, the only one who sees the AI Keys tab. */
+  is_owner?: boolean;
   ai_pool?: {
     total_slots: number;
     healthy_slots: number;
@@ -137,9 +139,19 @@ export interface FollowUpsDue {
   followups: { client_id: string; name: string; company: string; follow_up_date: string; days_late: number }[];
 }
 
+/** R-774: a saved AI key as the owner sees it. Never the key itself. */
+export interface SavedAiKey {
+  provider: "groq" | "cloudflare" | "gemini" | "openrouter";
+  id: string;
+  ending: string;
+  used: boolean;
+}
+
 export interface ProvidersStatus {
   secret_store_ready: boolean;
   is_superadmin: boolean;
+  keys?: SavedAiKey[];
+  cloudflare_account_id?: string;
   org_counts: {
     groq_keys: number;
     gemini_keys: number;
@@ -172,6 +184,7 @@ export interface ProvidersStatus {
       errors: number;
       last_latency_ms: number;
       last_error: string;
+      gone?: boolean;
     }[];
   };
 }
@@ -252,5 +265,9 @@ export const agentApi = {
     agentRequest<{ ok: boolean }>("POST", `/api/agent/followups/${encodeURIComponent(clientId)}`, { date: day }),
   providers: () => agentRequest<ProvidersStatus>("GET", "/api/agent/providers"),
   saveProviders: (payload: Record<string, unknown>) =>
-    agentRequest<{ ok: boolean; pool: ProvidersStatus["pool"] }>("POST", "/api/agent/providers", payload),
+    agentRequest<{ ok: boolean; keys?: SavedAiKey[]; pool: ProvidersStatus["pool"] }>(
+      "POST",
+      "/api/agent/providers",
+      payload
+    ),
 };

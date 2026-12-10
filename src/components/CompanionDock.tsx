@@ -32,6 +32,7 @@ import { toast } from "./Toast";
 import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
 import { EclipseFollowUps } from "./companion/EclipseFollowUps";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
+import StatusPill from "./StatusPill";
 
 type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "providers";
 
@@ -146,11 +147,11 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
   // Providers state (admin)
   const [provStatus, setProvStatus] = useState<ProvidersStatus | null>(null);
   const [groqInput, setGroqInput] = useState("");
-  const [geminiInput, setGeminiInput] = useState("");
   const [cfAccountInput, setCfAccountInput] = useState("");
   const [cfKeyInput, setCfKeyInput] = useState("");
-  const [orInput, setOrInput] = useState("");
   const [savingProv, setSavingProv] = useState(false);
+  // R-774: the saved key a Remove press is asking about, by id.
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
 
   const flashMood = useCallback((m: CompanionMood, ms = 2200) => {
     setTransientMood(m);
@@ -256,7 +257,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     try {
       const res = await agentApi.providers();
       setProvStatus(res);
-      setCfAccountInput(res.org_counts.cloudflare_account_id || "");
+      setCfAccountInput(res.cloudflare_account_id || "");
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not load AI rotation pool", "error");
     }
@@ -456,30 +457,46 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     }
   };
 
+  // R-774: a save only ADDS what was typed; the server keeps every key already saved.
   const handleSaveProviders = async (e: React.FormEvent) => {
     e.preventDefault();
+    const payload: Record<string, unknown> = {};
+    if (groqInput.trim()) payload.groq_keys = groqInput.trim();
+    if (cfKeyInput.trim()) payload.cloudflare_keys = cfKeyInput.trim();
+    const account = cfAccountInput.trim();
+    if (account && account !== (provStatus?.cloudflare_account_id || "")) {
+      payload.cloudflare_account_id = account;
+    }
+    if (Object.keys(payload).length === 0) {
+      toast("Paste a key first", "error");
+      return;
+    }
     setSavingProv(true);
     try {
-      const payload: Record<string, unknown> = {
-        target: provStatus?.is_superadmin ? "platform" : "org",
-        cloudflare_account_id: cfAccountInput.trim(),
-      };
-      if (groqInput.trim()) payload.groq_keys = groqInput.trim();
-      if (geminiInput.trim()) payload.gemini_keys = geminiInput.trim();
-      if (cfKeyInput.trim()) payload.cloudflare_keys = cfKeyInput.trim();
-      if (orInput.trim()) payload.openrouter_keys = orInput.trim();
-
       await agentApi.saveProviders(payload);
       setGroqInput("");
-      setGeminiInput("");
       setCfKeyInput("");
-      setOrInput("");
       flashMood("celebrate", 2400);
-      toast("Free AI rotation pool updated");
+      toast("Saved. Every workspace can use it now.");
       loadProviders();
       refreshPulse();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to save AI keys", "error");
+      toast(err instanceof Error ? err.message : "Could not save the key", "error");
+    } finally {
+      setSavingProv(false);
+    }
+  };
+
+  const handleRemoveKey = async (provider: string, id: string) => {
+    setSavingProv(true);
+    try {
+      await agentApi.saveProviders({ remove_key: { provider, id } });
+      setConfirmRemoveKey(null);
+      toast("Key removed");
+      loadProviders();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not remove the key", "error");
     } finally {
       setSavingProv(false);
     }
@@ -592,7 +609,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 { id: "journal", label: "Journal", icon: BookOpen },
                 { id: "goals", label: "Goals", icon: Target },
                 { id: "calendar", label: "Dates", icon: Calendar },
-                ...(pulse?.is_admin ? [{ id: "providers", label: "AI Keys", icon: Cpu }] : []),
+                ...(pulse?.is_owner ? [{ id: "providers", label: "AI Keys", icon: Cpu }] : []),
               ] as { id: DrawerTab; label: string; icon: typeof Sparkles }[]
             ).map((item) => {
               const Icon = item.icon;
@@ -1129,84 +1146,108 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
             </div>
           )}
 
-          {/* TAB 5: ADMIN FREE AI MODEL ROTATION POOL */}
+          {/* TAB 5: EVERY WORKSPACE'S AI KEYS (R-774: the Ecliptr owner only) */}
           {tab === "providers" && (
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-              <div className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium text-ink">
-                    Auto-Rotating Free Cloud Pool
-                  </span>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-medium text-ink">Eclipse's AI</span>
                   <span className="text-[11px] text-muted">
-                    {provStatus?.pool.healthy_slots ?? 0} / {provStatus?.pool.total_slots ?? 0} healthy
+                    {provStatus?.pool.healthy_slots ?? 0} of {provStatus?.pool.total_slots ?? 0} models ready
                   </span>
                 </div>
                 <div className="text-[11.5px] text-muted leading-relaxed">
-                  Paste one or more free API keys (comma or newline separated). The server seals them
-                  in <code className="text-ink">org_secrets</code> and auto-rotates on 429 rate limits
-                  at $0 client load.
+                  Keys saved here are used by every workspace on Ecliptr, so nobody else has to add one.
+                  They are kept encrypted on the server and only their last four characters are ever shown.
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11.5px] font-medium text-ink">Saved keys</div>
+                {(provStatus?.keys ?? []).length === 0 && (
+                  <div className="text-[11.5px] text-muted">No keys saved yet.</div>
+                )}
+                {(provStatus?.keys ?? []).map((k) => {
+                  const name = {
+                    groq: "Groq",
+                    cloudflare: "Cloudflare",
+                    gemini: "Gemini",
+                    openrouter: "OpenRouter",
+                  }[k.provider];
+                  const asking = confirmRemoveKey === k.id;
+                  return (
+                    <div
+                      key={`${k.provider}-${k.id}`}
+                      className="flex flex-wrap items-center gap-2 py-1 border-b border-line last:border-b-0"
+                    >
+                      <span className="basis-40 grow min-w-0 text-[12px] text-ink">
+                        {name} key ending {k.ending}
+                        {!k.used && <span className="text-muted"> (switched off, not used)</span>}
+                      </span>
+                      {asking ? (
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11.5px] text-muted">Remove this key?</span>
+                          <button
+                            type="button"
+                            disabled={savingProv}
+                            onClick={() => handleRemoveKey(k.provider, k.id)}
+                            className="h-7 px-2.5 rounded-lg bg-surface-3 text-danger-ink text-[11.5px] font-medium"
+                          >
+                            Yes, remove
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveKey(null)}
+                            className="h-7 px-2.5 rounded-lg text-muted text-[11.5px] hover:text-ink"
+                          >
+                            Keep
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveKey(k.id)}
+                          className="h-7 px-2.5 rounded-lg text-muted text-[11.5px] hover:text-ink"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <form onSubmit={handleSaveProviders} className="space-y-2.5">
                 <div>
-                  <label className="block text-[11px] font-medium text-muted mb-1">
-                    Groq Free Keys ({provStatus?.org_counts.groq_keys ?? 0} workspace keys saved)
-                  </label>
+                  <label className="block text-[11px] font-medium text-muted mb-1">Add a Groq key</label>
                   <input
                     type="password"
                     value={groqInput}
                     onChange={(e) => setGroqInput(e.target.value)}
-                    placeholder="gsk_... (comma-separated for multiple keys)"
+                    placeholder="gsk_..."
                     className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-muted mb-1">
-                    Google Gemini AI Studio Free Keys ({provStatus?.org_counts.gemini_keys ?? 0} saved)
+                    Cloudflare account ID
                   </label>
                   <input
-                    type="password"
-                    value={geminiInput}
-                    onChange={(e) => setGeminiInput(e.target.value)}
-                    placeholder="AIzaSy..."
+                    value={cfAccountInput}
+                    onChange={(e) => setCfAccountInput(e.target.value)}
+                    placeholder="32-character account ID"
                     className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-medium text-muted mb-1">
-                      Cloudflare Account ID
-                    </label>
-                    <input
-                      value={cfAccountInput}
-                      onChange={(e) => setCfAccountInput(e.target.value)}
-                      placeholder="32-char account ID"
-                      className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-muted mb-1">
-                      Workers AI Token ({provStatus?.org_counts.cloudflare_keys ?? 0})
-                    </label>
-                    <input
-                      type="password"
-                      value={cfKeyInput}
-                      onChange={(e) => setCfKeyInput(e.target.value)}
-                      placeholder="CF token (10k free neurons/day)"
-                      className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
-                    />
-                  </div>
-                </div>
                 <div>
                   <label className="block text-[11px] font-medium text-muted mb-1">
-                    OpenRouter Free Keys ({provStatus?.org_counts.openrouter_keys ?? 0} saved)
+                    Add a Cloudflare Workers AI token
                   </label>
                   <input
                     type="password"
-                    value={orInput}
-                    onChange={(e) => setOrInput(e.target.value)}
-                    placeholder="sk-or-v1-... (uses openrouter/free)"
+                    value={cfKeyInput}
+                    onChange={(e) => setCfKeyInput(e.target.value)}
+                    placeholder="Workers AI token"
                     className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
                   />
                 </div>
@@ -1215,36 +1256,35 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   disabled={savingProv}
                   className="w-full h-8 rounded-lg bg-accent text-on-accent text-[12px] font-medium"
                 >
-                  {savingProv ? "Sealing keys..." : "Save to Encrypted Rotation Pool"}
+                  {savingProv ? "Saving..." : "Save"}
                 </button>
+                <div className="text-[11px] text-muted leading-relaxed">
+                  Gemini and OpenRouter are switched off. On their free plans the company behind the model
+                  may keep, read or learn from what Eclipse sends, and Eclipse sends client names, invoices
+                  and email.
+                </div>
               </form>
 
               {provStatus && provStatus.pool.slots.length > 0 && (
                 <div className="space-y-1.5 pt-1">
-                  <div className="text-[11px] font-medium text-muted uppercase tracking-wider">
-                    Live Rotation Slots
-                  </div>
+                  <div className="text-[11.5px] font-medium text-ink">Models</div>
                   {provStatus.pool.slots.map((s) => (
-                    <div
-                      key={s.id}
-                      className="rounded-lg border border-line px-2.5 py-2 bg-surface flex items-center justify-between text-[11.5px]"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-ink truncate">{s.label}</div>
-                        <div className="text-[10.5px] text-muted">
-                          {s.successes} ok · {s.rate_limits} rotated ·{" "}
-                          {s.last_latency_ms ? `${s.last_latency_ms}ms` : "ready"}
-                        </div>
+                    <div key={s.id} className="py-1.5 border-b border-line last:border-b-0 text-[11.5px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="basis-40 grow min-w-0 font-medium text-ink break-words">{s.label}</span>
+                        {s.gone ? (
+                          <StatusPill tone="neutral">Retired by the provider</StatusPill>
+                        ) : s.healthy ? (
+                          <StatusPill tone={s.successes > 0 ? "success" : "neutral"}>
+                            {s.successes > 0 ? "Working" : "Ready"}
+                          </StatusPill>
+                        ) : (
+                          <StatusPill tone="warning">Resting {s.cooldown_secs}s</StatusPill>
+                        )}
                       </div>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                          s.healthy
-                            ? "bg-success-bg text-success-ink"
-                            : "bg-warning-bg text-warning-ink"
-                        }`}
-                      >
-                        {s.healthy ? "Healthy" : `Cooling ${s.cooldown_secs}s`}
-                      </span>
+                      {s.last_error && (
+                        <div className="text-[11px] text-muted break-words mt-0.5">{s.last_error}</div>
+                      )}
                     </div>
                   ))}
                 </div>
