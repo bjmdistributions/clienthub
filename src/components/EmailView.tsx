@@ -21,24 +21,18 @@ import {
 
 type Mode = "inbox" | "compose" | "drafts" | "newsletter" | "recurring";
 
-export default function EmailView() {
-  const [mode, setMode] = useState<Mode>("newsletter");
+export function EmailInboxPane({
+  onDraftsChanged,
+  showComposeToggle = false,
+}: {
+  onDraftsChanged?: () => void;
+  showComposeToggle?: boolean;
+}) {
   const [emails, setEmails] = useState<ParsedEmail[]>([]);
   const [selected, setSelected] = useState<ParsedEmail | null>(null);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draftCount, setDraftCount] = useState(0);
-
-  const refreshDraftCount = async () => {
-    try {
-      const drafts = await api.listDrafts("pending");
-      setDraftCount(drafts.length);
-    } catch {}
-  };
-
-  useEffect(() => {
-    refreshDraftCount();
-  }, []);
+  const [composing, setComposing] = useState(false);
 
   // R-278: the Inbox reads what every scan recorded — the background watcher included — so
   // it is never empty just because the watcher got to the mail before this button did.
@@ -56,7 +50,6 @@ export default function EmailView() {
 
   const inboxLoaded = useRef(false);
   useEffect(() => {
-    if (mode !== "inbox") return;
     let live = true;
     api.listInboxMessages().then((list) => {
       if (!live) return;
@@ -69,9 +62,118 @@ export default function EmailView() {
     // still remove the listener.
     const sub = listen("inbox-updated", () => { api.listInboxMessages().then((l) => { if (live) setEmails(l); }).catch(() => {}); });
     return () => { live = false; sub.then((u) => u()).catch(() => {}); };
-  }, [mode]);
+  }, []);
 
   const emailKey = (e: ParsedEmail) => e.message_id || `${e.source}:${e.uid}`;
+
+  if (composing) {
+    return (
+      <div>
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+          <p className="text-[13px] text-muted m-0">
+            Send an email directly from your connected inbox.
+          </p>
+          <PageActions>
+            <Button onClick={() => setComposing(false)} icon={<Inbox size={14} />}>
+              Back to Inbox
+            </Button>
+          </PageActions>
+        </div>
+        <ComposeView />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+        <p className="text-[13px] text-muted m-0">
+          Recent mail from your connected inboxes. New mail appears on its own while the app is open.
+        </p>
+        <PageActions>
+          {showComposeToggle && (
+            <Button onClick={() => setComposing(true)} icon={<FileEdit size={14} />}>
+              Compose
+            </Button>
+          )}
+          <Button variant="ink" onClick={refresh} disabled={scanning}
+            icon={<RefreshCw size={14} className={scanning ? "animate-spin" : ""} />}>
+            {scanning ? "Checking..." : "Refresh"}
+          </Button>
+        </PageActions>
+      </div>
+
+      {error && (
+        <div className="bg-surface-2 text-danger-ink px-4 py-3 rounded-xl text-[13px] flex items-center gap-2 mb-4">
+          <AlertCircle size={14} />
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_1px_1fr] gap-y-5 xl:gap-x-5">
+        {/* Email list */}
+        <div className="min-w-0">
+          <div className="px-2 py-2 text-[13px] font-medium text-muted">
+            Recent ({emails.length})
+          </div>
+          <div className="max-h-[600px] overflow-auto">
+            {emails.map((e) => (
+              <button
+                key={emailKey(e)}
+                onClick={() => setSelected(e)}
+                className={`w-full text-left px-2 py-3.5 rounded-lg shadow-[inset_0_1px_0_rgb(var(--c-line))] transition-colors duration-150 ${
+                  selected && emailKey(selected) === emailKey(e) ? "bg-surface-2" : "hover:bg-surface-2"
+                }`}
+              >
+                <div className="font-medium text-[13px] text-ink truncate flex items-center gap-1.5">
+                  <span className="truncate">{e.from_name || e.from}</span>
+                  {e.source && <StatusPill tone="neutral">{e.source}</StatusPill>}
+                </div>
+                <div className="text-[13px] text-ink-2 truncate mt-0.5">{e.subject}</div>
+                <div className="text-[12px] text-muted truncate mt-0.5">
+                  {e.body_text.slice(0, 80)}
+                </div>
+              </button>
+            ))}
+            {emails.length === 0 && !scanning && (
+              <div className="px-4 py-12 flex flex-col items-center">
+                <Inbox size={18} className="text-faint mb-3" />
+                <div className="text-[13px] text-muted">No mail in the last week. Check that an inbox is connected in Settings, then refresh.</div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="vsep hidden xl:block" />
+        {/* Email detail */}
+        <div className="min-w-0 xl:pl-1">
+          {selected ? (
+            <EmailDetail key={emailKey(selected)} email={selected} onDraftsChanged={onDraftsChanged ?? (() => {})} />
+          ) : (
+            <div className="h-full flex items-center justify-center text-[14px] text-muted">
+              Select an email to view.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function EmailView() {
+  const [mode, setMode] = useState<Mode>("newsletter");
+  const [draftCount, setDraftCount] = useState(0);
+
+  const refreshDraftCount = async () => {
+    try {
+      const drafts = await api.listDrafts("pending");
+      setDraftCount(drafts.length);
+    } catch {}
+  };
+
+  useEffect(() => {
+    refreshDraftCount();
+  }, []);
 
   return (
     <div>
@@ -92,76 +194,7 @@ export default function EmailView() {
         ]}
       />
 
-      {mode === "inbox" && (
-        <div>
-          <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
-            <p className="text-[13px] text-muted">
-              Recent mail from your connected inboxes. New mail appears on its own while the app is open.
-            </p>
-            <PageActions>
-              <Button variant="ink" onClick={refresh} disabled={scanning}
-                icon={<RefreshCw size={14} className={scanning ? "animate-spin" : ""} />}>
-                {scanning ? "Checking..." : "Refresh"}
-              </Button>
-            </PageActions>
-          </div>
-
-          {error && (
-            <div className="bg-surface-2 text-danger-ink px-4 py-3 rounded-xl text-[13px] flex items-center gap-2 mb-4">
-              <AlertCircle size={14} />
-              {error}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 xl:grid-cols-[1fr_1px_1fr] gap-y-5 xl:gap-x-5">
-            {/* Email list */}
-            <div className="min-w-0">
-              <div className="px-2 py-2 text-[13px] font-medium text-muted">
-                Recent ({emails.length})
-              </div>
-              <div className="max-h-[600px] overflow-auto">
-                {emails.map((e) => (
-                  <button
-                    key={emailKey(e)}
-                    onClick={() => setSelected(e)}
-                    className={`w-full text-left px-2 py-3.5 rounded-lg shadow-[inset_0_1px_0_rgb(var(--c-line))] transition-colors duration-150 ${
-                      selected && emailKey(selected) === emailKey(e) ? "bg-surface-2" : "hover:bg-surface-2"
-                    }`}
-                  >
-                    <div className="font-medium text-[13px] text-ink truncate flex items-center gap-1.5">
-                      <span className="truncate">{e.from_name || e.from}</span>
-                      {e.source && <StatusPill tone="neutral">{e.source}</StatusPill>}
-                    </div>
-                    <div className="text-[13px] text-ink-2 truncate mt-0.5">{e.subject}</div>
-                    <div className="text-[12px] text-muted truncate mt-0.5">
-                      {e.body_text.slice(0, 80)}
-                    </div>
-                  </button>
-                ))}
-                {emails.length === 0 && !scanning && (
-                  <div className="px-4 py-12 flex flex-col items-center">
-                    <Inbox size={18} className="text-faint mb-3" />
-                    <div className="text-[13px] text-muted">No mail in the last week. Check that an inbox is connected in Settings, then refresh.</div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="vsep hidden xl:block" />
-            {/* Email detail */}
-            <div className="min-w-0 xl:pl-1">
-              {selected ? (
-                <EmailDetail key={emailKey(selected)} email={selected} onDraftsChanged={refreshDraftCount} />
-              ) : (
-                <div className="h-full flex items-center justify-center text-[14px] text-muted">
-                  Select an email to view.
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
+      {mode === "inbox" && <EmailInboxPane onDraftsChanged={refreshDraftCount} />}
       {mode === "compose" && <ComposeView />}
       {mode === "drafts" && <DraftsTab onAction={refreshDraftCount} />}
       {mode === "newsletter" && <NewsletterTab />}
