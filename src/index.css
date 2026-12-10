@@ -1587,4 +1587,5 @@ button.chat-react { cursor: pointer; padding: 0; }
 .chat-ctx-reacts button { display: grid; place-items: center; flex: 1; height: 34px; border: 0; border-radius: 9px; background: transparent; color: rgb(var(--c-muted)); cursor: pointer; }
 .chat-ctx-reacts button:hover, .chat-ctx-reacts button.on { background: rgb(var(--c-surface-3)); color: rgb(var(--c-ink)); }
 .chat-ctx-q { margin: 4px 10px 8px; font-size: 13px; color: rgb(var(--c-muted)); }
+.chat-ctx-sep { height: 1px; margin: 4px 6px; background: rgb(var(--c-line-2)); }
 @media (prefers-reduced-motion: reduce) { .chat-drop, .chat-ctx { animation: none; } }

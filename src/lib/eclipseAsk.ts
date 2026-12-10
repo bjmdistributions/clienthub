@@ -15,6 +15,17 @@ export interface AskItem {
   fill?: string;
 }
 
+export interface AskCopy {
+  label: string;
+  value: string;
+}
+
+/** Exact text to put on the clipboard for the right-click menu (never collapses newlines or truncates). */
+export function resolveAskCopy(rawSelection: string, target: AskTarget): AskCopy {
+  if (rawSelection.length > 0) return { label: "Copy", value: rawSelection };
+  return { label: "Copy name", value: target.name.trim() };
+}
+
 const MAX_WORDS = 600;
 
 /** Selected words as one line, cut to a length a message can carry. */

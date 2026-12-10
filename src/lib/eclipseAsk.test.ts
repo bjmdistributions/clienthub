@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askHeading, askItems, tidySelection } from "./eclipseAsk";
+import { askHeading, askItems, resolveAskCopy, tidySelection } from "./eclipseAsk";
 
 describe("eclipseAsk", () => {
   it("offers a client three things, one of them left for him to finish", () => {
@@ -27,5 +27,21 @@ describe("eclipseAsk", () => {
     expect(tidySelection("x".repeat(900)).length).toBe(600);
     expect(askHeading({ kind: "client", name: "A".repeat(80) }).length).toBeLessThan(70);
     expect(askHeading({ kind: "text", name: "dock 4" })).toBe('Ask Eclipse about "dock 4"');
+  });
+
+  it("preserves exact selected text for right-click Copy, and falls back to row name when nothing is selected", () => {
+    const raw = "Line 1\nLine 2\n" + "z".repeat(700);
+    expect(resolveAskCopy(raw, { kind: "text", name: tidySelection(raw) })).toEqual({
+      label: "Copy",
+      value: raw,
+    });
+    expect(resolveAskCopy("", { kind: "client", name: "  Harbor Closeouts  " })).toEqual({
+      label: "Copy name",
+      value: "Harbor Closeouts",
+    });
+    expect(resolveAskCopy("H", { kind: "client", name: "Harbor Closeouts" })).toEqual({
+      label: "Copy",
+      value: "H",
+    });
   });
 });
