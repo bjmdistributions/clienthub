@@ -1206,6 +1206,7 @@ fn main() {
             unack_lead_notification,
             show_desktop_notification,
             play_money_chime,
+            play_notification_sound,
             list_lead_clicks,
             list_resolved_approval_requests,
             backfill_inventory_photos,

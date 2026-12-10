@@ -59,6 +59,7 @@ import { billsApi } from "./lib/billsApi";
 import { can, canViewTab, canViewLogistics, isAdmin, isLogisticsOnly, isLogisticsOnlyTab } from "./lib/permissions";
 import { forgetTime24, loadTime24 } from "./lib/time24";
 import { bellCountOf, bellTitle, bellUrgentOf, canSeeTeamNotices, desktopNoticesOn } from "./lib/notices";
+import { resolveNotificationSound } from "./lib/notificationSounds";
 import { confirmLeaveUnsaved } from "./lib/unsavedWork";
 import { tabSwitchAction, tabToShow } from "./lib/tabSwitch";
 import { useNotices } from "./lib/useNotices";
@@ -603,8 +604,11 @@ export default function App() {
       let store: Storage | null = null;
       try { store = localStorage; } catch { store = null; }
       if (fresh > 0 && desktopNoticesOn(store)) {
-        api.showDesktopNotification(fresh === 1 ? "1 new lot waiting for you" : `${fresh} new lots waiting for you`,
-          "Sent to your upload address. Open Needs you to look through them.").catch(() => {});
+        api.showDesktopNotification(
+          fresh === 1 ? "1 new lot waiting for you" : `${fresh} new lots waiting for you`,
+          "Sent to your upload address. Open Needs you to look through them.",
+          resolveNotificationSound("general"),
+        ).catch(() => {});
       }
     }).catch(() => {});
     refresh();

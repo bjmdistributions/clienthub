@@ -113,6 +113,9 @@ import {
   User as UserIcon,
   Plug,
   ChevronLeft,
+  Volume2,
+  Play,
+  RotateCcw,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -135,6 +138,15 @@ import { GoogleCloudGuide } from "./GoogleCloudGuide";
 import CrossDock from "./CrossDock";
 import { pushApi, type PushPrefs, type PushPrefsResponse } from "../lib/billsApi";
 import { DESKTOP_NOTIFY_KEY, PAY_TRACKER_KEY, desktopNoticesOn } from "../lib/notices";
+import {
+  DEFAULT_SOUND_BY_CATEGORY,
+  SOUND_CATEGORIES,
+  isSoundLabEmail,
+  readSoundOverrides,
+  writeSoundOverrides,
+  type SoundCategory,
+  type SoundOverrides,
+} from "../lib/notificationSounds";
 import { noticePrefsChanged } from "../lib/useNotices";
 import { AUTO_THEME_EVENT, autoThemeOn, darkAt } from "../lib/autoTheme";
 
@@ -1052,6 +1064,7 @@ function AccountTab() {
       <MyPlanCard />
       <DesktopNotificationsCard />
       <PhoneNotificationsCard />
+      {isSoundLabEmail(me.email) && <SoundLabCard />}
       <div className="hsep" />
       <Row title="Getting-started tour" sub="Walk through the main screens again.">
         <Button size="sm" onClick={() => window.dispatchEvent(new CustomEvent("replay-tour"))}>Replay the getting-started tour</Button>
@@ -1180,6 +1193,93 @@ function PhoneNotificationsCard() {
             ? "No phone is set up yet. Turn on notifications in the Ecliptr app on your iPhone."
             : `Sent to ${r.devices.length} ${r.devices.length === 1 ? "phone" : "phones"}: ${r.devices.map((d) => d.label || d.platform).join(", ")}.`}
       </p>
+    </SettingCard>
+  );
+}
+
+// Dev-only Sound Lab: strictly rendered for Jack & Ben's BJM Distributions emails (gated via isSoundLabEmail).
+// Lets them audition every notification sound category and test alternate variants locally on this computer.
+function SoundLabCard() {
+  const [overrides, setOverrides] = useState<SoundOverrides>(() => {
+    try { return readSoundOverrides(localStorage); } catch { return {}; }
+  });
+  const [playing, setPlaying] = useState<SoundCategory | null>(null);
+
+  const selectedFor = (cat: SoundCategory) => overrides[cat] ?? DEFAULT_SOUND_BY_CATEGORY[cat];
+
+  const preview = (cat: SoundCategory, soundId: string) => {
+    if (!soundId || soundId === "system" || soundId === "mute") return;
+    setPlaying(cat);
+    api.playNotificationSound(soundId).catch(() => {});
+    window.setTimeout(() => setPlaying((cur) => (cur === cat ? null : cur)), 450);
+  };
+
+  const pick = (cat: SoundCategory, soundId: string) => {
+    const next: SoundOverrides = { ...overrides };
+    if (soundId === DEFAULT_SOUND_BY_CATEGORY[cat]) delete next[cat];
+    else next[cat] = soundId;
+    setOverrides(next);
+    try { writeSoundOverrides(localStorage, next); } catch { /* storage blocked */ }
+    preview(cat, soundId);
+  };
+
+  const resetAll = () => {
+    setOverrides({});
+    try { writeSoundOverrides(localStorage, {}); } catch { /* storage blocked */ }
+    toast("Notification sounds reset to defaults.", "success");
+  };
+
+  const hasOverrides = Object.keys(overrides).length > 0;
+
+  return (
+    <SettingCard
+      icon={Volume2}
+      title="Notification Sound Lab (Dev)"
+      purpose="Internal experiment for Jack & Ben only (this computer). Preview and swap Ecliptr's notification sounds."
+      collapsible={false}
+    >
+      <div>
+        {SOUND_CATEGORIES.map((cat) => {
+          const current = selectedFor(cat.id);
+          const opt = cat.options.find((o) => o.id === current);
+          const canPlay = current !== "system" && current !== "mute";
+          return (
+            <Row key={cat.id} title={cat.label} sub={opt ? `${cat.description} — ${opt.hint}.` : cat.description}>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={`${cat.label} sound`}
+                  className={inpSm + " w-auto min-w-[200px]"}
+                  value={current}
+                  onChange={(e) => pick(cat.id, e.target.value)}
+                >
+                  {cat.options.map((o) => (
+                    <option key={o.id} value={o.id}>{o.label}</option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="soft"
+                  disabled={!canPlay}
+                  onClick={() => preview(cat.id, current)}
+                  title={canPlay ? "Play sound preview" : "Uses OS default sound"}
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {playing === cat.id ? "Playing…" : "Play"}
+                </Button>
+              </div>
+            </Row>
+          );
+        })}
+      </div>
+      {hasOverrides && (
+        <div className="flex items-center justify-between gap-2 pt-3 mt-2 border-t border-border">
+          <span className="text-[12px] text-muted">Using custom Sound Lab picks on this computer.</span>
+          <Button size="sm" variant="soft" onClick={resetAll}>
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset defaults
+          </Button>
+        </div>
+      )}
     </SettingCard>
   );
 }

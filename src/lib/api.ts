@@ -5513,9 +5513,20 @@ export const api = {
   unackLeadNotification: (id: string) => safe(invoke<void>("unack_lead_notification", { id })),
   ackLeadNotification: (id: string) => safe(invoke<void>("ack_lead_notification", { id })),
   /** R-460: one operating-system notification. The caller decides what is new and whether they are switched on. */
-  showDesktopNotification: (title: string, body: string, chime = false) => safe(invoke<void>("show_desktop_notification", { title, body, chime })),
+  showDesktopNotification: (title: string, body: string, chimeOrSound: boolean | string = false) => {
+    const chime = typeof chimeOrSound === "boolean" ? chimeOrSound : false;
+    const sound = typeof chimeOrSound === "string" ? chimeOrSound : undefined;
+    return safe(invoke<void>("show_desktop_notification", { title, body, chime, sound }));
+  },
   /** R-496: the money chime now, with no pop-up (the person who completes a deal hears it at once). */
-  playMoneyChime: () => safe(invoke<void>("play_money_chime")),
+  playMoneyChime: (sound?: string) =>
+    sound && sound !== "system" && sound !== "mute"
+      ? safe(invoke<void>("play_notification_sound", { sound }))
+      : sound === "system" || sound === "mute"
+        ? Promise.resolve()
+        : safe(invoke<void>("play_money_chime")),
+  /** Play a specific allowlisted bundled notification sound immediately (Sound Lab preview & custom chimes). */
+  playNotificationSound: (sound: string) => safe(invoke<void>("play_notification_sound", { sound })),
   listLeadClicks: (since?: string) => safe(invoke<LeadClick[]>("list_lead_clicks", { since })),
   // Show packing (R-271/R-272) — buyer bins for Whatnot-style live shows.
   showPacking: {

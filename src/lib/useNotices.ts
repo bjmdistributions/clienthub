@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isUnavailable, type FreightBooking, type LeadNotification, type LogisticsCompletion, type Me } from "./api";
 import {
-  CHIMED_DEALS_KEY, canReadTeamNotices, canSeeTeamNotices, chimedHere, chimes, derivedKindsOf, desktopNoticesOn, leadNoticesOf, logisticsBellCount, mergeSeen, planDerived, planDone, planTeamRaise, readSeen, seenKey, switchOf, switchOn, teamNoticesOf, writeSeen,
+  CHIMED_DEALS_KEY, canReadTeamNotices, canSeeTeamNotices, chimedHere, derivedKindsOf, desktopNoticesOn, leadNoticesOf, logisticsBellCount, mergeSeen, planDerived, planDone, planTeamRaise, readSeen, seenKey, switchOf, switchOn, teamNoticesOf, writeSeen,
 } from "./notices";
+import { resolveNotificationSound, setSoundUserEmail, soundCategoryForNotice } from "./notificationSounds";
 import { pushApi } from "./billsApi";
 import { isAdmin, isLogisticsOnly } from "./permissions";
 import { routeLabel } from "../components/LogisticsBookingForm";
@@ -22,9 +23,9 @@ const store = (): Storage | null => { try { return window.localStorage; } catch 
 
 /** Raise one alert per item through the operating system, unless the person switched them off on this
  *  device. A failure to show one is never worth interrupting the poll for. */
-function raise(items: { title: string; body: string; chime?: boolean }[]) {
+function raise(items: { title: string; body: string; sound?: string }[]) {
   if (!desktopNoticesOn(store())) return;
-  for (const it of items) api.showDesktopNotification(it.title, it.body, !!it.chime).catch(() => {});
+  for (const it of items) api.showDesktopNotification(it.title, it.body, it.sound ?? resolveNotificationSound("general")).catch(() => {});
 }
 
 /** R-492: the person's switches (Settings, Notifications), read at most every five minutes. The same ones decide
@@ -76,6 +77,7 @@ export function useNotices(me: Me | null | undefined): NoticeState {
   const derivedSeen = useRef<string[] | null | undefined>(undefined);
   // A new account on this device starts from its own stored sets.
   useEffect(() => { teamSeen.current = undefined; derivedSeen.current = undefined; }, [userId]);
+  useEffect(() => { setSoundUserEmail(me?.email); }, [me?.email]);
 
   const refreshTeam = useCallback(async () => {
     if (!teamOn) return;
@@ -98,7 +100,7 @@ export function useNotices(me: Me | null | undefined): NoticeState {
     const chimed = readSeen(store(), CHIMED_DEALS_KEY);
     raise(plan.raise
       .filter((n) => switchOn(prefs, switchOf(n.kind)) && !chimedHere(n, chimed))
-      .map((n) => ({ title: n.title, body: n.body, chime: chimes(n) })));
+      .map((n) => ({ title: n.title, body: n.body, sound: resolveNotificationSound(soundCategoryForNotice(n)) })));
   }, [teamOn, canRead, userId, admin]);
 
   const refreshLogistics = useCallback(async () => {

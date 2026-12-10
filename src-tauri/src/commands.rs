@@ -11797,8 +11797,16 @@ pub fn clip_notice_text(s: &str, max: usize) -> String {
 /// R-460: raise one operating-system notification (a quote asked for, a carrier due, a bill overdue).
 /// The screen decides what is new and whether the person switched them off; this only shows it.
 /// R-496: `chime` plays the money chime with it (a completed deal, a wire or Zelle in).
+/// `sound` (optional) selects any allowlisted bundled WAV file (e.g. `ecliptr-money.wav`, `ecliptr-urgent.wav`,
+/// `ecliptr-message.wav`, `ecliptr-ping.wav`), or `"system"` / `"mute"` to skip playing a custom WAV.
 #[tauri::command]
-pub fn show_desktop_notification(app: tauri::AppHandle, title: String, body: String, chime: Option<bool>) -> Result<(), String> {
+pub fn show_desktop_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    chime: Option<bool>,
+    sound: Option<String>,
+) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
     let title = clip_notice_text(&title, 80);
     if title.is_empty() { return Err("A notification needs a title.".into()); }
@@ -11808,23 +11816,48 @@ pub fn show_desktop_notification(app: tauri::AppHandle, title: String, body: Str
         .body(clip_notice_text(&body, 240))
         .show()
         .map_err(|e| e.to_string())?;
-    if chime == Some(true) { money_chime(&app); }
+    if let Some(ref s) = sound {
+        if !s.is_empty() && s != "system" && s != "mute" {
+            play_bundled_sound(&app, s);
+        }
+    } else if chime == Some(true) {
+        play_bundled_sound(&app, "ecliptr-money.wav");
+    }
     Ok(())
 }
 
 /// R-496: play the money chime now, with no pop-up: the person who completes a deal hears it at once.
 #[tauri::command]
 pub fn play_money_chime(app: tauri::AppHandle) {
-    money_chime(&app);
+    play_bundled_sound(&app, "ecliptr-money.wav");
 }
 
-/// R-496: the money chime, `ecliptr-money.wav` (an original sound, bundled from src-tauri/assets). macOS plays it with
-/// the system's `afplay`; Windows with winmm's PlaySoundW, asynchronously. Best-effort: a missing file or player is
-/// silence, never an error, and nothing here waits for the sound to end.
-fn money_chime(app: &tauri::AppHandle) {
+/// Play a specific allowlisted bundled notification sound immediately (used for Sound Lab preview and deal-complete chime).
+#[tauri::command]
+pub fn play_notification_sound(app: tauri::AppHandle, sound: String) {
+    play_bundled_sound(&app, &sound);
+}
+
+const ALLOWED_NOTIFICATION_SOUNDS: &[&str] = &[
+    "ecliptr-money.wav",
+    "ecliptr-money-coin.wav",
+    "ecliptr-money-vault.wav",
+    "ecliptr-urgent.wav",
+    "ecliptr-urgent-sonar.wav",
+    "ecliptr-message.wav",
+    "ecliptr-message-tap.wav",
+    "ecliptr-ping.wav",
+    "ecliptr-ping-drop.wav",
+];
+
+/// Play one of Ecliptr's bundled WAV notification sounds from `src-tauri/assets`.
+/// macOS plays it with `/usr/bin/afplay`; Windows with winmm's `PlaySoundW`, asynchronously.
+/// Best-effort: an unknown name, missing file, or missing player is silence, never an error.
+fn play_bundled_sound(app: &tauri::AppHandle, name: &str) {
     use tauri::Manager;
+    if !ALLOWED_NOTIFICATION_SOUNDS.contains(&name) { return; }
     let Ok(dir) = app.path().resource_dir() else { return };
-    let file = dir.join("ecliptr-money.wav");
+    let file = dir.join(name);
     if !file.exists() { return; }
     #[cfg(target_os = "macos")]
     {
@@ -36168,7 +36201,14 @@ mod r701_timing {
     /// window stands still. Only these five, which open something in the system and never touch the database, may.
     #[test]
     fn no_command_that_reads_the_database_runs_on_the_windows_thread() {
-        let allowed = ["open_external", "show_desktop_notification", "play_money_chime", "docs_open_folder", "switch_workspace_restart"];
+        let allowed = [
+            "open_external",
+            "show_desktop_notification",
+            "play_money_chime",
+            "play_notification_sound",
+            "docs_open_folder",
+            "switch_workspace_restart",
+        ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bad = Vec::new();
         for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
@@ -36182,6 +36222,16 @@ mod r701_timing {
             }
         }
         assert!(bad.is_empty(), "write #[tauri::command(async)] on: {:?}", bad);
+    }
+
+    #[test]
+    fn bundled_notification_sounds_exist() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for name in ALLOWED_NOTIFICATION_SOUNDS {
+            let path = assets.join(name);
+            assert!(path.exists(), "missing bundled notification sound asset: {}", path.display());
+            assert!(std::fs::metadata(&path).unwrap().len() > 1000, "sound asset too small: {}", name);
+        }
     }
 
     #[test]

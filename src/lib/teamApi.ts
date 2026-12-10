@@ -8,6 +8,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { api, type Me } from "./api";
 import { desktopNoticesOn, readSeen, writeSeen } from "./notices";
+import { resolveNotificationSound } from "./notificationSounds";
 import { chatMimeOf } from "./teamChat";
 
 export interface TeamMember {
@@ -243,7 +244,9 @@ export function useTeamMessages(me: Me | null | undefined) {
       writeSeen(store(), key, plan.seen);
       if (!desktopNoticesOn(store())) return;
       // Oldest first, so they arrive in the order they were sent.
-      for (const m of [...plan.raise].reverse()) api.showDesktopNotification(m.from_name, m.body).catch(() => {});
+      for (const m of [...plan.raise].reverse()) {
+        api.showDesktopNotification(m.from_name, m.body, resolveNotificationSound("message")).catch(() => {});
+      }
     };
     read();
     const t = window.setInterval(read, POLL_MS);

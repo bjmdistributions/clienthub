@@ -33,6 +33,7 @@ import { loadNumber } from "../lib/logisticsLoad";
 import { OPEN_BUY_KEY } from "../lib/buyLoads";
 import { pipelineSplit } from "../lib/dealLane";
 import { SECTIONS as DEAL_SECTIONS, carrierHold, describeDeal, payFactsOf, type DealCtx, type DealDescription, type DealSection, type LineTone } from "../lib/dealSections";
+import { resolveNotificationSound } from "../lib/notificationSounds";
 import { useSessionMe } from "../lib/useSessionMe";
 import { noteChimedDeal } from "../lib/notices";
 import {
@@ -2592,7 +2593,7 @@ function PanelComplete({ flow, onReload }: { flow: DealFlow; onReload: () => voi
     let st: Storage | null = null;
     try { st = window.localStorage; } catch { /* storage blocked: the pop-up may chime once more later */ }
     noteChimedDeal(st, id);
-    api.playMoneyChime().catch(() => {});
+    api.playMoneyChime(resolveNotificationSound("money", st)).catch(() => {});
   };
 
   // Only sent when the gate is actually blocking — an override recorded on a deal
