@@ -569,9 +569,20 @@ pub async fn warehouse_stock() -> Result<Value, String> {
     };
     let mut boxes: Vec<StockBox> = Vec::new();
     let mut older: Vec<core::OlderStock> = Vec::new();
+    // R-784: each load's landed cost a unit (the screen shows it only to someone who may see payments), and the cash
+    // sales of the last 30 days, newest first.
+    let mut costs: Map<String, Value> = Map::new();
+    let mut sales: Vec<crate::warehouse_loads::CashSale> = Vec::new();
+    let since = (chrono::Local::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
     for (lid, buy) in load_ids {
         let Ok(l) = load(&conn, &lid) else { continue };
         let cs = cases(&conn, &lid)?;
+        if !buy.is_empty() {
+            if let Some(c) = landed_cost(&conn, &l, &cs) {
+                costs.insert(lid.clone(), json!(c));
+            }
+            sales.extend(crate::warehouse_loads::cash_sales(&conn, &lid)?.into_iter().filter(|s| s.sold_on >= since));
+        }
         if buy.is_empty() {
             let left = cc::stock(&l.lines, &cs, &outs(&conn, &lid)?).left;
             older.push(core::OlderStock { name: l.head.name.clone(), kind: "Delivery".into(), units: left });
@@ -604,7 +615,31 @@ pub async fn warehouse_stock() -> Result<Value, String> {
         }
     }
     let lots = stock_lots(&conn)?;
-    Ok(json!(core::stock(&boxes, &lots, older)))
+    let load_names: BTreeMap<String, String> = boxes.iter().map(|b| (b.load_id.clone(), b.load_name.clone())).collect();
+    let mut out = json!(core::stock(&boxes, &lots, older));
+    sales.sort_by(|a, b| b.sold_on.cmp(&a.sold_on).then(b.created_at.cmp(&a.created_at)));
+    // The category each Inventory product is filed under, by lot id.
+    let mut cats: Map<String, Value> = Map::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, COALESCE(category,'') FROM inventory WHERE details_json LIKE '%from_counts%' AND COALESCE(category,'') <> ''").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+        for (id, c) in rows.filter_map(|r| r.ok()) {
+            cats.insert(id, json!(c));
+        }
+    }
+    if let Some(m) = out.as_object_mut() {
+        m.insert("costs".into(), Value::Object(costs));
+        m.insert("categories".into(), Value::Object(cats));
+        m.insert(
+            "sales".into(),
+            Value::Array(sales.iter().map(|s| {
+                let mut v = json!(s);
+                v["load"] = json!(load_names.get(&s.load_id).cloned().unwrap_or_default());
+                v
+            }).collect()),
+        );
+    }
+    Ok(out)
 }
 
 /// The Inventory products made from a count, as Stock and the manifest read them.

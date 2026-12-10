@@ -76,7 +76,9 @@ const POLL_SECS: u64 = 20;
 /// updates after a load was received or the map cleared on the phone shows the same map.
 /// "21" is the same kind of pass for `warehouse_buys.sold_out_at` (R-715, a load marked sold out), so a desktop that
 /// updates after a load was marked sold out on the phone shows it sold out.
-const HEAL_GENERATION: &str = "21";
+/// "22" is the same kind of pass for `warehouse_load_outs.cash_total` and `sold_on` (R-784, a cash sale off a pallet),
+/// so a desktop that updates after a cash sale was made on the phone counts it on its load.
+const HEAL_GENERATION: &str = "22";
 /// Tables the current generation refreshes from the snapshot even when the counts agree, because
 /// it changed what a row CARRIES rather than which tables exist, so the count check in
 /// `auto_heal_if_behind` cannot see the gap. Only these tables are touched, never the whole
@@ -85,7 +87,7 @@ const HEAL_GENERATION: &str = "21";
 /// `warehouse_load_pallets`, whose new columns are written on the phone. Generation "15" (R-568) adds
 /// `warehouse_loads` (its `unit`); `warehouse_cases` gained `unmatched_json`. Empty for a generation that
 /// only widens the tables.
-const HEAL_REFRESH_TABLES: &[&str] = &["freight_bookings", "warehouse_cases", "warehouse_load_pallets", "warehouse_loads", "warehouse_buys", "warehouse_floors"];
+const HEAL_REFRESH_TABLES: &[&str] = &["freight_bookings", "warehouse_cases", "warehouse_load_pallets", "warehouse_loads", "warehouse_buys", "warehouse_floors", "warehouse_load_outs"];
 
 /// The user-data tables a device clones via /api/sync/snapshot and compares via
 /// /api/sync/counts. Must mirror the server's `SNAPSHOT_TABLES`. `staff_accounts`
@@ -3311,6 +3313,15 @@ mod r400_sync_tests {
 
     /// R-568: the company's barcodes restore like the manifests, and the two delivery tables that gained
     /// columns are refreshed so a box scanned on the phone shows what is waiting in it (generation 15).
+    /// R-784: a cash sale made on the phone is counted on its load by a desktop that updates after it (generation 22).
+    #[test]
+    fn r784_a_cash_sale_restores_its_cash_and_day() {
+        assert!(HEAL_GENERATION.parse::<u32>().unwrap() >= 22, "generation 22 refreshes warehouse_load_outs for cash_total and sold_on (R-784)");
+        assert!(HEAL_REFRESH_TABLES.contains(&"warehouse_load_outs"));
+        assert!(SNAPSHOT_TABLES.contains(&"warehouse_load_outs"));
+        assert!(crate::sync::is_synced_table("warehouse_load_outs"));
+    }
+
     /// R-715: a load marked sold out on the phone reads sold out on a desktop that updates after it (generation 21).
     #[test]
     fn r715_a_load_marked_sold_out_restores_its_mark() {

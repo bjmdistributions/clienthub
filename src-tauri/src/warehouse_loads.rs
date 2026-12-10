@@ -1252,6 +1252,136 @@ pub async fn undo_load_out(load_id: String, out_id: String) -> Result<LoadDetail
     detail(&conn, &load_id, false)
 }
 
+/// R-784: a cash sale off a pallet (Warehouse > Stock, Sell). An out with no invoice whose `sold_on` is the day of the
+/// sale; `cash` is what was taken, `buyer` the name typed ("" for a walk-in). Kept in Warehouse only: its load counts
+/// the units and the cash (`warehouse_buys::work_as`), and nothing is ever written to Financials.
+#[derive(Debug, Clone, Serialize)]
+pub struct CashSale {
+    pub id: String,
+    pub load_id: String,
+    pub units: i64,
+    pub cash: f64,
+    pub buyer: String,
+    pub sold_on: String,
+    pub created_at: String,
+    /// What was sold and the pallet it came off, read from the boxes it named ("" and 0 when they are gone).
+    pub what: String,
+    pub pallet: i64,
+}
+
+pub const CASH_REFERENCE: &str = "Cash sale";
+
+/// The live cash sales of one load, oldest first.
+pub(crate) fn cash_sales(conn: &rusqlite::Connection, load_id: &str) -> Result<Vec<CashSale>, String> {
+    let rows: Vec<(String, i64, f64, String, String, String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, COALESCE(pairs,0), COALESCE(cash_total,0), COALESCE(note,''), COALESCE(sold_on,''), COALESCE(takes_json,'[]'), created_at \
+                 FROM warehouse_load_outs WHERE load_id = ?1 AND COALESCE(undone,0) = 0 AND COALESCE(sold_on,'') <> '' AND COALESCE(invoice_id,'') = '' \
+                 ORDER BY created_at",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([load_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines = load(conn, load_id).map(|l| l.lines).unwrap_or_default();
+    let cs = cases(conn, load_id).unwrap_or_default();
+    Ok(rows
+        .into_iter()
+        .map(|(id, units, cash, buyer, sold_on, takes, created_at)| {
+            let takes: Vec<core::Take> = serde_json::from_str(&takes).unwrap_or_default();
+            let first = takes.first();
+            let what = first.and_then(|t| lines.iter().find(|l| l.id == t.line_id)).map(|l| l.style.clone()).unwrap_or_default();
+            let pallet = first.and_then(|t| cs.iter().find(|c| c.id == t.case_id)).map(|c| c.pallet).unwrap_or(0);
+            CashSale { id, load_id: load_id.to_string(), units, cash, buyer, sold_on, created_at, what, pallet }
+        })
+        .collect())
+}
+
+/// Whether the load this delivery is (its own buy, or the purchase it came in on) is marked sold out (R-715).
+fn load_sold_out(conn: &rusqlite::Connection, load_id: &str, buy_id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM warehouse_buys WHERE COALESCE(archived,0)=0 AND COALESCE(sold_out_at,'')<>'' AND (load_id=?1 OR id=?2))",
+        [load_id, buy_id],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
+/// R-784: sell `qty` off one pallet of a load for cash. `lines` are the load's lines the product is counted under on
+/// that pallet (Stock gives them); the units come only from that pallet's boxes. Answers with Warehouse > Stock as it
+/// stands after. The server's twin is `POST /api/warehouse/loads/:id/cash-sale`.
+#[tauri::command]
+pub async fn cash_sale(load_id: String, pallet: i64, lines: Vec<String>, qty: i64, cash: f64, buyer: Option<String>, day: String) -> Result<Value, String> {
+    {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let l = load(&conn, &load_id)?;
+        if l.head.archived {
+            return Err("This load was removed. Bring it back first.".into());
+        }
+        if load_sold_out(&conn, &load_id, &l.head.buy_id) {
+            return Err(crate::buy_core::SOLD_OUT_CLOSED.into());
+        }
+        if qty <= 0 || qty > 1_000_000 {
+            return Err("Enter how many were sold, as a whole number above 0.".into());
+        }
+        if !cash.is_finite() || !(0.0..=100_000_000.0).contains(&cash) {
+            return Err("Enter the cash taken as an amount, 0 or more.".into());
+        }
+        let day = day.trim();
+        if day.len() != 10 || chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+            return Err("Enter the day of the sale as a day.".into());
+        }
+        if day > chrono::Local::now().format("%Y-%m-%d").to_string().as_str() {
+            return Err("The day of the sale cannot be after today.".into());
+        }
+        let left = core::cases_left(&l.lines, &cases(&conn, &load_id)?, &outs(&conn, &load_id)?);
+        let taken = core::take_on_pallet(&left, pallet, &lines, qty).map_err(|held| format!("Pallet {pallet} holds {held} of that now, so {qty} cannot come off it."))?;
+        let t = now();
+        let mut cols = Map::new();
+        cols.insert("load_id".into(), json!(load_id));
+        cols.insert("invoice_id".into(), json!(""));
+        cols.insert("reference".into(), json!(CASH_REFERENCE));
+        cols.insert("note".into(), json!(buyer.unwrap_or_default().trim().chars().take(120).collect::<String>()));
+        cols.insert("pairs".into(), json!(qty));
+        cols.insert("cost_total".into(), json!(core::takes_cost(&l.lines, &taken)));
+        cols.insert("takes_json".into(), json_str(&taken));
+        cols.insert("undone".into(), json!(0));
+        cols.insert("undone_at".into(), json!(""));
+        cols.insert("cash_total".into(), json!((cash * 100.0).round() / 100.0));
+        cols.insert("sold_on".into(), json!(day));
+        cols.insert("created_at".into(), json!(t));
+        cols.insert("updated_at".into(), json!(t));
+        write(&conn, OUTS, &uuid::Uuid::new_v4().to_string(), cols, true)?;
+    }
+    crate::count_import::warehouse_stock().await
+}
+
+/// R-784: undo a cash sale: its units are on the pallet again and its cash is off the load. A set-once flag, like Put
+/// back. The server's twin is `POST /api/warehouse/loads/:id/cash-sale/:out_id/undo`.
+#[tauri::command]
+pub async fn undo_cash_sale(load_id: String, out_id: String) -> Result<Value, String> {
+    {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let l = load(&conn, &load_id)?;
+        if load_sold_out(&conn, &load_id, &l.head.buy_id) {
+            return Err(crate::buy_core::SOLD_OUT_CLOSED.into());
+        }
+        if cash_sales(&conn, &load_id)?.iter().any(|s| s.id == out_id) {
+            let t = now();
+            let mut cols = Map::new();
+            cols.insert("undone".into(), json!(1));
+            cols.insert("undone_at".into(), json!(t));
+            cols.insert("updated_at".into(), json!(t));
+            write(&conn, OUTS, &out_id, cols, false)?;
+        }
+    }
+    crate::count_import::warehouse_stock().await
+}
+
 /// Where a new pallet is to stand on a floor plan (R-550).
 #[derive(Debug, Deserialize)]
 pub struct Place {

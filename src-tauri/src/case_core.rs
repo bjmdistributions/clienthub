@@ -2601,6 +2601,31 @@ pub fn cases_left(lines: &[LoadLine], cases: &[Case], outs: &[Out]) -> Vec<Case>
         .collect()
 }
 
+/// R-784: a sale off one pallet he named. `left` is `cases_left`; the units come from that pallet's boxes holding any
+/// of `line_ids`, boxes by number then its loose items, each take naming its box. Err with what the pallet holds of
+/// them when that is fewer than `qty`, so nothing is ever taken from a pallet he did not name.
+pub fn take_on_pallet(left: &[Case], pallet: i64, line_ids: &[String], qty: i64) -> Result<Vec<Take>, i64> {
+    let mut on: Vec<&Case> = left.iter().filter(|c| c.pallet == pallet).collect();
+    on.sort_by_key(|c| box_key(c));
+    let mut rest = qty.max(0);
+    let mut held = 0;
+    let mut out: Vec<Take> = Vec::new();
+    for c in on {
+        for x in c.contents.iter().filter(|x| x.pairs > 0 && line_ids.contains(&x.line_id)) {
+            held += x.pairs;
+            let n = rest.min(x.pairs);
+            if n > 0 {
+                out.push(Take { line_id: x.line_id.clone(), size: x.size.clone(), pairs: n, case_id: c.id.clone() });
+                rest -= n;
+            }
+        }
+    }
+    if rest > 0 || qty <= 0 {
+        return Err(held);
+    }
+    Ok(out)
+}
+
 /// One box (or a pallet's loose items) on a pick list, and what to take from it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PickBox {
@@ -3257,6 +3282,27 @@ mod tests {
         assert_eq!((p1.cases, p1.filled, p1.pairs), (2, 1, 6));
         outs[0].undone = true;
         assert_eq!(cases_left(&lines, &cases, &outs), cases);
+    }
+
+    #[test]
+    fn r784_a_sale_off_a_named_pallet_takes_only_that_pallets_boxes() {
+        let (lines, cases, _) = yard();
+        let a = lines[0].id.clone();
+        let left = cases_left(&lines, &cases, &[]);
+        let on = |p: i64| -> i64 { left.iter().filter(|c| c.pallet == p).flat_map(|c| c.contents.iter()).filter(|x| x.line_id == a).map(|x| x.pairs).sum() };
+        let (p1, p2) = (on(1), on(2));
+        assert!(p1 > 1 && p2 > 0, "the yard holds the style on both pallets");
+        // All of pallet 1 and no more: every take names a box on pallet 1.
+        let taken = take_on_pallet(&left, 1, &[a.clone()], p1).unwrap();
+        assert_eq!(taken.iter().map(|t| t.pairs).sum::<i64>(), p1);
+        assert!(taken.iter().all(|t| cases.iter().any(|c| c.id == t.case_id && c.pallet == 1)));
+        // One more than the pallet holds is refused with what it holds, though pallet 2 has some.
+        assert_eq!(take_on_pallet(&left, 1, &[a.clone()], p1 + 1), Err(p1));
+        assert_eq!(take_on_pallet(&left, 1, &[a.clone()], 0), Err(p1));
+        // Once taken, pallet 1 holds none of it and pallet 2 is untouched.
+        let after = cases_left(&lines, &cases, &[sold_t("cash", taken)]);
+        let on_after = |p: i64| -> i64 { after.iter().filter(|c| c.pallet == p).flat_map(|c| c.contents.iter()).filter(|x| x.line_id == a).map(|x| x.pairs).sum() };
+        assert_eq!((on_after(1), on_after(2)), (0, p2));
     }
 
     #[test]
