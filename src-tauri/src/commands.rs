@@ -22568,7 +22568,11 @@ pub async fn plaid_sync() -> Result<Value, String> {
     let (my_accounts, fed) = {
         let conn = pool().get().map_err(|e| e.to_string())?;
         let mine = crate::bank_feed::my_accounts(&conn);
-        let fed = crate::bank_feed::decide_all(&conn, &mine, pulled_ok || !crate::netsync::is_enabled());
+        // R-779: an account this computer has seen a payment on that the books still lack (after the pull above,
+        // so one the feeding computer brought in is already off the list) is taken over once that payment has
+        // waited two hours, or the feeding computer has been silent two hours, not a day.
+        let waiting = crate::bank_waiting::hours_by_account(&crate::bank_waiting::refresh(&conn, Vec::new(), &Default::default()), &Utc::now());
+        let fed = crate::bank_feed::decide_all(&conn, &mine, pulled_ok || !crate::netsync::is_enabled(), &waiting);
         (mine, fed)
     };
     // Plaid account id -> the account key it belongs to, for the skip below.
@@ -22576,6 +22580,9 @@ pub async fn plaid_sync() -> Result<Value, String> {
         .map(|a| (a.plaid_id.clone(), a.key.clone())).collect();
     let standby_account = |plaid_id: &str| key_of_plaid.get(plaid_id).is_some_and(|k| !fed.keys.contains(k));
     let mut standby = 0i64; // transactions skipped because another computer feeds their account
+    // R-779: what was skipped, remembered until the books hold it, and every id the bank withdrew this pull.
+    let mut left_to_feeder: Vec<crate::bank_waiting::Waiting> = Vec::new();
+    let mut withdrawn: std::collections::HashSet<String> = Default::default();
     let known_labels: Vec<String> = {
         let conn = pool().get().map_err(|e| e.to_string())?;
         let mut st = conn.prepare("SELECT DISTINCT account_id FROM bank_txn").map_err(|e| e.to_string())?;
@@ -22812,7 +22819,15 @@ pub async fn plaid_sync() -> Result<Value, String> {
                     }
                     let label = aliases.get(&raw_label).cloned().unwrap_or(raw_label);
                     // R-590: another computer feeds this account.
-                    if standby_account(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) { standby += 1; continue; }
+                    if standby_account(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) {
+                        standby += 1;
+                        // R-779: this computer saw it, so it keeps it in mind until the books hold it.
+                        let pa = t.get("account_id").and_then(|v| v.as_str()).unwrap_or("");
+                        if let (Some(key), false) = (key_of_plaid.get(pa), personal_of.contains_key(pa)) {
+                            left_to_feeder.push(crate::bank_waiting::from_plaid(t, &id, key, &label, &now));
+                        }
+                        continue;
+                    }
                     // R-660: a personal account's transaction goes to Personal, never into the books.
                     if let (Some(pk), Some((ak, pl))) = (personal_key.as_deref(), personal_of.get(t.get("account_id").and_then(|v| v.as_str()).unwrap_or(""))) {
                         match crate::personal::upsert_from_plaid(&conn, pk, ak, pl, t, &now) {
@@ -23204,7 +23219,16 @@ pub async fn plaid_sync() -> Result<Value, String> {
                     // The bank is describing a transaction we do not hold at all — the
                     // clearest possible statement that something was never loaded.
                     let Some((old_amount, reviewed)) = existing else {
-                        if standby_account(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) { standby += 1; continue; }
+                        if standby_account(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) {
+                            standby += 1;
+                            // R-779: the bank's newer figures for a transaction left to the feeding computer.
+                            if let Some(key) = key_of_plaid.get(acct_of_t) {
+                                let raw = label_of(acct_of_t);
+                                let label = aliases.get(&raw).cloned().unwrap_or(raw);
+                                left_to_feeder.push(crate::bank_waiting::from_plaid(t, &id, key, &label, &now));
+                            }
+                            continue;
+                        }
                         amend_unknown += 1;
                         // R-586: the bank describing a transaction the ledger never held is kept on the Not imported
                         // list with what the bank says, for Import, instead of being counted and dropped.
@@ -23322,6 +23346,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
                     let tid = r.get("transaction_id").and_then(|v| v.as_str()).unwrap_or("");
                     if tid.is_empty() { skipped_no_id.push("retraction: no id".to_string()); continue; }
                     let id = plaid_txn_id(tid);
+                    withdrawn.insert(id.clone()); // R-779
                     // R-660: the bank withdrew a personal transaction: its Personal row goes.
                     if !personal_keys.is_empty() && crate::personal::remove_from_plaid(&conn, &personal_keys, tid) { continue; }
                     // Nothing to retract. The settle above already retired it in this page,
@@ -23631,6 +23656,13 @@ pub async fn plaid_sync() -> Result<Value, String> {
         tokio::spawn(async { if let Err(e) = check_against_bank_run(true).await { tracing::warn!("check after feed takeover failed: {}", e); } });
     }
     if standby > 0 { tracing::info!("plaid_sync: {} transaction(s) left to the computer that feeds their account", standby); }
+    // R-779: what this computer saw and left to the feeding computer stays on its list until the books hold it.
+    if let Ok(c) = pool().get() {
+        let still = crate::bank_waiting::refresh(&c, left_to_feeder, &withdrawn);
+        if !still.is_empty() {
+            tracing::info!("plaid_sync: {} transaction(s) at the bank are not in the books yet; the computer that feeds their account has not brought them in", still.len());
+        }
+    }
     // R-587: Check against bank once a day. It waits for this pull's gate, so it starts the moment this pull ends.
     tokio::spawn(check_against_bank_if_due());
     record_plaid_pass(&results, &[
@@ -25211,8 +25243,15 @@ pub(crate) fn bank_balances_list(conn: &rusqlite::Connection) -> Vec<Value> {
     let fed = crate::bank_feed::fed_keys_readonly(conn, &mine);
     // R-701: the latest saved proof per account (bank_proof.rs), by the label its ledger rows carry.
     let proofs = crate::bank_proof::latest(conn);
-    let owners: std::collections::HashMap<String, String> = crate::bank_feed::report(conn, &mine).into_iter()
+    let feed_report = crate::bank_feed::report(conn, &mine);
+    let owners: std::collections::HashMap<String, String> = feed_report.iter()
         .filter_map(|o| Some((o.get("key")?.as_str()?.to_string(), o.get("owner_name")?.as_str()?.to_string()))).collect();
+    // R-779: when the computer that feeds an account last pulled it, and what this computer has seen at the bank
+    // that the books still lack.
+    let owner_pulls: std::collections::HashMap<String, String> = feed_report.iter()
+        .filter_map(|o| Some((o.get("key")?.as_str()?.to_string(), o.get("last_pull")?.as_str()?.to_string()))).collect();
+    let waiting = crate::bank_waiting::current(conn);
+    let now = Utc::now();
     let mut out: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let rows: Vec<(String, String, String)> = conn
@@ -25245,6 +25284,7 @@ pub(crate) fn bank_balances_list(conn: &rusqlite::Connection) -> Vec<Value> {
             let feed_key = crate::bank_feed::account_key(&institution, a);
             let here = fed.contains(&feed_key);
             let check = if here && (kind == "depository" || kind == "credit") { checks.get(&label).cloned() } else { None };
+            let (waiting_rows, waiting_count) = crate::bank_waiting::for_account(&waiting, &feed_key, &now);
             out.push(json!({
                 "key": key,
                 "institution": institution,
@@ -25261,6 +25301,12 @@ pub(crate) fn bank_balances_list(conn: &rusqlite::Connection) -> Vec<Value> {
                 "checked": check.as_ref().map(|c| seen_state.get(&label).and_then(|v| v.as_str()) == Some(c.2.as_str())),
                 // R-688: the computer that feeds and checks this account, when it is not this one.
                 "checked_on": if here { Value::Null } else { owners.get(&feed_key).filter(|n| !n.is_empty()).map(|n| json!(n)).unwrap_or(Value::Null) },
+                // R-779: when that computer last pulled the account from the bank.
+                "checked_on_at": if here { Value::Null } else { owner_pulls.get(&feed_key).map(|t| json!(t)).unwrap_or(Value::Null) },
+                // R-779: transactions a computer of his has seen at the bank that are not in the books yet (five at
+                // most, newest first), and how many there are. Shown on every screen; brought in within two hours.
+                "waiting": waiting_rows,
+                "waiting_count": waiting_count,
                 // R-659: the card's limit, and the bank link the account came through (for its logo and colour).
                 "limit": bal.and_then(|b| b.get("limit")).and_then(|v| v.as_f64()).map(r2),
                 "item": item,

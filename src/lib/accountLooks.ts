@@ -51,12 +51,14 @@ export function darkText(hex: string): boolean {
 //   unread     the bank could not be read for the account just now; it is tried again by itself
 //   connection the bank needs reconnecting, so nothing can be checked
 //   elsewhere  another of his computers feeds and checks this account
+//   notin      R-779: a computer of his has seen transactions at the bank that are not in the books yet. Said before
+//              anything else about the account: no "matches" or "checked on" may stand beside a payment that is missing.
 export type AccountCheck =
   | { kind: "none" } | { kind: "match" } | { kind: "checking" } | { kind: "waiting" } | { kind: "unread" } | { kind: "connection" }
-  | { kind: "answer"; count: number } | { kind: "elsewhere"; on: string };
+  | { kind: "answer"; count: number } | { kind: "elsewhere"; on: string } | { kind: "notin"; count: number };
 
 export function accountCheck(
-  a: { type: string; needs_fix?: boolean; drift: number | null; checked?: boolean | null; checked_on?: string | null },
+  a: { type: string; needs_fix?: boolean; drift: number | null; checked?: boolean | null; checked_on?: string | null; waiting_count?: number },
   /** How many transactions on this account are waiting on his answer. */
   todo: number,
   /** A check is running now. */
@@ -66,6 +68,7 @@ export function accountCheck(
 ): AccountCheck {
   if (a.type !== "depository" && a.type !== "credit") return { kind: "none" };
   if (a.needs_fix) return { kind: "connection" };
+  if ((a.waiting_count ?? 0) > 0) return { kind: "notin", count: a.waiting_count ?? 0 };
   if (a.drift == null) return a.checked_on ? { kind: "elsewhere", on: a.checked_on } : { kind: "none" };
   if (todo > 0) return { kind: "answer", count: todo };
   if (Math.abs(a.drift) < 0.005) return { kind: "match" };

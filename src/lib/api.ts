@@ -1176,6 +1176,12 @@ export interface BankBalance {
   checked?: boolean | null;
   /** R-688: the computer that feeds and checks this account, when it is not this one (then `drift` is null). */
   checked_on?: string | null;
+  /** R-779: when that computer last pulled the account from the bank. */
+  checked_on_at?: string | null;
+  /** R-779: transactions a computer of his has seen at the bank that are not in the books yet (five at most). */
+  waiting?: import("./bankWaiting").BankWaiting[];
+  /** R-779: how many of them there are in all. */
+  waiting_count?: number;
   /** R-701: the latest saved proof against the bank's own list, when this computer made one. */
   proof?: import("./bankProof").BankProof | null;
 }

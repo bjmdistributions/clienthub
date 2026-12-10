@@ -28,6 +28,8 @@ import NeedsYou, { useNeedsYou } from "./NeedsYou";
 import BooksStatus from "./BooksStatus";
 import MovedBookings from "./MovedBookings";
 import BankHealthStrip from "./BankHealthStrip";
+import WaitingAtBank from "./WaitingAtBank";
+import { waitingCount } from "../lib/bankWaiting";
 import AccountsView from "./AccountsView";
 import { accountCheck, needsALook } from "../lib/accountLooks";
 import { needsOnAccount } from "./NeedsYou";
@@ -891,7 +893,9 @@ export default function FinancialsView() {
     let un: (() => void) | undefined;
     let dead = false;
     listen("netsync-applied", () => { read(); }).then((u) => { if (dead) u(); else un = u; }).catch(() => {});
-    return () => { dead = true; un?.(); };
+    // R-779: and every five minutes, so a payment a background pull saw at the bank shows without a click.
+    const every = window.setInterval(read, 300_000);
+    return () => { dead = true; un?.(); window.clearInterval(every); };
   }, [txns]);
   // R-579: Check books. Loaded when the tab opens and after any change on the screen.
   const [checkBooks, setCheckBooks] = useState<CheckAccount[] | null>(null);
@@ -3784,6 +3788,15 @@ export default function FinancialsView() {
 
       {tab !== "cash" && tab !== "report" && (
       <div className="space-y-5">
+      {/* R-779: a payment one of his computers has seen at the bank that is not in the books yet, said where he looks
+          for it (To book and the Ledger), with who imports the account and what happens next. */}
+      {(tab === "tobook" || tab === "ledger") && acctList.some((a) => waitingCount(a) > 0) && (
+        <div className="rounded-xl ring-1 ring-line divide-y divide-line min-w-0">
+          {acctList.filter((a) => waitingCount(a) > 0).map((a) => (
+            <div key={a.key} className="px-3.5 py-3 min-w-0"><WaitingAtBank a={a} named /></div>
+          ))}
+        </div>
+      )}
       {/* To book — headline row: how much work waits, plus the daily controls. */}
       {tab === "tobook" && (
         // Renders nothing when no bank needs anything; over-booked rows (R-518 F7) can come from a statement too.

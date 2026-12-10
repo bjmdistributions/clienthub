@@ -8,6 +8,7 @@ mod account_looks;
 mod chart;
 mod bank_dedup;
 mod bank_feed;
+mod bank_waiting;
 mod personal;
 mod ein_lock;
 mod bank_flags;

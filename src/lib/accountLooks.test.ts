@@ -28,7 +28,11 @@ describe("R-678 account cards", () => {
     expect(accountCheck(a({ drift: -150, needs_fix: true }), 3, false, false)).toEqual({ kind: "connection" });
     expect(accountCheck(a({ drift: null, checked_on: "Mac" }), 0, false, false)).toEqual({ kind: "elsewhere", on: "Mac" });
     expect(accountCheck(a({ type: "loan", drift: null }), 0, false, false)).toEqual({ kind: "none" });
-    expect(["match", "checking", "waiting", "unread", "elsewhere", "none"].every((k) => !needsALook({ kind: k } as never))).toBe(true);
+    // R-779: a payment a computer of his saw at the bank is not in the books: said before "checked on" or "matches".
+    expect(accountCheck(a({ drift: null, checked_on: "Mac", waiting_count: 1 }), 0, false, false)).toEqual({ kind: "notin", count: 1 });
+    expect(accountCheck(a({ drift: 0, checked: true, waiting_count: 2 }), 0, false, true)).toEqual({ kind: "notin", count: 2 });
+    expect(accountCheck(a({ drift: null, needs_fix: true, waiting_count: 1 }), 0, false, false)).toEqual({ kind: "connection" });
+    expect(["match", "checking", "waiting", "unread", "elsewhere", "none", "notin"].every((k) => !needsALook({ kind: k } as never))).toBe(true);
     expect(needsALook({ kind: "answer", count: 1 }) && needsALook({ kind: "connection" })).toBe(true);
   });
 

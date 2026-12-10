@@ -8,6 +8,7 @@ import { accountCheck, AccountCheck, needsALook, CARD_CHIP, CARD_COLOURS, CARD_D
 import { toast } from "./Toast";
 import { Button } from "./ui";
 import StatusPill from "./StatusPill";
+import WaitingAtBank from "./WaitingAtBank";
 import AccountStatement from "./AccountStatement";
 import NeedsYou, { needsOnAccount, useNeedsYou } from "./NeedsYou";
 import { checkSentence } from "./BooksStatus";
@@ -198,6 +199,7 @@ function AccountRow({ a, look, check, onEdit, onFix, onStatement, children }: {
           {check.kind === "waiting" && <span className={quiet} title="Every transaction is checked and nothing is left to answer. The bank's own balance has not caught up with its list yet."><Check size={13} className="text-success" /> Checked, bank catching up</span>}
           {check.kind === "unread" && <span className={quiet} title="The bank could not be read for this account just now. It is checked again by itself after the next bank pull.">Not checked yet</span>}
           {check.kind === "elsewhere" && <span className={quiet} title={`Your ${check.on} feeds this account from the bank and checks it there`}>Checked on your {check.on}</span>}
+          {check.kind === "notin" && <StatusPill tone="warning" title="Seen at your bank by one of your computers and not in Ecliptr yet">{check.count} not in Ecliptr yet</StatusPill>}
           {onStatement && (
             <button onClick={onStatement} className="ui-link !text-[12.5px]" title="Every transaction with the balance after it, to hold against your bank">
               Statement
@@ -222,6 +224,8 @@ function AccountRow({ a, look, check, onEdit, onFix, onStatement, children }: {
           Every transaction on this account was checked against your bank. {check.count === 1 ? "This one needs" : `These ${check.count} need`} your answer; the rest match.
         </div>
       )}
+      {/* R-779: what is at the bank and not in the books yet, with who imports the account and what happens next. */}
+      {check.kind === "notin" && <div className="mt-2"><WaitingAtBank a={a} /></div>}
       {/* R-701: the saved proof against the bank's own list: to the cent and when, or the exact rows that do not match. */}
       {a.proof && check.kind !== "connection" && (
         <div className="mt-2 min-w-0">
