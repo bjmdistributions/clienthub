@@ -28,6 +28,8 @@ import {
   type StickyNoteSummary,
 } from "../lib/agentApi";
 import { toast } from "./Toast";
+import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
+import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
 
 type DrawerTab = "chat" | "journal" | "goals" | "calendar" | "providers";
 
@@ -113,6 +115,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Journal state
   const [journalScope, setJournalScope] = useState<"all" | "personal" | "company">("all");
@@ -323,6 +326,21 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     } finally {
       setSending(false);
     }
+  };
+
+  // R-775: a button under a reply. One that needs his words starts the message box instead of sending.
+  const pickAction = (a: EclipseAction) => {
+    if (a.send) {
+      sendMessage(a.send);
+      return;
+    }
+    setDraft(a.fill ?? "");
+    requestAnimationFrame(() => {
+      const box = composerRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
   };
 
   const handleResolveProposal = async (proposalId: string, approve: boolean) => {
@@ -699,8 +717,10 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   </div>
                 )}
 
-                {messages.map((m) => {
+                {messages.map((m, mi) => {
                   const isUser = m.role === "user";
+                  // R-775: a reply is drawn, not printed raw, and the commands the newest one names are buttons.
+                  const shown = isUser ? null : formatEclipse(m.content);
                   const msgProposals = proposals.filter((p) => p.message_id === m.id);
                   return (
                     <div
@@ -727,8 +747,12 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                             : "bg-surface-2 text-ink border border-line rounded-bl-sm"
                         }`}
                       >
-                        {m.content}
+                        {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
                       </div>
+
+                      {shown && mi === messages.length - 1 && (
+                        <EclipseActions actions={shown.actions} disabled={sending} onPick={pickAction} />
+                      )}
 
                       {!isUser && m.provider_used && (
                         <span className="text-[10px] text-faint px-1">{m.provider_used}</span>
@@ -796,6 +820,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 className="p-2.5 border-t border-line bg-surface flex items-end gap-2 flex-shrink-0"
               >
                 <textarea
+                  ref={composerRef}
                   rows={1}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
