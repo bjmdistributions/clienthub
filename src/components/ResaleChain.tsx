@@ -7,10 +7,10 @@
 // refund is owed, and Mark complete cancels what is still owed and closes the deals.
 //
 // The numbers come from `resale_core` (the same file on the desktop and the server); this only shows them.
-import { ArrowRight, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { api, Client, DealAllocation, DealFlow, ResaleChain, ResaleInfo, openDealFlow } from "../lib/api";
-import { fmtAmount, localDay, parseAmount } from "../lib/format";
+import { ArrowDown, ArrowRight, ChevronRight, RotateCcw, Undo2, X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, Client, DealAllocation, DealFlow, ResaleChain, ResaleChainLink, ResaleInfo } from "../lib/api";
+import { fmtAmount, localDay, parseAmount, primarySupplierLabel } from "../lib/format";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
 
@@ -18,7 +18,7 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 const fmtUnits = (n: number) => (Math.round(n * 100) / 100).toLocaleString("en-US");
 const errText = (e: unknown) => (typeof e === "string" ? e : (e as any)?.message || String(e));
 
-/** Ask Deal Flow to show the chain a deal is part of (DealFlowView listens). */
+/** Ask Deal Flow to jump to the inline chain a deal is part of (DealFlowView listens). */
 export function openResaleChain(dealFlowId: string) {
   window.dispatchEvent(new CustomEvent("open-resale-chain", { detail: dealFlowId }));
 }
@@ -27,7 +27,17 @@ export function openResell(dealFlowId: string) {
   window.dispatchEvent(new CustomEvent("open-resell", { detail: dealFlowId }));
 }
 
-function Shell({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+export type ChainReconFlags = {
+  has_financials?: boolean;
+  buyer_missing?: boolean;
+  supplier_missing?: boolean;
+  buyer_paid_paired?: boolean;
+  supplier_paid_paired?: boolean;
+};
+
+export type ChainJumpSection = "supplier" | "link" | "refund";
+
+function Shell({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
@@ -51,154 +61,294 @@ function Line({ label, note, value, tone, strong }: { label: string; note?: stri
   );
 }
 
-function statusPill(c: ResaleChain) {
-  if (c.status === "complete") return <StatusPill tone="success">Complete</StatusPill>;
-  if (c.status === "owed") return <StatusPill tone="warning">Open: {fmtAmount(c.totals.owed_left)} refund owed</StatusPill>;
-  return <StatusPill tone="neutral">Refunds paid, ready to complete</StatusPill>;
+function chainStatusPill(done: boolean, owed: number) {
+  if (done) return <StatusPill tone="success">Complete</StatusPill>;
+  if (owed > 0.005) return <StatusPill tone="warning">Open · {fmtAmount(owed)} refund owed</StatusPill>;
+  return <StatusPill tone="neutral">Ready to complete</StatusPill>;
 }
 
-// ── The chain ───────────────────────────────────────────────────────────────────────────────────
+type MoneyStep = {
+  key: string;
+  label: string;
+  sub?: string;
+  amount: number;
+  dir: "in" | "out" | "net";
+  status: string;
+  tone: "success" | "warning" | "danger" | "neutral";
+  onClick?: () => void;
+};
 
-export function ResaleChainView({ dealFlowId, onClose, onChanged }: { dealFlowId: string; onClose: () => void; onChanged: () => void }) {
-  const [c, setC] = useState<ResaleChain | null>(null);
+// ── Inline Resale Chain Group (combined with Deal Flow) ─────────────────────────────────────────
+
+export function ResaleChainGroup({
+  chain,
+  defaultOpen = true,
+  forceExpanded = false,
+  refreshKey = 0,
+  recon = {},
+  refundMap = {},
+  onReload,
+  onJumpDeal,
+  renderDeal,
+}: {
+  chain: DealFlow[];
+  defaultOpen?: boolean;
+  forceExpanded?: boolean;
+  refreshKey?: number;
+  recon?: Record<string, ChainReconFlags | undefined>;
+  refundMap?: Record<string, { refund_owed: number; refunded: number; remaining: number; done?: boolean } | undefined>;
+  onReload: () => void;
+  onJumpDeal: (dealId: string, section: ChainJumpSection) => void;
+  renderDeal: (flow: DealFlow, index: number, roleLabel: string) => ReactNode;
+}) {
+  const rootId = chain[0]?.id;
+  const [open, setOpen] = useState(defaultOpen);
+  const [data, setData] = useState<ResaleChain | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = () => api.resaleChain(dealFlowId).then(setC).catch((e) => setErr(errText(e)));
-  useEffect(() => { load(); }, [dealFlowId]);
+
+  useEffect(() => { if (forceExpanded) setOpen(true); }, [forceExpanded]);
+
+  const loadChain = () => {
+    if (!rootId) return;
+    api.resaleChain(rootId).then((res) => { setData(res); setErr(null); }).catch((e) => setErr(errText(e)));
+  };
+  useEffect(() => { loadChain(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [rootId, refreshKey]);
+
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setErr(null);
-    try { await fn(); await load(); onChanged(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+    try { await fn(); loadChain(); onReload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
 
-  if (!c) return <Shell title="Resale chain" onClose={onClose} wide><div className="text-[13px] text-muted">{err || "Adding up the deals…"}</div></Shell>;
-  const first = c.deals[0];
-  const leaves = c.deals.filter((d) => !c.links.some((l) => l.from_id === d.id));
-  const lastLink = [...c.links].sort((a, b) => a.at.localeCompare(b.at)).pop();
-  const t = c.totals;
-  const open = (inv: string | null, section = "supplier") => { if (inv) { onClose(); openDealFlow(inv, section); } };
+  const flowById = useMemo(() => new Map(chain.map((f) => [f.id, f])), [chain]);
+  const done = data ? data.status === "complete" : chain.every((f) => { try { return !!JSON.parse(f.metadata || "{}").resale_chain?.complete_at; } catch { return false; } });
+  const owed = data ? data.totals.owed_left : chain.reduce((s, f) => s + (refundMap[f.id]?.remaining ?? 0), 0);
+  const linksSorted = useMemo(() => [...(data?.links ?? [])].sort((a, b) => a.at.localeCompare(b.at)), [data]);
+  const lastLink = linksSorted[linksSorted.length - 1];
+  const leaves = useMemo(() => {
+    if (!data) return chain.length ? [chain[chain.length - 1].id] : [];
+    return data.deals.filter((d) => !data.links.some((l) => l.from_id === d.id)).map((d) => d.id);
+  }, [data, chain]);
+
+  const linkTo = (dealId: string): ResaleChainLink | undefined => data?.links.find((l) => l.to_id === dealId);
 
   const markComplete = () => {
-    const msg = t.owed_left > 0.005
-      ? `Mark the chain complete? ${fmtAmount(t.owed_left)} of refund is still owed. It will be cancelled: each refund counts as what you paid, and the earlier deal keeps the rest as revenue. Each deal not complete yet is completed.`
+    if (!rootId) return;
+    const msg = owed > 0.005
+      ? `Mark the chain complete? ${fmtAmount(owed)} of refund is still owed. It will be cancelled: each refund counts as what you paid, and the earlier deal keeps the rest as revenue. Each deal not complete yet is completed.`
       : "Mark the chain complete? Every refund is paid. Each deal not complete yet is completed.";
     if (!confirm(msg)) return;
     run(async () => {
-      const r = await api.completeResaleChain(dealFlowId);
+      const r = await api.completeResaleChain(rootId);
       toast(r.notes.length ? `Chain complete. ${r.notes.join(" ")}` : "Chain complete", r.notes.length ? "error" : "success");
     });
   };
+
   const undoLast = () => {
-    if (!lastLink) return;
-    const from = c.deals.find((d) => d.id === lastLink.from_id);
+    if (!lastLink || !data) return;
+    const from = data.deals.find((d) => d.id === lastLink.from_id);
     if (!confirm(`Undo the resale to ${lastLink.to_client || lastLink.to_invoice || "the other deal"}? The units and their ${fmtAmount(lastLink.amount)} of cost go back to ${from?.invoice_number || "the earlier deal"}${lastLink.refund ? `, and the ${fmtAmount(lastLink.refund)} refund it added comes off` : ""}. The new deal's invoice stays; archive it on its own if it is not needed.`)) return;
     run(async () => { await api.undoResoldCost(lastLink.from_id, lastLink.to_id, lastLink.at); toast("Resale undone"); });
   };
 
+  // Build the step-by-step money flow: Supplier -> Sales -> Refunds -> Net profit
+  const steps: MoneyStep[] = useMemo(() => {
+    if (!data) return [];
+    const out: MoneyStep[] = [];
+    const t = data.totals;
+    const rootFlow = flowById.get(data.deals[0]?.id);
+    const supName = rootFlow ? primarySupplierLabel(rootFlow.supplier_payments) : null;
+    const anySupMissing = data.deals.some((d) => recon[d.id]?.supplier_missing);
+    const anySupLinked = data.deals.some((d) => recon[d.id]?.supplier_paid_paired || (recon[d.id]?.has_financials && !recon[d.id]?.supplier_missing));
+    const supTargetId = data.deals.find((d) => recon[d.id]?.supplier_missing)?.id || data.deals[0]?.id;
+
+    // 1. Supplier cost (counted once)
+    out.push({
+      key: "supplier",
+      label: supName ? `Supplier · ${supName}` : "Supplier cost",
+      sub: data.checks.units_start > 0 ? `${fmtUnits(data.checks.units_start)} units` : undefined,
+      amount: t.cost,
+      dir: "out",
+      status: t.cost <= 0.005 ? "Needs cost" : anySupMissing ? "Not linked" : anySupLinked ? "Linked" : "Entered",
+      tone: t.cost <= 0.005 || anySupMissing ? "warning" : anySupLinked ? "success" : "neutral",
+      onClick: supTargetId ? () => onJumpDeal(supTargetId, t.cost <= 0.005 ? "supplier" : "link") : undefined,
+    });
+
+    // 2. Each sale in the chain
+    data.deals.forEach((d, idx) => {
+      const f = flowById.get(d.id);
+      const rc = recon[d.id];
+      const buyerLinked = !!rc?.buyer_paid_paired || (!!rc?.has_financials && !rc?.buyer_missing);
+      const buyerMarkedPaid = f ? (f.stage === "payment_received" || f.stage === "supplier_paid" || f.stage === "complete" || (f.payment_received_amount ?? 0) > 0.005) : d.stage === "complete";
+      const status = buyerLinked ? "Paid · linked" : buyerMarkedPaid ? (rc?.buyer_missing ? "Paid · not linked" : "Paid") : "Unpaid";
+      const tone: MoneyStep["tone"] = buyerLinked ? "success" : buyerMarkedPaid && !rc?.buyer_missing ? "success" : "warning";
+      out.push({
+        key: `sale-${d.id}`,
+        label: `${idx + 1}. ${d.client_name || d.invoice_number}`,
+        sub: `${d.invoice_number}${d.units > 0 ? ` · ${fmtUnits(d.units)}u` : ""}`,
+        amount: d.sale,
+        dir: "in",
+        status,
+        tone,
+        onClick: () => onJumpDeal(d.id, "link"),
+      });
+    });
+
+    // 3. Refunds out
+    data.deals.filter((d) => d.refund > 0.005 || d.owed_cancelled > 0.005).forEach((d) => {
+      const status = d.owed_left > 0.005
+        ? `${fmtAmount(d.refunded)} paid · ${fmtAmount(d.owed_left)} owed`
+        : d.owed_cancelled > 0.005
+          ? `${fmtAmount(d.refunded)} paid · ${fmtAmount(d.owed_cancelled)} cancelled`
+          : "Paid";
+      out.push({
+        key: `refund-${d.id}`,
+        label: `Refund → ${d.client_name || d.invoice_number}`,
+        sub: d.invoice_number,
+        amount: d.refund,
+        dir: "out",
+        status,
+        tone: d.owed_left > 0.005 ? "warning" : "success",
+        onClick: () => onJumpDeal(d.id, "refund"),
+      });
+    });
+
+    // 4. Net profit
+    out.push({
+      key: "net",
+      label: "Chain profit",
+      sub: `vs ${fmtAmount(t.first_alone)} first sale`,
+      amount: t.profit,
+      dir: "net",
+      status: done ? "Final" : "Projected",
+      tone: t.profit >= 0 ? "success" : "danger",
+    });
+
+    return out;
+  }, [data, flowById, recon, done, onJumpDeal]);
+
+  const routeTitle = chain.map((f) => f.client_name || f.invoice_number || "Deal").join(" → ");
+
   return (
-    <Shell title={`Resale chain from ${first?.invoice_number || "this deal"}, ${fmtUnits(c.checks.units_start)} units`} onClose={onClose} wide>
-      <div className="flex flex-wrap items-center gap-2 mb-1">
-        {statusPill(c)}
-        <span className="text-[12.5px] text-muted flex-1 basis-60">The cost follows the units from deal to deal. Each resale moved its units' cost to the new deal, so the goods are costed once.</span>
+    <div id={`resale-chain-${rootId}`} className="rounded-2xl border border-line bg-surface-2/40 mb-3 last:mb-0 overflow-hidden">
+      {/* Chain Header */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3 bg-surface border-b border-line">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+          className="flex items-center gap-2 min-w-0 flex-1 basis-52 text-left">
+          <ChevronRight size={16} className={`flex-shrink-0 text-muted transition-transform duration-200 ${open ? "rotate-90" : ""}`} />
+          <span className="text-[14px] font-semibold text-ink truncate">{routeTitle}</span>
+          <span className="text-[12px] text-muted flex-shrink-0">· {chain.length} deals</span>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {chainStatusPill(done, owed)}
+          {data && (
+            <span className={`text-[13px] font-semibold tabular-nums whitespace-nowrap ${data.totals.profit >= 0 ? "text-success-ink" : "text-danger-ink"}`}
+              title="Net profit across the whole chain">
+              {data.totals.profit < 0 ? "−" : "+"}{fmtAmount(Math.abs(data.totals.profit))}
+            </span>
+          )}
+          {!done && lastLink && (
+            <button type="button" onClick={undoLast} disabled={busy}
+              className="ui-btn ui-btn-sm !border-transparent text-muted hover:text-ink" title="Undo the most recent resale in this chain">
+              <Undo2 size={13} /> Undo resale
+            </button>
+          )}
+          {done ? (
+            <button type="button" onClick={() => run(async () => { await api.reopenResaleChain(rootId); toast("Chain reopened"); })} disabled={busy}
+              className="ui-btn ui-btn-sm">
+              Reopen
+            </button>
+          ) : (
+            <button type="button" onClick={markComplete} disabled={busy || chain.length < 2}
+              className="ui-btn ui-btn-sm ui-btn-ink">
+              Mark chain complete
+            </button>
+          )}
+        </div>
       </div>
 
-      <h3 className="text-[14px] font-medium text-ink mt-5 mb-2">The deals in order</h3>
-      <div className="flex gap-0 overflow-x-auto pb-1">
-        {c.deals.map((d, i) => {
-          const link = c.links.find((l) => l.to_id === d.id);
-          return (
-            <div key={d.id} className="flex flex-shrink-0">
-              {i > 0 && (
-                <div className="w-20 flex flex-col items-center pt-7 text-[11.5px] text-muted text-center">
-                  <ArrowRight size={16} />
-                  {link?.units != null ? `${fmtUnits(link.units)} units resold` : "resold"}
-                  {d.from_invoice && c.deals[i - 1]?.id !== d.from_id && <span>from {d.from_invoice}</span>}
-                </div>
-              )}
-              <div className="w-[260px] pr-2">
-                <div className="text-[14px] font-medium text-ink truncate">{d.client_name || "Unknown"}</div>
-                <div className="text-[12.5px] text-muted mb-2">{d.invoice_number} · {i === 0 ? "first sale" : `resale ${i}`}{d.stage === "complete" ? " · completed" : ""}</div>
-                <Line label={`Sold ${fmtUnits(d.units)} units`} value={d.sale} />
-                {(d.refund > 0.005 || d.owed_cancelled > 0.005) && (
-                  <Line label={d.units_away > 0 ? `Refund for ${fmtUnits(d.units_away)} resold` : "Refund"} tone="neg" value={-d.refund}
-                    note={d.owed_cancelled > 0.005 ? `${fmtAmount(d.refunded)} paid, ${fmtAmount(d.owed_cancelled)} cancelled at complete`
-                      : `${fmtAmount(d.refunded)} paid${d.owed_left > 0.005 ? `, ${fmtAmount(d.owed_left)} still owed` : ""}`} />
-                )}
-                <Line label={`Cost of ${fmtUnits(d.units_kept)} units kept`} tone="neg" value={-d.cost}
-                  note={d.units_away > 0 ? `${fmtUnits(d.units_away)} units' cost moved on` : d.units_in > 0 ? `came from ${d.from_invoice}` : undefined} />
-                <Line label="Profit" value={d.profit} strong />
-                <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12.5px]">
-                  <button onClick={() => open(d.invoice_number)} className="text-accent hover:text-ink">Open deal</button>
-                  {d.owed_left > 0.005 && <button onClick={() => open(d.invoice_number, "refund")} className="text-accent hover:text-ink">Link the refund payment</button>}
-                  {c.status !== "complete" && leaves.some((x) => x.id === d.id) && <button onClick={() => { onClose(); openResell(d.id); }} className="text-accent hover:text-ink">Resell to another client</button>}
-                  {c.status !== "complete" && lastLink && lastLink.to_id === d.id && <button onClick={undoLast} disabled={busy} className="text-accent hover:text-ink">Undo this resale</button>}
-                </div>
-              </div>
+      {open && (
+        <div className="p-3 space-y-3">
+          {/* Step-by-step Money Flow Strip */}
+          {steps.length > 0 ? (
+            <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
+              {steps.map((s, i) => {
+                const amtColor = s.dir === "in" ? "text-success-ink"
+                  : s.dir === "out" ? "text-danger-ink"
+                  : s.amount >= 0 ? "text-success-ink" : "text-danger-ink";
+                const statusColor = s.tone === "success" ? "text-success-ink"
+                  : s.tone === "warning" ? "text-warning-ink"
+                  : s.tone === "danger" ? "text-danger-ink" : "text-muted";
+                const prefix = s.dir === "in" ? "+" : s.dir === "out" ? "−" : s.amount < 0 ? "−" : "+";
+                const body = (
+                  <>
+                    <div className="text-[11.5px] font-medium text-ink-2 truncate">{s.label}</div>
+                    <div className={`text-[14px] font-semibold tabular-nums mt-0.5 ${amtColor}`}>
+                      {prefix}{fmtAmount(Math.abs(s.amount))}
+                    </div>
+                    <div className={`text-[11px] truncate mt-0.5 ${statusColor}`}>{s.status}</div>
+                    {s.sub && <div className="text-[10.5px] text-muted truncate">{s.sub}</div>}
+                  </>
+                );
+                return (
+                  <div key={s.key} className="flex items-center gap-1.5 flex-shrink-0">
+                    {i > 0 && <ArrowRight size={13} className="text-faint flex-shrink-0" />}
+                    {s.onClick ? (
+                      <button type="button" onClick={s.onClick}
+                        title="Open this step on its deal card"
+                        className="text-left rounded-xl border border-line bg-surface hover:bg-surface-2 hover:border-line-3 transition-colors duration-150 px-3 py-2 min-w-[148px] max-w-[200px]">
+                        {body}
+                      </button>
+                    ) : (
+                      <div className="rounded-xl border border-line bg-surface px-3 py-2 min-w-[148px] max-w-[200px]">
+                        {body}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
-      </div>
+          ) : err ? (
+            <div className="text-[12.5px] text-danger-ink px-1">{err}</div>
+          ) : (
+            <div className="h-[72px] rounded-xl bg-surface animate-pulse border border-line" />
+          )}
 
-      <h3 className="text-[14px] font-medium text-ink mt-6 mb-1">All deals together</h3>
-      <Line label="Every sale" note={c.deals.map((d) => fmtAmount(d.sale)).join(" + ")} value={t.sale} />
-      <Line label="Refunds" tone="neg" value={-t.refund}
-        note={t.owed_cancelled > 0.005 ? `${fmtAmount(t.refunded)} paid, ${fmtAmount(t.owed_cancelled)} cancelled when marked complete`
-          : `${fmtAmount(t.refunded)} paid${t.owed_left > 0.005 ? `, ${fmtAmount(t.owed_left)} still owed` : ""}`} />
-      <Line label="Cost, counted once" tone="neg" value={-t.cost} note={`Every deal's cost; the goods themselves cost ${fmtAmount(t.goods_at_start)} for ${fmtUnits(c.checks.units_start)} units`} />
-      <Line label="Profit on the whole chain" value={t.profit} strong note={c.status === "complete" ? undefined : "Expected until the refunds are paid or you mark it complete"} />
-      <Line label="Compared with the first sale alone" value={t.vs_first_alone}
-        note={`${first?.invoice_number}: ${fmtAmount(first?.sale ?? 0)} less ${fmtAmount(t.goods_at_start)} of goods is ${fmtAmount(t.first_alone)}`} />
-
-      <div className="mt-3 space-y-1.5 text-[13px]">
-        <Check ok={c.checks.adds_up} title={c.checks.adds_up ? "Adds up" : "Does not add up"}
-          text={`Each deal's profit, ${c.deals.map((d) => fmtAmount(d.profit)).join(" + ")} = ${fmtAmount(c.checks.profit_sum)}, against the chain's ${fmtAmount(t.profit)}.`} />
-        <Check ok={c.checks.units_ok} title={c.checks.units_ok ? "Every unit accounted for" : c.checks.units_known ? "Units do not match" : "Units not recorded"}
-          text={c.checks.units_known
-            ? `${c.deals.map((d) => `${fmtUnits(d.units_kept)} with ${d.client_name || d.invoice_number}`).join(", ")} = ${fmtUnits(c.checks.units_end)} of ${fmtUnits(c.checks.units_start)}.${c.checks.units_ok ? "" : " A resale's invoice may carry more or fewer units than were resold to it; check its rows."}`
-            : "A resale made before this view recorded a cost, not units, so the units cannot be checked."} />
-        <Check ok={c.checks.cost_once} title={c.checks.cost_once ? "Cost counted once" : "A cost move is missing a half"}
-          text={c.checks.cost_once ? "Every resale's cost is off the earlier deal and on the new one, the same amount."
-            : `${c.checks.cost_issues.map((x) => `${x.from_invoice} to ${x.to_invoice || "another deal"}`).join(", ")}: one side of the moved cost is gone. Undo that resale and make it again.`} />
-      </div>
-
-      <h3 className="text-[14px] font-medium text-ink mt-6 mb-1">Where the money went</h3>
-      <ul className="m-0 pl-5 text-[13px] text-ink-2 space-y-1">
-        {first && <li>{first.client_name || first.invoice_number} paid {fmtAmount(first.sale)} for {fmtUnits(first.units)} units.</li>}
-        {[...c.links].sort((a, b) => a.at.localeCompare(b.at)).map((l) => {
-          const a = c.deals.find((d) => d.id === l.from_id)!;
-          const b = c.deals.find((d) => d.id === l.to_id);
-          const who = a.client_name || a.invoice_number;
-          const agreed = l.refund ?? 0;
-          return (
-            <li key={l.at}>
-              {b?.client_name || l.to_invoice} paid {fmtAmount(b?.sale ?? 0)}{l.units != null ? ` for ${fmtUnits(l.units)} units` : ""}.
-              {agreed > 0.005 ? ` You agreed to pay ${who} back ${fmtAmount(agreed)} for them` : ` No refund to ${who} was added for them`}
-              {agreed > 0.005 && b ? (agreed > b.sale + 0.005 ? `, ${fmtAmount(r2(agreed - b.sale))} more than ${b.client_name || "the new client"} paid, out of your pocket.` : agreed < b.sale - 0.005 ? `, ${fmtAmount(r2(b.sale - agreed))} less than ${b.client_name || "the new client"} paid.` : ", the same as the new client paid.") : "."}
-            </li>
-          );
-        })}
-        {c.deals.filter((d) => d.refund > 0.005 || d.owed_cancelled > 0.005).map((d) => (
-          <li key={`r-${d.id}`}>
-            {fmtAmount(d.refunded)} has gone back to {d.client_name || d.invoice_number}
-            {d.owed_left > 0.005 ? `; ${fmtAmount(d.owed_left)} is still owed.` : d.owed_cancelled > 0.005 ? `; ${fmtAmount(d.owed_cancelled)} was cancelled when you marked the chain complete, and ${d.invoice_number} keeps it as revenue.` : "."}
-          </li>
-        ))}
-      </ul>
-
-      {err && <div className="text-[12.5px] text-danger-ink mt-3">{err}</div>}
-      <div className="flex flex-wrap gap-2 mt-5">
-        {c.status === "complete"
-          ? <button onClick={() => run(async () => { await api.reopenResaleChain(dealFlowId); toast("Chain reopened"); })} disabled={busy} className="ui-btn">Reopen</button>
-          : <button onClick={markComplete} disabled={busy || c.deals.length < 2} className="ui-btn ui-btn-ink">Mark complete</button>}
-      </div>
-    </Shell>
-  );
-}
-
-function Check({ ok, title, text }: { ok: boolean; title: string; text: string }) {
-  return (
-    <div className="flex flex-wrap gap-x-3 gap-y-0.5 items-baseline border-t border-line pt-1.5">
-      <span className={`font-medium ${ok ? "text-success-ink" : "text-danger-ink"}`}>{title}</span>
-      <span className="text-ink-2 flex-1 basis-60">{text}</span>
+          {/* Stacked interactive Deal Flow cards in chain order */}
+          <div>
+            {chain.map((f, idx) => {
+              const link = idx > 0 ? linkTo(f.id) : undefined;
+              const roleLabel = idx === 0 ? "First sale" : `Resale ${idx}`;
+              const isLeaf = leaves.includes(f.id);
+              return (
+                <div key={f.id}>
+                  {idx > 0 && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 py-1.5 text-[12px] text-muted">
+                      <ArrowDown size={13} className="text-faint flex-shrink-0" />
+                      <span>
+                        {link?.units != null ? `${fmtUnits(link.units)} units resold` : "Resold"}
+                        {link?.from_invoice ? ` from ${link.from_invoice}` : ""}
+                        {link && link.amount > 0.005 ? ` · ${fmtAmount(link.amount)} cost moved` : ""}
+                        {link && (link.refund ?? 0) > 0.005 ? ` · ${fmtAmount(link.refund!)} refund` : ""}
+                      </span>
+                    </div>
+                  )}
+                  {renderDeal(f, idx, roleLabel)}
+                  {!done && isLeaf && idx === chain.length - 1 && (
+                    <div className="flex justify-end pt-1">
+                      <button type="button" onClick={() => openResell(f.id)}
+                        className="ui-btn ui-btn-sm !border-transparent text-muted hover:text-ink">
+                        <RotateCcw size={13} /> Resell to another client
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

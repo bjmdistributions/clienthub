@@ -2,7 +2,7 @@
 // the page, so it never reaches a build. Every name and figure is invented.
 // R-757: the resale chain view (?v=chain, ?done=1 marked complete) and the resell panel (?v=resell).
 import ReactDOM from "react-dom/client";
-import { ResaleChainView, ResellPanel } from "./components/ResaleChain";
+import { ResaleChainGroup, ResellPanel } from "./components/ResaleChain";
 import "./index.css";
 
 const q = new URLSearchParams(location.search || (window as any).__Q || "");
@@ -45,9 +45,16 @@ const info = {
   }
 };
 const v = q.get("v") || "chain";
+const stubFlows = chain.deals.map((d) => ({ id: d.id, invoice_number: d.invoice_number, client_name: d.client_name, stage: d.stage })) as any[];
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <div className="min-h-screen bg-bg">
-    {v === "chain" ? <ResaleChainView dealFlowId="df_a" onClose={() => {}} onChanged={() => {}} />
-      : <ResellPanel fromId="df_a" onClose={() => {}} onDone={() => {}} />}
+  <div className="min-h-screen bg-bg p-4">
+    {v === "chain" ? (
+      <ResaleChainGroup
+        chain={stubFlows}
+        onReload={() => {}}
+        onJumpDeal={() => {}}
+        renderDeal={(f, _i, role) => <div className="rounded-xl border border-line bg-surface p-3 text-[13px]">{role}: {f.invoice_number} · {f.client_name}</div>}
+      />
+    ) : <ResellPanel fromId="df_a" onClose={() => {}} onDone={() => {}} />}
   </div>,
 );

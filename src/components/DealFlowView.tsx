@@ -13,7 +13,7 @@ import ReconciliationPanel from "./ReconciliationPanel";
 import OpenLegReasons from "./OpenLegReasons";
 import RefundWorkspace from "./RefundWorkspace";
 import ResoldNote from "./ResoldNote";
-import { ResaleChainView, ResellPanel, openResaleChain, openResell } from "./ResaleChain";
+import { ResaleChainGroup, ResellPanel, openResaleChain, openResell, type ChainJumpSection } from "./ResaleChain";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import StatusPill from "./StatusPill";
 import { DealPayoutsBox } from "./PayoutLedger";
@@ -179,12 +179,27 @@ export default function DealFlowView() {
   // while this view is already open, so the cards remount and the asked-for one opens.
   const [openNonce, setOpenNonce] = useState(0);
   const [missingOpen, setMissingOpen] = useState(false); // R-601
-  // R-757: the resale chain or the resell panel asked for from a card (or the chain view itself).
-  const [chainOf, setChainOf] = useState<string | null>(null);
+  // R-757: inline resale chains combined into Deal Flow, plus the resell modal.
   const [resellOf, setResellOf] = useState<string | null>(null);
   const [resalesOpen, setResalesOpen] = useState(true);
+  const [closedChainsOpen, setClosedChainsOpen] = useState(false);
+  const [expandedChainId, setExpandedChainId] = useState<string | null>(null);
+  const [chainRev, setChainRev] = useState(0);
+  const [jumpDeal, setJumpDeal] = useState<{ id: string; section: ChainJumpSection; nonce: number } | null>(null);
+  const handleJumpDeal = useCallback((id: string, section: ChainJumpSection) => {
+    setJumpDeal((prev) => ({ id, section, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
   useEffect(() => {
-    const onChain = (e: Event) => setChainOf((e as CustomEvent<string>).detail);
+    const onChain = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      setView("pipeline");
+      setResalesOpen(true);
+      setExpandedChainId(id);
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`resale-chain-${id}`) || document.querySelector(`[data-chain-member="${id}"]`);
+        el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+    };
     const onResell = (e: Event) => setResellOf((e as CustomEvent<string>).detail);
     window.addEventListener("open-resale-chain", onChain);
     window.addEventListener("open-resell", onResell);
@@ -260,6 +275,7 @@ export default function DealFlowView() {
         setFlows(deduped);
       }
       setInvoices(inv);
+      setChainRev((v) => v + 1);
     } catch (e) {
       console.error(e);
     }
@@ -404,19 +420,40 @@ export default function DealFlowView() {
   // then given a higher refund_owed, or whose refund payment later vanished — stopped
   // being anyone's problem while money was still owed. It comes back to the open list.
   const isRefundDone = (id: string) => !!refundMap[id]?.done && refundMap[id].remaining <= 0.01;
+  // R-757: deals joined by live resold moves, each chain from its first deal in the order the goods went.
+  const resaleChains: DealFlow[][] = (() => {
+    const byId = new Map(flows.map((f) => [f.id, f]));
+    const next = (f: DealFlow) => resoldMoves(f, "resold_to").filter(liveResale).sort((a, b) => a.at.localeCompare(b.at))
+      .map((m) => byId.get(m.deal_flow_id)).filter((x): x is DealFlow => !!x);
+    const roots = flows.filter((f) => resoldMoves(f, "resold_to").some(liveResale)
+      && !resoldMoves(f, "resold_from").some((m) => liveResale(m) && byId.has(m.deal_flow_id)));
+    return roots.map((r) => {
+      const out: DealFlow[] = [];
+      const walk = (f: DealFlow) => { if (out.includes(f)) return; out.push(f); next(f).forEach(walk); };
+      walk(r);
+      return out;
+    }).filter((c) => c.length > 1 && (!q || c.some(matchFl)));
+  })();
+  const isChainDone = (chain: DealFlow[]) =>
+    chain.every((f) => { try { return !!JSON.parse(f.metadata || "{}").resale_chain?.complete_at; } catch { return false; } });
+  const isChainOpen = (chain: DealFlow[]) =>
+    !isChainDone(chain)
+    || chain.some((f) => (refundMap[f.id]?.remaining ?? 0) > 0.005 || (f.stage !== "complete" && !isFullyRefunded(f) && isInvoiceActive(f)));
+  const openResaleChains = resaleChains.filter(isChainOpen);
+  const completedResaleChains = resaleChains.filter((c) => !isChainOpen(c));
+  const openChainDealIds = new Set(openResaleChains.flatMap((c) => c.map((f) => f.id)));
+
   // ── The six sections (R-486) ────────────────────────────────────────────
-  // Every active deal is in exactly one: Ready to complete, Delivered with payment still missing, On the way,
-  // Waiting on pickup, With Logistics, or Shipping not set up (src/lib/dealSections.ts, the rule the website shares).
-  // They are pulled out of one another rather than shown twice, so the counts stay mutually exclusive, the same rule
-  // the Refunds section follows. A deal leaves the moment it is completed. R-318: the delivered set is what the carrier
-  // says has landed. A buyer payment the stage says was received counts as paid even with no bank payment linked.
+  // Every standalone active deal is in exactly one section. Deals in an open resale chain
+  // stay grouped together inside their chain container above so they never scatter across sections.
   const today = localDay();
   const numbers = canSeePayments(me);
   const ctxOf = (f: DealFlow): DealCtx => ({
     delivered: deliveredIds.has(f.id), today, numbers,
     pay: payFactsOf(recon[f.id], si(f.stage) >= si("payment_received"), numbers),
   });
-  const split = pipelineSplit(active, ctxOf);
+  const standaloneActive = active.filter((f) => !openChainDealIds.has(f.id));
+  const split = pipelineSplit(standaloneActive, ctxOf);
   const described = new Map(active.map((f) => [f.id, describeDeal(f, ctxOf(f))]));
 
   // This week — counted as EVENTS, not deals, because one deal can both pick up
@@ -437,14 +474,16 @@ export default function DealFlowView() {
 
   // R-438: a deal asked for by name (a resold note, another screen) opens wherever it lives.
   // A card takes the request when it mounts, so a deal in a folded group (Refunds, Closed
-  // refunds, Completed, a Pipeline section) needs its group unfolded first; its card then mounts
+  // refunds, Completed, a Pipeline section, or a Resale chain) needs its group unfolded first; its card then mounts
   // and opens. A request for a deal that is not on this screen is dropped, so it can never
   // open something later by surprise.
   useEffect(() => {
     if (!openTarget || loading) return;
     const f = flows.find((x) => x.invoice_number === openTarget!.invoice);
     if (!f) { if (flows.length) openTarget = null; return; }
-    if (isFullyRefunded(f)) { setRefundsOpen(true); if (isRefundDone(f.id)) setClosedRefundsOpen(true); }
+    const openChain = openResaleChains.find((c) => c.some((d) => d.id === f.id));
+    if (openChain) { setResalesOpen(true); setExpandedChainId(openChain[0].id); }
+    else if (isFullyRefunded(f)) { setRefundsOpen(true); if (isRefundDone(f.id)) setClosedRefundsOpen(true); }
     else if (f.stage === "complete") setDrawerOpen(true);
     else if (described.has(f.id)) { const sec = described.get(f.id)!.section; setSectionsOpen((o) => (o[sec] ? o : { ...o, [sec]: true })); }
     else openTarget = null;
@@ -553,20 +592,35 @@ export default function DealFlowView() {
     { id: "inventory", label: "Inventory" },
   ];
 
-  // R-757: deals joined by live resold moves, each chain from its first deal in the order the goods went.
-  const resaleChains: DealFlow[][] = (() => {
-    const byId = new Map(flows.map((f) => [f.id, f]));
-    const next = (f: DealFlow) => resoldMoves(f, "resold_to").filter(liveResale).sort((a, b) => a.at.localeCompare(b.at))
-      .map((m) => byId.get(m.deal_flow_id)).filter((x): x is DealFlow => !!x);
-    const roots = flows.filter((f) => resoldMoves(f, "resold_to").some(liveResale)
-      && !resoldMoves(f, "resold_from").some((m) => liveResale(m) && byId.has(m.deal_flow_id)));
-    return roots.map((r) => {
-      const out: DealFlow[] = [];
-      const walk = (f: DealFlow) => { if (out.includes(f)) return; out.push(f); next(f).forEach(walk); };
-      walk(r);
-      return out;
-    }).filter((c) => c.length > 1);
-  })();
+  const renderChainCard = (chain: DealFlow[], defaultOpen: boolean) => (
+    <ResaleChainGroup
+      key={chain[0].id}
+      chain={chain}
+      defaultOpen={defaultOpen}
+      forceExpanded={expandedChainId !== null && chain.some((f) => f.id === expandedChainId)}
+      refreshKey={chainRev}
+      recon={recon}
+      refundMap={refundMap}
+      onReload={load}
+      onJumpDeal={handleJumpDeal}
+      renderDeal={(f, _idx, roleLabel) => (
+        <div key={f.id} data-chain-member={f.id}>
+          <DealFlowCard
+            key={`${f.id}:${openNonce}`}
+            flow={f}
+            onReload={load}
+            refund={refundMap[f.id]}
+            reconStatus={recon[f.id]}
+            lines={described.get(f.id)}
+            label={labels[f.id]}
+            stage={described.get(f.id)?.section}
+            chainRole={roleLabel}
+            forceOpen={jumpDeal && jumpDeal.id === f.id ? { section: jumpDeal.section, nonce: jumpDeal.nonce } : undefined}
+          />
+        </div>
+      )}
+    />
+  );
 
   return (
     <div>
@@ -673,57 +727,68 @@ export default function DealFlowView() {
         </>
       )}
 
-      {/* ── The six Pipeline sections (R-486) ───────────────────────────────────────── */}
-      {mode === "pipeline" && DEAL_SECTIONS.map(renderSection)}
-
-      {/* ── R-757: deals resold to another client, each chain together ───────────────── */}
+      {/* ── R-757: resale chains combined directly into Deal Flow ───────────────────── */}
       {mode === "pipeline" && resaleChains.length > 0 && (
         <>
           <div className="hsep my-2" />
-          <PipelineSection title="Resales" count={resaleChains.length} open={resalesOpen} onToggle={() => setResalesOpen((v) => !v)}
-            badge={<span className="text-[12.5px] text-muted truncate">Deals resold to another client, linked in order</span>}>
-            <ul className="list-none m-0 p-0">
-              {resaleChains.map((chain) => {
-                const owed = chain.reduce((s, f) => s + (refundMap[f.id]?.remaining ?? 0), 0);
-                const done = chain.every((f) => { try { return !!JSON.parse(f.metadata || "{}").resale_chain?.complete_at; } catch { return false; } });
-                return (
-                  <li key={chain[0].id}>
-                    <button type="button" onClick={() => setChainOf(chain[0].id)} title="See the chain and its breakdown"
-                      className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-surface-2 transition-colors duration-150">
-                      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span className="text-[14px] text-ink font-medium flex-1 basis-40 min-w-0 truncate">
-                          {chain[0].client_name || chain[0].invoice_number} · resale chain of {chain.length} deals
-                        </span>
-                        {done ? <StatusPill tone="success">Complete</StatusPill>
-                          : owed > 0.005 ? <StatusPill tone="warning">Open: {fmtAmount(owed)} refund owed</StatusPill>
-                          : <StatusPill tone="neutral">Ready to complete</StatusPill>}
-                      </span>
-                      <span className="block mt-1">
-                        {chain.map((f, i) => (
-                          <span key={f.id} className="flex items-center gap-2 text-[13px] text-ink-2 py-0.5 min-w-0">
-                            <span className={`w-2 h-2 rounded-full border-2 ${i === 0 ? "border-ink-2" : "border-muted"} flex-shrink-0`} />
-                            <span className="tabular-nums text-muted flex-shrink-0">{f.invoice_number}</span>
-                            <span className="truncate min-w-0">{f.client_name || "Unknown"}{i === 0 ? ", first sale" : ""}</span>
-                          </span>
-                        ))}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+          <PipelineSection
+            title="Resale chains"
+            count={openResaleChains.length || resaleChains.length}
+            open={resalesOpen}
+            onToggle={() => setResalesOpen((v) => !v)}
+            badge={
+              <span className="text-[12.5px] text-muted truncate">
+                {openResaleChains.length > 0
+                  ? "Connected deals in order · click any money step to link payments or mark statuses"
+                  : `${completedResaleChains.length} completed`}
+              </span>
+            }
+          >
+            {openResaleChains.map((chain) => renderChainCard(chain, true))}
+            {completedResaleChains.length > 0 && (
+              <div className={openResaleChains.length > 0 ? "mt-2" : ""}>
+                <button
+                  type="button"
+                  onClick={() => setClosedChainsOpen((v) => !v)}
+                  aria-expanded={closedChainsOpen}
+                  className="flex items-center gap-1.5 text-[13px] font-medium text-muted hover:text-ink px-3 h-9 transition-colors duration-150"
+                >
+                  <ChevronRight size={14} className={`transition-transform duration-200 ${closedChainsOpen ? "rotate-90" : ""}`} />
+                  Completed chains · {completedResaleChains.length}
+                </button>
+                {closedChainsOpen && (
+                  <div className="df-anim mt-1">
+                    {completedResaleChains.map((chain) => renderChainCard(chain, false))}
+                  </div>
+                )}
+              </div>
+            )}
           </PipelineSection>
         </>
       )}
-      {chainOf && <ResaleChainView dealFlowId={chainOf} onClose={() => setChainOf(null)} onChanged={load} />}
-      {resellOf && <ResellPanel fromId={resellOf} onClose={() => setResellOf(null)} onDone={(id) => { setResellOf(null); load(); setChainOf(id); }} />}
+
+      {/* ── The six Pipeline sections (R-486) ───────────────────────────────────────── */}
+      {mode === "pipeline" && DEAL_SECTIONS.map(renderSection)}
+
+      {resellOf && (
+        <ResellPanel
+          fromId={resellOf}
+          onClose={() => setResellOf(null)}
+          onDone={(id) => {
+            setResellOf(null);
+            load();
+            setResalesOpen(true);
+            setExpandedChainId(id);
+          }}
+        />
+      )}
 
       {/* ── Active deals ──────────────────────────────────────────────── */}
       {mode === "inventory" ? null : mode === "payments" ? (
         <PaymentsView deals={active} recon={recon} invoices={invoices} searching={!!search}
           canMove={canPayCarriers(me)} moved={moved} onOpen={openOnLink}
           onMoved={(f, made) => { setMoved((m) => ({ ...m, [f.id]: { id: made.id, number: loadNumber(made) } })); load(); }} />
-      ) : active.length === 0 ? (
+      ) : active.length === 0 && openResaleChains.length === 0 ? (
         <div className="py-16 flex flex-col items-center">
           <div className="text-[14px] text-muted">
             {search
@@ -1095,8 +1160,8 @@ function SupplierInvoices({ flow, locked, onReload }: { flow: DealFlow; locked: 
 }
 
 function DealFlowCard({
-  flow, onReload, refund, reconStatus, lines, label, stage,
-}: { flow: DealFlow; stage?: DealSection; onReload: () => void; lines?: DealDescription; label?: { category: string; brand: string }; refund?: { refund_owed: number; refunded: number; remaining: number; done?: boolean }; reconStatus?: PaymentFlags & { needs_financials: boolean; has_financials: boolean; fully_reconciled: boolean; buyer_missing: boolean; supplier_missing: boolean; needs_review: boolean; shipping_missing?: boolean } }) {  // Collapsed by default, unless another screen asked for this deal on a step (R-401).
+  flow, onReload, refund, reconStatus, lines, label, stage, chainRole, forceOpen,
+}: { flow: DealFlow; stage?: DealSection; chainRole?: string; forceOpen?: { section: SectionKey; nonce: number }; onReload: () => void; lines?: DealDescription; label?: { category: string; brand: string }; refund?: { refund_owed: number; refunded: number; remaining: number; done?: boolean }; reconStatus?: PaymentFlags & { needs_financials: boolean; has_financials: boolean; fully_reconciled: boolean; buyer_missing: boolean; supplier_missing: boolean; needs_review: boolean; shipping_missing?: boolean } }) {  // Collapsed by default, unless another screen asked for this deal on a step (R-401).
   const [wanted] = useState<SectionKey | null>(() => {
     if (openTarget && openTarget.invoice === flow.invoice_number) { const s = openTarget.section; openTarget = null; return s; }
     return null;
@@ -1193,6 +1258,14 @@ function DealFlowCard({
 
   // When the deal's stage changes underneath us, keep the view on a sensible step.
   useEffect(() => { setSection(firstOpen()); /* eslint-disable-next-line */ }, [flow.stage, refundState]);
+  // Clicking a money-flow step in a resale chain opens this card directly to that step in place.
+  useEffect(() => {
+    if (!forceOpen) return;
+    setIsOpen(true);
+    go(forceOpen.section);
+    requestAnimationFrame(() => rootRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [forceOpen?.nonce]);
 
   // R-574: the invoice being linked to a delivery, while its card is open.
   const [linkInv, setLinkInv] = useState<Invoice | null>(null);
@@ -1294,8 +1367,10 @@ function DealFlowCard({
             {lines && <DealLines lines={lines} />}
             {/* R-489: what was sold, at reading size; freight and shipping lines are charges, not goods. */}
             <div className="mt-1.5 flex items-center gap-2 min-w-0">
-              {(resoldMoves(flow, "resold_to").some(liveResale) || resoldMoves(flow, "resold_from").some(liveResale)) && (
-                <button type="button" onClick={(e) => { e.stopPropagation(); openResaleChain(flow.id); }} title="See the deals this one was resold through, and the breakdown"
+              {chainRole ? (
+                <StatusPill tone="neutral">{chainRole}</StatusPill>
+              ) : (resoldMoves(flow, "resold_to").some(liveResale) || resoldMoves(flow, "resold_from").some(liveResale)) && (
+                <button type="button" onClick={(e) => { e.stopPropagation(); openResaleChain(flow.id); }} title="Jump to this deal's resale chain in Deal Flow"
                   className="text-[12.5px] text-accent hover:text-ink underline underline-offset-2 flex-shrink-0">Resale chain</button>
               )}
               {label && (label.category || label.brand) && (
