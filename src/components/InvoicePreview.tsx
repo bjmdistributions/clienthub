@@ -59,6 +59,8 @@ export default function InvoicePreview({ info, tpl, logoVersion, kind = "invoice
         { d: "Setup & onboarding", q: 1, r: 500 },
         { d: "Monthly support", q: 3, r: 200 },
       ];
+  const totalQty = rows.reduce((s, r) => s + (Number(r.q) || 0), 0);
+  const fmtQty = (n: number) => Number(n.toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 });
   const subtotal = rows.reduce((s, r) => s + r.q * r.r, 0);
   const taxPct = data ? (data.taxRate ?? 0) : 8;
   const tax = subtotal * (taxPct / 100);
@@ -137,6 +139,7 @@ export default function InvoicePreview({ info, tpl, logoVersion, kind = "invoice
         {/* Totals */}
         <div className="mt-3 flex justify-end">
           <div className="w-1/2 space-y-1">
+            <div className="flex justify-between" style={{ color: "#6b7280" }}><span>Total Qty</span><span>{fmtQty(totalQty)}</span></div>
             <div className="flex justify-between" style={{ color: "#6b7280" }}><span>Subtotal</span><span>{money(subtotal)}</span></div>
             <div className="flex justify-between" style={{ color: "#6b7280" }}><span>Tax ({taxPct}%)</span><span>{money(tax)}</span></div>
             <div className="flex justify-between pt-1.5 mt-1 font-bold text-[12px]" style={{ borderTop: `2px solid ${accent}`, color: accent }}>

@@ -1303,6 +1303,10 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
       {/* Totals */}
       <div className="border-t border-line pt-4 flex justify-end">
         <div className="w-60 text-[13px] space-y-1.5">
+          <div className="flex justify-between tabular-nums text-ink-2">
+            <span>Total Qty</span>
+            <span>{Number(items.reduce((s, it) => s + (Number(it.qty) || 0), 0).toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 })}</span>
+          </div>
           <Row label="Subtotal" value={subtotal} />
           <Row label={`Tax (${taxRate}%)`} value={tax} />
           <Row label="Total" value={total} bold />
@@ -1562,6 +1566,10 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
 
           {/* Totals */}
           <div className="border-t border-line pt-4 space-y-1.5 text-[13px]">
+            <div className="flex justify-between text-ink-2">
+              <span>Total Qty</span>
+              <span className="tabular-nums">{Number(items.reduce((s, it) => s + (Number(it.qty) || 0), 0).toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 })}</span>
+            </div>
             <div className="flex justify-between text-ink-2"><span>Subtotal</span><span className="tabular-nums">{fmtAmount(invoice.subtotal)}</span></div>
             <div className="flex justify-between text-ink-2"><span>Tax</span><span className="tabular-nums">{fmtAmount(invoice.tax)}</span></div>
             <div className="flex justify-between font-medium text-[14px] text-ink pt-1.5 border-t border-line">

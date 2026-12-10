@@ -822,8 +822,12 @@ pub fn build_pdf_bytes(
     last_layer.add_line(totals_div);
     last_layer.set_outline_color(black.clone());
 
-    // Subtotal / Tax stay black (readability); the TOTAL label + amount are accent.
+    // Total Qty / Subtotal / Tax stay black (readability); the TOTAL label + amount are accent.
+    let total_qty: f64 = items.iter().map(|i| i.qty).sum();
     last_row_y -= 6.0;
+    last_layer.use_text("Total Qty", 10.0, Mm(TOTALS_LABEL_X), Mm(last_row_y), &font_regular);
+    text_right(&last_layer, &fmt_qty(total_qty), 10.0, TOTALS_VAL_X, last_row_y, &font_regular, false);
+    last_row_y -= 5.0;
     last_layer.use_text("Subtotal", 10.0, Mm(TOTALS_LABEL_X), Mm(last_row_y), &font_regular);
     text_right(&last_layer, &fmt_dollar(subtotal), 10.0, TOTALS_VAL_X, last_row_y, &font_regular, false);
     last_row_y -= 5.0;
@@ -1632,6 +1636,31 @@ pub(crate) fn fmt_dollar(n: f64) -> String {
     format!("{sign}${int_str}.{frac:02}")
 }
 
+pub(crate) fn fmt_qty(n: f64) -> String {
+    let scaled = (n * 100.0).round() as i64;
+    let sign = if scaled < 0 { "-" } else { "" };
+    let abs = scaled.unsigned_abs();
+    let int_part = abs / 100;
+    let frac = abs % 100;
+
+    let mut digits: Vec<char> = int_part.to_string().chars().rev().collect();
+    let mut out = String::new();
+    for (i, c) in digits.drain(..).enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    let int_str: String = out.chars().rev().collect();
+    if frac == 0 {
+        format!("{sign}{int_str}")
+    } else if frac % 10 == 0 {
+        format!("{sign}{int_str}.{}", frac / 10)
+    } else {
+        format!("{sign}{int_str}.{frac:02}")
+    }
+}
+
 pub fn compute_totals(items: &[LineItem], tax_rate: f64) -> (f64, f64, f64) {
     let subtotal: f64 = items.iter().map(|i| i.amount).sum();
     let tax = (subtotal * tax_rate * 100.0).round() / 100.0;
@@ -1872,5 +1901,21 @@ mod stamp_tests {
         assert!(stamp_paid("paid", 250.0, false, "", 0.0, 0.0), "the invoice row says paid");
         assert!(!stamp_paid("sent", 250.0, false, "invoiced", 0.0, 100.0), "part paid stays unpaid");
         assert!(!stamp_paid("sent", 250.0, false, "", 0.0, 0.0), "nothing linked, no deal");
+    }
+}
+
+#[cfg(test)]
+mod qty_tests {
+    use super::fmt_qty;
+
+    #[test]
+    fn formats_whole_and_fractional_quantities_cleanly() {
+        assert_eq!(fmt_qty(0.0), "0");
+        assert_eq!(fmt_qty(17.0), "17");
+        assert_eq!(fmt_qty(1250.0), "1,250");
+        assert_eq!(fmt_qty(12.5), "12.5");
+        assert_eq!(fmt_qty(12.25), "12.25");
+        assert_eq!(fmt_qty(1.1 + 2.2), "3.3");
+        assert_eq!(fmt_qty(-5.0), "-5");
     }
 }
