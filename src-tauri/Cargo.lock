@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "clienthub"
-version = "0.16.324"
+version = "0.16.325"
 dependencies = [
  "anyhow",
  "async-trait",
