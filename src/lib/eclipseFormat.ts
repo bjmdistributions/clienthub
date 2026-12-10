@@ -27,6 +27,10 @@ const TOOLS: Record<string, EclipseAction> = {
   assess_client_needs: { label: "Assess client needs", send: "Assess client needs" },
   propose_customer_followup: { label: "Draft a follow-up", fill: "Draft a follow up for " },
   inspect_manifests_and_match_buyers: { label: "Match manifests to buyers", send: "Inspect saved manifests and match them to buyers" },
+  get_inventory_pricing: { label: "Inventory pricing", send: "What pricing do I have on my live inventory?" },
+  get_customer_purchase_history: { label: "Customer purchase history", fill: "What has " },
+  find_buyers_for_item: { label: "Find buyers for item", fill: "Who would buy " },
+  recommend_live_inventory_matches: { label: "Live inventory buyer matches", send: "With my live inventory, is there anything someone has bought or similar that I should recommend sending to them?" },
   get_deal_and_ops_radar: { label: "Deals and freight radar", send: "Check deals, invoices, and freight needing attention" },
 };
 

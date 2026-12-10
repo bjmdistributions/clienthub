@@ -4,7 +4,6 @@ import {
   Send,
   Plus,
   Check,
-  Sparkles,
   BookOpen,
   Target,
   Calendar,
@@ -14,6 +13,9 @@ import {
   Moon,
   RefreshCw,
   UserCheck,
+  Maximize2,
+  Minimize2,
+  FileDown,
 } from "lucide-react";
 import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
 import {
@@ -32,6 +34,7 @@ import { toast } from "./Toast";
 import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
 import { EclipseFollowUps } from "./companion/EclipseFollowUps";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
+import { saveEclipseReplyPdf } from "../lib/eclipsePdf";
 import StatusPill from "./StatusPill";
 
 type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "providers";
@@ -39,64 +42,36 @@ type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "prov
 const CORNER_KEY = "ecliptr_companion_corner";
 const SLEEP_KEY = "ecliptr_companion_sleep";
 
-const CAPABILITY_ITEMS: { title: string; desc: string }[] = [
+const QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
   {
-    title: "Inbox Contact Sync",
-    desc: "Scans connected email inboxes to match client threads, spot unanswered replies & stage 1-click last-contact updates.",
+    label: "Live inventory pricing",
+    send: "What pricing do I have on my live inventory?",
   },
   {
-    title: "Client Needs & Buyer Dossier",
-    desc: "360-degree view of any buyer's recent emails, notes, paid order history, preferred brands/categories & matching manifests.",
+    label: "Match live inventory to buyers",
+    send: "With my live inventory, is there anything someone has bought or similar that I should recommend sending to them?",
   },
   {
-    title: "Deals, AR & Freight Radar",
-    desc: "Flags active deal flows awaiting payment or delivery, overdue invoices, and unbooked carrier pickups.",
+    label: "Customer purchase history",
+    fill: "What has ",
   },
   {
-    title: "Private Journal & Company Notes",
-    desc: "Files private login-only reflections or shared company notes (+ Sticky Board pin).",
+    label: "Who would buy this?",
+    fill: "I have ",
   },
   {
-    title: "Goals, Widget To-Dos & Calendar Sync",
-    desc: "Tracks numeric goal bars, syncs iPhone widget To-Dos, and books dates onto Calendar, Brief & Google Calendar.",
-  },
-];
-
-const DEMO_ACTIONS: { label: string; sub: string; prompt: string }[] = [
-  {
-    label: "Demo: Scan Inbox & Update Last Contact",
-    sub: "Match connected inbox emails to clients & stage last-contact updates",
-    prompt: "Scan my inbox to update last contact with clients",
+    label: "Deals, AR & freight radar",
+    send: "Check deals, invoices, and freight needing attention",
   },
   {
-    label: "Demo: Assess Buyer Contact & Lot Needs",
-    sub: "Build a 360-degree client needs dossier + matching manifests",
-    prompt: "Assess our top client's contact needs and matching manifests",
-  },
-  {
-    label: "Demo: Deals, Invoices & Freight Radar",
-    sub: "Spot stalled deal flows, overdue AR & unbooked pickups",
-    prompt: "Check deals, invoices, and freight needing attention",
-  },
-  {
-    label: "Demo: Live Workspace Pulse",
-    sub: "Check real-time deals, waiting replies, to-dos & follow-ups",
-    prompt: "Where are we at today?",
-  },
-  {
-    label: "Demo: Stage a Calendar Approval Card",
-    sub: "Test 1-click Approve card + Calendar/Brief/Google Calendar sync",
-    prompt: "Schedule Inventory walkthrough tomorrow",
-  },
-  {
-    label: "Demo: Organize a Private Journal Note",
-    sub: "File a private reflection scoped only to your login",
-    prompt: "Journal: Focus Q1 sourcing on high-turn brand-name footwear lots",
+    label: "Sync inbox contacts",
+    send: "Scan my inbox to update last contact with clients",
   },
 ];
 
 export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [open, setOpen] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("chat");
   const [corner, setCorner] = useState<"right" | "left">(() =>
     localStorage.getItem(CORNER_KEY) === "left" ? "left" : "right"
@@ -116,7 +91,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-  const [showGuide, setShowGuide] = useState(false);
+  const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -542,333 +517,409 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
         />
       </div>
 
-      {/* Eclipse Workspace Drawer */}
+      {/* Eclipse Workspace Drawer / Full-Screen Overlay */}
       {open && (
-        <div
-          className={`fixed bottom-24 ${posClass} z-[80] w-[420px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-120px)] rounded-2xl bg-surface border border-line shadow-xl flex flex-col overflow-hidden animate-scale-in`}
-        >
-          {/* Header */}
-          <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
-            <CompanionAvatar mood={activeMood} size={36} interactive={false} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="text-[14px] font-medium text-ink truncate">
-                  Eclipse
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-surface-3 text-muted font-medium">
-                  {pulse?.ai_pool && pulse.ai_pool.total_slots > 0
-                    ? `${pulse.ai_pool.healthy_slots}/${pulse.ai_pool.total_slots} free slots`
-                    : "Local rules"}
-                </span>
+        <>
+          {fullScreen && (
+            <div
+              className="fixed inset-0 z-[82] bg-ink/20 backdrop-blur-[2px]"
+              onClick={() => setFullScreen(false)}
+              aria-hidden
+            />
+          )}
+          <div
+            className={
+              fullScreen
+                ? "fixed inset-4 z-[85] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in"
+                : `fixed bottom-24 ${posClass} z-[80] w-[420px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-120px)] rounded-2xl bg-surface border border-line shadow-xl flex flex-col overflow-hidden animate-scale-in`
+            }
+          >
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
+              <CompanionAvatar mood={activeMood} size={36} interactive={false} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[14px] font-medium text-ink truncate">
+                    Eclipse
+                  </span>
+                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-surface-3 text-muted font-medium">
+                    {pulse?.ai_pool && pulse.ai_pool.total_slots > 0
+                      ? `${pulse.ai_pool.healthy_slots}/${pulse.ai_pool.total_slots} slots`
+                      : "Local"}
+                  </span>
+                </div>
+                <div className="text-[11.5px] text-muted truncate">
+                  {sending
+                    ? "Checking workspace..."
+                    : pulse?.status_label || "Workspace companion"}
+                </div>
               </div>
-              <div className="text-[11.5px] text-muted truncate">
-                {sending
-                  ? "Checking workspace tools..."
-                  : pulse?.status_label || "Isolated to your account · zero client load"}
-              </div>
+
+              {pulse?.is_owner && (
+                <button
+                  onClick={() => setTab(tab === "providers" ? "chat" : "providers")}
+                  className={`ui-ib ${tab === "providers" ? "!bg-accent !text-on-accent" : ""}`}
+                  title="AI Keys (Owner)"
+                  aria-label="AI Keys"
+                >
+                  <Cpu size={13} />
+                </button>
+              )}
+              <button
+                onClick={() => setFullScreen((f) => !f)}
+                className="ui-ib"
+                title={fullScreen ? "Exit full screen" : "Open full screen"}
+                aria-label={fullScreen ? "Exit full screen" : "Open full screen"}
+              >
+                {fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
+              {!fullScreen && (
+                <button
+                  onClick={toggleCorner}
+                  className="ui-ib"
+                  title={`Move to bottom-${corner === "right" ? "left" : "right"} corner`}
+                >
+                  <ArrowLeftRight size={13} />
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  toggleSleep();
+                  if (!sleeping) {
+                    setFullScreen(false);
+                    setOpen(false);
+                  }
+                }}
+                className="ui-ib"
+                title={sleeping ? "Wake Eclipse" : "Snooze Eclipse animations"}
+              >
+                <Moon size={13} />
+              </button>
+              <button
+                onClick={() => {
+                  setFullScreen(false);
+                  setOpen(false);
+                }}
+                className="ui-ib"
+                title="Close"
+                aria-label="Close Eclipse"
+              >
+                <X size={15} />
+              </button>
             </div>
 
-            <button
-              onClick={toggleCorner}
-              className="ui-ib"
-              title={`Move to bottom-${corner === "right" ? "left" : "right"} corner`}
-            >
-              <ArrowLeftRight size={13} />
-            </button>
-            <button
-              onClick={() => {
-                toggleSleep();
-                if (!sleeping) setOpen(false);
-              }}
-              className="ui-ib"
-              title={sleeping ? "Wake Eclipse" : "Snooze Eclipse animations"}
-            >
-              <Moon size={13} />
-            </button>
-            <button
-              onClick={() => setOpen(false)}
-              className="ui-ib"
-              title="Close"
-              aria-label="Close Eclipse"
-            >
-              <X size={15} />
-            </button>
-          </div>
+            {/* Single-Row Navigation Strip */}
+            <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 bg-surface flex-shrink-0 overflow-x-auto">
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "chat", label: "Chat", icon: MessageSquare },
+                    {
+                      id: "followups",
+                      label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups",
+                      icon: UserCheck,
+                    },
+                    { id: "journal", label: "Journal", icon: BookOpen },
+                    { id: "goals", label: "Goals", icon: Target },
+                    { id: "calendar", label: "Dates", icon: Calendar },
+                  ] as { id: DrawerTab; label: string; icon: typeof MessageSquare }[]
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => setTab(item.id)}
+                      className={`flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-accent text-on-accent"
+                          : "text-muted hover:text-ink hover:bg-surface-2"
+                      }`}
+                    >
+                      <Icon size={12} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-          {/* Navigation Pill Strip */}
-          <div className="px-3 py-2 border-b border-line flex flex-wrap items-center gap-1 bg-surface flex-shrink-0">
-            {(
-              [
-                { id: "chat", label: "Chat", icon: MessageSquare },
-                // R-776: the follow-ups the pulse counts, as a list he can open and clear.
-                {
-                  id: "followups",
-                  label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups",
-                  icon: UserCheck,
-                },
-                { id: "journal", label: "Journal", icon: BookOpen },
-                { id: "goals", label: "Goals", icon: Target },
-                { id: "calendar", label: "Dates", icon: Calendar },
-                ...(pulse?.is_owner ? [{ id: "providers", label: "AI Keys", icon: Cpu }] : []),
-              ] as { id: DrawerTab; label: string; icon: typeof Sparkles }[]
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap ${
-                    active
-                      ? "bg-accent text-on-accent"
-                      : "text-muted hover:text-ink hover:bg-surface-2"
-                  }`}
-                >
-                  <Icon size={12} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* TAB 1: AGENTIC CHAT */}
-          {tab === "chat" && (
-            <>
-              {/* Thread selector */}
-              <div className="px-3 py-1.5 border-b border-line bg-surface-2/40 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                <select
-                  value={activeThreadId || ""}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setShowGuide(false);
-                      loadThread(e.target.value);
-                    }
-                  }}
-                  className="flex-1 basis-40 min-w-0 bg-transparent text-muted hover:text-ink truncate outline-none"
-                >
-                  {threads.length === 0 && <option value="">New conversation</option>}
-                  {threads.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.title}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setShowGuide((g) => !g)}
-                  className={`flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium transition-colors ${
-                    showGuide
-                      ? "bg-accent text-on-accent"
-                      : "text-muted hover:text-ink hover:bg-surface-3"
-                  }`}
-                  title="Show capabilities rundown and 1-click demos"
-                >
-                  <Sparkles size={11} /> Capabilities
-                </button>
+              {tab === "chat" && (
                 <button
                   type="button"
                   onClick={() => {
                     setActiveThreadId(null);
                     setMessages([]);
                     setProposals([]);
-                    setShowGuide(false);
                   }}
-                  className="flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium text-muted hover:text-ink hover:bg-surface-3"
+                  className="flex items-center gap-1 px-2.5 h-7 rounded-lg text-[11.5px] font-medium text-muted hover:text-ink hover:bg-surface-2 whitespace-nowrap flex-shrink-0"
                 >
-                  <Plus size={11} /> New
+                  <Plus size={12} /> New
                 </button>
-              </div>
+              )}
+            </div>
 
-              {/* Message Feed */}
-              <div ref={scrollRef} className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
-                {(messages.length === 0 || showGuide) && (
-                  <div className="rounded-2xl border border-line bg-surface-2/40 p-3 space-y-3">
-                    <div className="space-y-1">
-                      <div className="text-[13px] text-ink font-medium">
-                        Hey {pulse?.user_name || "there"}, here is what I can do for you
-                      </div>
-                      <div className="text-[11.5px] text-muted leading-relaxed">
-                        Runs 100% on your Ecliptr server with auto-rotating free AI slots and strict
-                        per-account isolation.
-                      </div>
+            {/* TAB 1: AGENTIC CHAT */}
+            {tab === "chat" && (
+              <div className="flex-1 flex min-h-0 overflow-hidden">
+                {/* Full-Screen Left Thread History Rail */}
+                {fullScreen && (
+                  <aside className="w-[240px] border-r border-line bg-side/40 flex flex-col flex-shrink-0 overflow-hidden">
+                    <div className="px-3.5 pt-3 pb-2 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-faint uppercase tracking-wider">
+                        Conversations
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveThreadId(null);
+                          setMessages([]);
+                          setProposals([]);
+                        }}
+                        className="text-[11.5px] font-medium text-muted hover:text-ink"
+                      >
+                        + New
+                      </button>
                     </div>
-
-                    <div className="grid grid-cols-1 gap-1.5">
-                      {CAPABILITY_ITEMS.map((c) => (
-                        <div
-                          key={c.title}
-                          className="rounded-xl bg-surface border border-line px-2.5 py-1.5"
-                        >
-                          <div className="text-[11.5px] font-medium text-ink">{c.title}</div>
-                          <div className="text-[11px] text-muted">{c.desc}</div>
+                    <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+                      {threads.length === 0 && (
+                        <div className="px-2 py-3 text-[12px] text-faint">
+                          No saved conversations yet.
                         </div>
-                      ))}
-                    </div>
-
-                    <div className="space-y-1.5 pt-0.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10.5px] font-medium text-muted uppercase tracking-wider">
-                          1-Click Live Demonstrations
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowGuide(false);
-                            sendMessage("What can you do?");
-                          }}
-                          className="text-[11px] text-ink underline hover:opacity-80"
-                        >
-                          Ask in chat
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5">
-                        {DEMO_ACTIONS.map((d) => (
+                      )}
+                      {threads.map((t) => {
+                        const active = t.id === activeThreadId;
+                        return (
                           <button
-                            key={d.label}
+                            key={t.id}
                             type="button"
-                            disabled={sending}
-                            onClick={() => {
-                              setShowGuide(false);
-                              sendMessage(d.prompt);
-                            }}
-                            className="w-full text-left rounded-xl bg-surface hover:bg-surface-3 border border-line px-3 py-2 transition-colors disabled:opacity-50"
+                            onClick={() => loadThread(t.id)}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg text-[12.5px] truncate transition-colors ${
+                              active
+                                ? "bg-surface text-ink font-medium border border-line"
+                                : "text-muted hover:text-ink hover:bg-surface-2"
+                            }`}
                           >
-                            <div className="text-[12px] font-medium text-ink">{d.label}</div>
-                            <div className="text-[10.5px] text-muted">{d.sub}</div>
+                            {t.title}
                           </button>
-                        ))}
-                      </div>
+                        );
+                      })}
                     </div>
-                  </div>
+                  </aside>
                 )}
 
-                {messages.map((m, mi) => {
-                  const isUser = m.role === "user";
-                  // R-775: a reply is drawn, not printed raw, and the commands the newest one names are buttons.
-                  const shown = isUser ? null : formatEclipse(m.content);
-                  const msgProposals = proposals.filter((p) => p.message_id === m.id);
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}
-                    >
-                      {!isUser && m.tool_traces && m.tool_traces.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {m.tool_traces.map((tr, idx) => (
-                            <span
-                              key={`${m.id}-tr-${idx}`}
-                              className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 text-muted border border-line"
-                            >
-                              {tr.summary}
-                            </span>
-                          ))}
+                <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+                  {/* Compact Thread Selector (only when not full-screen) */}
+                  {!fullScreen && threads.length > 0 && (
+                    <div className="px-3.5 py-1.5 border-b border-line bg-surface-2/40 flex items-center gap-2 text-[11.5px]">
+                      <select
+                        value={activeThreadId || ""}
+                        onChange={(e) => {
+                          if (e.target.value) loadThread(e.target.value);
+                        }}
+                        className="flex-1 min-w-0 bg-transparent text-muted hover:text-ink truncate outline-none"
+                      >
+                        {!activeThreadId && <option value="">New conversation</option>}
+                        {threads.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {/* Message Feed */}
+                  <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+                    <div className={fullScreen ? "max-w-[740px] mx-auto space-y-4" : "space-y-3.5"}>
+                      {messages.length === 0 && (
+                        <div className={`flex flex-col items-center text-center ${fullScreen ? "py-16" : "py-8"}`}>
+                          <CompanionAvatar mood={activeMood} size={52} interactive={false} />
+                          <div className="mt-4 text-[16px] font-medium text-ink">
+                            What can I help with, {pulse?.user_name || "there"}?
+                          </div>
+                          <div className="mt-1 text-[12.5px] text-muted max-w-[300px] leading-relaxed">
+                            Ask about inventory pricing, past customer purchases, buyer matches, or export any answer to PDF.
+                          </div>
+                          <div className="mt-5 flex flex-wrap justify-center gap-2 max-w-[520px]">
+                            {QUICK_PROMPTS.map((q) => (
+                              <button
+                                key={q.label}
+                                type="button"
+                                disabled={sending}
+                                onClick={() => {
+                                  if (q.send) {
+                                    sendMessage(q.send);
+                                  } else if (q.fill) {
+                                    setDraft(q.fill);
+                                    requestAnimationFrame(() => composerRef.current?.focus());
+                                  }
+                                }}
+                                className="px-3.5 py-1.5 rounded-full bg-surface-2 hover:bg-surface-3 border border-line text-[12px] font-medium text-ink transition-colors disabled:opacity-50"
+                              >
+                                {q.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
 
-                      <div
-                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap break-words ${
-                          isUser
-                            ? "bg-accent text-on-accent rounded-br-sm"
-                            : "bg-surface-2 text-ink border border-line rounded-bl-sm"
-                        }`}
-                      >
-                        {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
-                      </div>
+                      {messages.map((m, mi) => {
+                        const isUser = m.role === "user";
+                        // R-775: a reply is drawn, not printed raw, and the commands the newest one names are buttons.
+                        const shown = isUser ? null : formatEclipse(m.content);
+                        const msgProposals = proposals.filter((p) => p.message_id === m.id);
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}
+                          >
+                            {!isUser && m.tool_traces && m.tool_traces.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {m.tool_traces.map((tr, idx) => (
+                                  <span
+                                    key={`${m.id}-tr-${idx}`}
+                                    className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 text-muted border border-line"
+                                  >
+                                    {tr.summary}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
 
-                      {shown && mi === messages.length - 1 && (
-                        <EclipseActions actions={shown.actions} disabled={sending} onPick={pickAction} />
-                      )}
-
-                      {!isUser && m.provider_used && (
-                        <span className="text-[10px] text-faint px-1">{m.provider_used}</span>
-                      )}
-
-                      {/* Inline Muse-style Sentinel Approval Cards */}
-                      {msgProposals.map((p) => (
-                        <div
-                          key={p.id}
-                          className="w-[92%] rounded-xl border border-line bg-surface p-3 shadow-sm space-y-2"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="text-[12.5px] font-medium text-ink">{p.title}</div>
-                            <span
-                              className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
-                                p.status === "approved"
-                                  ? "bg-success-bg text-success-ink"
-                                  : p.status === "dismissed"
-                                  ? "bg-surface-3 text-muted"
-                                  : "bg-warning-bg text-warning-ink"
+                            <div
+                              className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
+                                isUser
+                                  ? "bg-accent text-on-accent rounded-br-sm"
+                                  : "bg-surface-2 text-ink border border-line rounded-bl-sm"
                               }`}
                             >
-                              {p.status}
-                            </span>
-                          </div>
-                          <div className="text-[11.5px] text-muted">{p.summary}</div>
-                          {p.status === "pending" && (
-                            <div className="flex items-center gap-2 pt-1">
-                              <button
-                                disabled={resolvingId === p.id}
-                                onClick={() => handleResolveProposal(p.id, true)}
-                                className="flex items-center gap-1 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
-                              >
-                                <Check size={12} /> Approve
-                              </button>
-                              <button
-                                disabled={resolvingId === p.id}
-                                onClick={() => handleResolveProposal(p.id, false)}
-                                className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
-                              >
-                                Dismiss
-                              </button>
+                              {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
                             </div>
-                          )}
+
+                            {shown && mi === messages.length - 1 && (
+                              <EclipseActions actions={shown.actions} disabled={sending} onPick={pickAction} />
+                            )}
+
+                            {!isUser && (
+                              <div className="flex items-center gap-2.5 px-1">
+                                <button
+                                  type="button"
+                                  disabled={exportingPdfId === m.id}
+                                  onClick={async () => {
+                                    setExportingPdfId(m.id);
+                                    try {
+                                      const prevUser = mi > 0 && messages[mi - 1]?.role === "user"
+                                        ? messages[mi - 1].content.slice(0, 60)
+                                        : "Eclipse Report";
+                                      const ok = await saveEclipseReplyPdf(m.content, prevUser);
+                                      if (ok) toast("Saved PDF", "success");
+                                    } catch (e) {
+                                      toast(e instanceof Error ? e.message : "Could not export PDF", "error");
+                                    } finally {
+                                      setExportingPdfId(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-muted hover:text-ink transition-colors disabled:opacity-50"
+                                >
+                                  <FileDown size={11} />
+                                  <span>{exportingPdfId === m.id ? "Exporting..." : "Save PDF"}</span>
+                                </button>
+                                {m.provider_used && (
+                                  <span className="text-[10px] text-faint">{m.provider_used}</span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Inline Sentinel Approval Cards */}
+                            {msgProposals.map((p) => (
+                              <div
+                                key={p.id}
+                                className="w-[92%] rounded-xl border border-line bg-surface p-3 shadow-sm space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-[12.5px] font-medium text-ink">{p.title}</div>
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
+                                      p.status === "approved"
+                                        ? "bg-success-bg text-success-ink"
+                                        : p.status === "dismissed"
+                                        ? "bg-surface-3 text-muted"
+                                        : "bg-warning-bg text-warning-ink"
+                                    }`}
+                                  >
+                                    {p.status}
+                                  </span>
+                                </div>
+                                <div className="text-[11.5px] text-muted">{p.summary}</div>
+                                {p.status === "pending" && (
+                                  <div className="flex items-center gap-2 pt-1">
+                                    <button
+                                      disabled={resolvingId === p.id}
+                                      onClick={() => handleResolveProposal(p.id, true)}
+                                      className="flex items-center gap-1 px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90"
+                                    >
+                                      <Check size={12} /> Approve
+                                    </button>
+                                    <button
+                                      disabled={resolvingId === p.id}
+                                      onClick={() => handleResolveProposal(p.id, false)}
+                                      className="px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 text-muted text-[11.5px]"
+                                    >
+                                      Dismiss
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+
+                      {sending && (
+                        <div className="flex items-center gap-2 text-[12px] text-muted px-1">
+                          <RefreshCw size={12} className="animate-spin" />
+                          <span>Checking workspace...</span>
                         </div>
-                      ))}
+                      )}
                     </div>
-                  );
-                })}
-
-                {sending && (
-                  <div className="flex items-center gap-2 text-[12px] text-muted px-1">
-                    <RefreshCw size={12} className="animate-spin" />
-                    <span>Thinking across workspace...</span>
                   </div>
-                )}
-              </div>
 
-              {/* Chat Composer */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  sendMessage();
-                }}
-                className="p-2.5 border-t border-line bg-surface flex items-end gap-2 flex-shrink-0"
-              >
-                <textarea
-                  ref={composerRef}
-                  rows={1}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                  {/* Chat Composer */}
+                  <form
+                    onSubmit={(e) => {
                       e.preventDefault();
                       sendMessage();
-                    }
-                  }}
-                  placeholder="Ask anything, log a note, set a goal, or book a date..."
-                  className="flex-1 resize-none max-h-24 rounded-xl bg-surface-2 border border-line px-3 py-2 text-[12.5px] text-ink placeholder:text-faint outline-none focus:border-ink/30"
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || sending}
-                  className="h-9 w-9 rounded-xl bg-accent text-on-accent flex items-center justify-center disabled:opacity-40 transition-opacity flex-shrink-0"
-                  aria-label="Send message"
-                >
-                  <Send size={14} />
-                </button>
-              </form>
-            </>
-          )}
+                    }}
+                    className="p-3 border-t border-line bg-surface flex-shrink-0"
+                  >
+                    <div className={fullScreen ? "max-w-[740px] mx-auto flex items-end gap-2" : "flex items-end gap-2"}>
+                      <textarea
+                        ref={composerRef}
+                        rows={1}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            sendMessage();
+                          }
+                        }}
+                        placeholder="Ask Eclipse about inventory, buyers, deals, or notes..."
+                        className="flex-1 resize-none max-h-28 rounded-xl bg-surface-2 border border-line px-3.5 py-2 text-[13px] text-ink placeholder:text-faint outline-none focus:border-ink/30"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!draft.trim() || sending}
+                        className="h-9 w-9 rounded-xl bg-accent text-on-accent flex items-center justify-center disabled:opacity-40 transition-opacity flex-shrink-0"
+                        aria-label="Send message"
+                      >
+                        <Send size={14} />
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
 
           {tab === "followups" && (
             <EclipseFollowUps
@@ -1291,7 +1342,8 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               )}
             </div>
           )}
-        </div>
+          </div>
+        </>
       )}
     </>
   );
