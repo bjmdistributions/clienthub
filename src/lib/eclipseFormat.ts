@@ -34,6 +34,7 @@ const TOOLS: Record<string, EclipseAction> = {
   recommend_live_inventory_matches: { label: "Live inventory buyer matches", send: "With my live inventory, is there anything someone has bought or similar that I should recommend sending to them?" },
   get_deal_and_ops_radar: { label: "Deals and freight radar", send: "Check deals, invoices, and freight needing attention" },
   get_invoice_balances_owed: { label: "Invoice balances owed", send: "How much money is left owed on my open invoices after linked payments?" },
+  get_deal_flow_financials: { label: "Deal Flow revenue & profit", send: "How much net revenue and profit have I done from deal flows?" },
   list_team_members: { label: "Team members", send: "Who is on my team?" },
   propose_team_message: { label: "Message a team member", fill: "Send a message to " },
 };
