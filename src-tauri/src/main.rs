@@ -9,6 +9,7 @@ mod chart;
 mod bank_dedup;
 mod bank_feed;
 mod bank_waiting;
+mod tray;
 mod personal;
 mod ein_lock;
 mod bank_flags;
@@ -391,6 +392,9 @@ fn main() {
     ensure_app_in_applications();
 
     tauri::Builder::default()
+        // R-779: one Ecliptr per computer. With its window closed to the tray, opening Ecliptr again brings that one
+        // back instead of starting a second that would pull the banks beside it. Registered first, as it must be.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
@@ -402,10 +406,19 @@ fn main() {
         // R-518: open at startup, only when the person turns it on in Financials > Setup.
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         // R-518: a PC that slept or sat in the background pulls its banks the moment someone looks at it.
-        .on_window_event(|_window, event| {
-            if let tauri::WindowEvent::Focused(true) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(true) => {
                 tauri::async_runtime::spawn(commands::plaid_sync_if_stale());
             }
+            // R-779 (Jack, 2026-12-10, "build both"): a computer that holds a bank link keeps Ecliptr running when its
+            // window is closed, so the bank keeps coming in. The window goes to the icon by the clock; Quit is there.
+            // A computer with no bank link, or one where the icon could not be made, quits on close as before.
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if tray::close_to_tray(window, api, commands::keeps_pulling) {
+                    commands::say_still_running_once(window.app_handle());
+                }
+            }
+            _ => {}
         })
         .setup(|app| {
             // Critical startup steps: on failure show a native dialog + log and
@@ -1648,11 +1661,18 @@ fn main() {
             customer_portal::customer_portal_remove_qr,
             customer_portal::customer_portal_qr_image,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             // Don't blind-abort: record what actually failed so a launch crash is
             // diagnosable (startup-error.log), then surface a clear message.
             write_startup_log(&format!("FATAL: tauri run failed: {}", e));
             panic!("error while running tauri application: {}", e);
+        })
+        .run(|_app, _event| {
+            // R-779: on a Mac, clicking Ecliptr in the Dock while its window is closed to the menu bar opens it.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = _event {
+                if !has_visible_windows { tray::show_main(_app); }
+            }
         });
 }

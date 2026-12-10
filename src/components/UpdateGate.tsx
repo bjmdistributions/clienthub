@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { listen } from "@tauri-apps/api/event";
 import {
   checkNow, downloadIfNeeded, installNow, mayAutoInstall, readAttempts, recordAutoAttempt,
   useUpdateState, whatsNewFor, clearWhatsNew, getUpdateState, type WhatsNew,
@@ -23,10 +24,19 @@ export default function UpdateGate({ children }: { children: ReactNode }) {
     // and restart the app under them: that update is left to the in-app card.
     let touched = false;
     const touch = () => { touched = true; };
-    window.addEventListener("keydown", touch, true);
-    window.addEventListener("pointerdown", touch, true);
-    (async () => {
-      const u = await checkNow();
+    let running = false;
+    const run = async (fresh: boolean) => {
+      if (running) return;
+      running = true;
+      try { await check(fresh); } finally { running = false; }
+    };
+    const check = async (fresh: boolean) => {
+      // "Skip this time" was for the opening it was pressed in.
+      if (fresh) { skippedRef.current = false; setSkipped(false); }
+      touched = false;
+      window.addEventListener("keydown", touch, true);
+      window.addEventListener("pointerdown", touch, true);
+      const u = await checkNow(fresh);
       window.removeEventListener("keydown", touch, true);
       window.removeEventListener("pointerdown", touch, true);
       // A version whose automatic download or install has already failed twice is left to the card.
@@ -39,9 +49,16 @@ export default function UpdateGate({ children }: { children: ReactNode }) {
       // Skipped: the download finished anyway and the in-app card offers the restart.
       if (skippedRef.current) return;
       await installNow();
-    })();
+    };
+    run(false);
+    // R-779: a computer with a bank link keeps Ecliptr running in the tray when its window is closed, so it is no
+    // longer started afresh each day. Opening it from there is opening Ecliptr: the same check runs, and an update
+    // that was waiting installs then.
+    let un: (() => void) | undefined;
+    listen("ecliptr-opened", () => { run(true); }).then((u) => { if (live) un = u; else u(); }).catch(() => {});
     return () => {
       live = false;
+      un?.();
       window.removeEventListener("keydown", touch, true);
       window.removeEventListener("pointerdown", touch, true);
     };

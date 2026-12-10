@@ -24646,6 +24646,28 @@ async fn check_against_bank_if_due() {
     }
 }
 
+/// R-779: whether this computer holds a bank link. Such a computer keeps Ecliptr running in the tray when its window
+/// is closed (main.rs), so the bank keeps coming in; one with no bank link quits on close as before.
+pub fn keeps_pulling() -> bool {
+    pool().get().ok()
+        .and_then(|c| c.query_row("SELECT COUNT(*) FROM plaid_items", [], |r| r.get::<_, i64>(0)).ok())
+        .is_some_and(|n| n > 0)
+}
+
+/// R-779: said once on each computer, the first time its window is closed to the tray, so nobody thinks Ecliptr
+/// quit or wonders how to quit it. Kept on this computer only.
+pub fn say_still_running_once(app: &tauri::AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    let Ok(conn) = pool().get() else { return };
+    if conn.query_row("SELECT 1 FROM settings WHERE key='tray_told'", [], |r| r.get::<_, i64>(0)).is_ok() { return; }
+    let _ = conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('tray_told', '1')", []);
+    let place = if cfg!(target_os = "macos") { "the Ecliptr icon in the menu bar" } else { "the Ecliptr icon by the clock" };
+    let _ = app.notification().builder()
+        .title("Ecliptr is still running")
+        .body(format!("It keeps bringing in your bank with this window closed. Open it or quit it from {place}."))
+        .show();
+}
+
 fn plaid_gate() -> &'static tokio::sync::Mutex<()> {
     static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     GATE.get_or_init(|| tokio::sync::Mutex::new(()))

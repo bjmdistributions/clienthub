@@ -16,7 +16,7 @@ tauri-build = { version = "2.0", features = [] }
 # Tauri core
 # `unstable` enables multiple webviews in one window — used to embed WhatsApp Web
 # directly inside the share panel (web.whatsapp.com refuses to be iframed).
-tauri = { version = "2.0", features = ["protocol-asset", "unstable"] }
+tauri = { version = "2.0", features = ["protocol-asset", "unstable", "tray-icon"] }
 tauri-plugin-dialog = "2.0"
 tauri-plugin-drag = "2"
 tauri-plugin-fs = "2.0"
@@ -104,6 +104,8 @@ image = "0.24"
 dirs = "5"
 rand = "0.8"
 tauri-plugin-autostart = "~2.5.1"
+# R-779: one Ecliptr per computer, so one closed to the tray is brought back instead of a second being started.
+tauri-plugin-single-instance = "2"
 
 # macOS 26 (Tahoe) launch-crash fix. macOS 26 changed the Obj-C type encoding for
 # fast enumeration (countByEnumeratingWithState:objects:count:) from 'q' to 'Q';
