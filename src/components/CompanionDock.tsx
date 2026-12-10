@@ -13,6 +13,7 @@ import {
   ArrowLeftRight,
   Moon,
   RefreshCw,
+  UserCheck,
 } from "lucide-react";
 import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
 import {
@@ -29,9 +30,10 @@ import {
 } from "../lib/agentApi";
 import { toast } from "./Toast";
 import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
+import { EclipseFollowUps } from "./companion/EclipseFollowUps";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
 
-type DrawerTab = "chat" | "journal" | "goals" | "calendar" | "providers";
+type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "providers";
 
 const CORNER_KEY = "ecliptr_companion_corner";
 const SLEEP_KEY = "ecliptr_companion_sleep";
@@ -577,10 +579,16 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
           </div>
 
           {/* Navigation Pill Strip */}
-          <div className="px-3 py-2 border-b border-line flex items-center gap-1 bg-surface flex-shrink-0 overflow-x-auto">
+          <div className="px-3 py-2 border-b border-line flex flex-wrap items-center gap-1 bg-surface flex-shrink-0">
             {(
               [
                 { id: "chat", label: "Chat", icon: MessageSquare },
+                // R-776: the follow-ups the pulse counts, as a list he can open and clear.
+                {
+                  id: "followups",
+                  label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups",
+                  icon: UserCheck,
+                },
                 { id: "journal", label: "Journal", icon: BookOpen },
                 { id: "goals", label: "Goals", icon: Target },
                 { id: "calendar", label: "Dates", icon: Calendar },
@@ -843,6 +851,17 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 </button>
               </form>
             </>
+          )}
+
+          {tab === "followups" && (
+            <EclipseFollowUps
+              onChanged={refreshPulse}
+              onOpenClient={(id) => {
+                setOpen(false);
+                window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "clients" }));
+                setTimeout(() => window.dispatchEvent(new CustomEvent("navigate-to-client", { detail: id })), 100);
+              }}
+            />
           )}
 
           {/* TAB 2: ORGANIZED JOURNAL & COMPANY NOTES */}

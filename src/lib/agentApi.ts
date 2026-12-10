@@ -131,6 +131,12 @@ export interface ScheduleSnapshot {
   }[];
 }
 
+export interface FollowUpsDue {
+  today: string;
+  can_edit: boolean;
+  followups: { client_id: string; name: string; company: string; follow_up_date: string; days_late: number }[];
+}
+
 export interface ProvidersStatus {
   secret_store_ready: boolean;
   is_superadmin: boolean;
@@ -240,6 +246,10 @@ export const agentApi = {
     detail?: string;
     client_name?: string;
   }) => agentRequest<{ ok: boolean; id: string }>("POST", "/api/agent/schedule", payload),
+  // R-776: the follow-ups due, and Done (day null) or Later (a new day) on one of them.
+  followups: () => agentRequest<FollowUpsDue>("GET", "/api/agent/followups"),
+  setFollowup: (clientId: string, day: string | null) =>
+    agentRequest<{ ok: boolean }>("POST", `/api/agent/followups/${encodeURIComponent(clientId)}`, { date: day }),
   providers: () => agentRequest<ProvidersStatus>("GET", "/api/agent/providers"),
   saveProviders: (payload: Record<string, unknown>) =>
     agentRequest<{ ok: boolean; pool: ProvidersStatus["pool"] }>("POST", "/api/agent/providers", payload),
