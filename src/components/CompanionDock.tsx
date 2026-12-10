@@ -61,6 +61,10 @@ const QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
     fill: "I have ",
   },
   {
+    label: "Invoice balances owed",
+    send: "How much money is left owed on my open invoices after linked payments?",
+  },
+  {
     label: "Deals, AR & freight radar",
     send: "Check deals, invoices, and freight needing attention",
   },

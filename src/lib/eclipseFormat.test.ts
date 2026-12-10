@@ -87,6 +87,12 @@ describe("formatEclipse", () => {
     expect(flat("an odd ` mark and a ** pair")).toBe("an odd  mark and a  pair");
     expect(formatEclipse("").blocks).toEqual([]);
   });
+
+  it("replaces pipe separators and markdown table dividers with line breaks", () => {
+    const out = flat("| Invoice | Owed |\n| --- | --- |\nINV-101 | Acme | $6,500 owed");
+    expect(out).not.toContain("|");
+    expect(out).toContain("INV-101\nAcme\n$6,500 owed");
+  });
 });
 
 describe("eclipseCommand", () => {

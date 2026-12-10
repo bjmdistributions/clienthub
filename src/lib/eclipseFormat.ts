@@ -33,6 +33,9 @@ const TOOLS: Record<string, EclipseAction> = {
   find_buyers_for_item: { label: "Find buyers for item", fill: "Who would buy " },
   recommend_live_inventory_matches: { label: "Live inventory buyer matches", send: "With my live inventory, is there anything someone has bought or similar that I should recommend sending to them?" },
   get_deal_and_ops_radar: { label: "Deals and freight radar", send: "Check deals, invoices, and freight needing attention" },
+  get_invoice_balances_owed: { label: "Invoice balances owed", send: "How much money is left owed on my open invoices after linked payments?" },
+  list_team_members: { label: "Team members", send: "Who is on my team?" },
+  propose_team_message: { label: "Message a team member", fill: "Send a message to " },
 };
 
 const MAX_ACTIONS = 8;
@@ -112,9 +115,18 @@ export function formatEclipse(reply: string): { blocks: EclipseBlock[]; actions:
   };
   for (const rawLine of (reply ?? "").replace(/\r\n?/g, "\n").split("\n")) {
     const line = rawLine.trim();
-    if (!line || /^([-*_])\1{2,}$/.test(line)) {
+    if (!line || /^([-*_])\1{2,}$/.test(line) || (/^\|?[\s:-]+\|[\s|:-]*$/.test(line) && line.includes("-"))) {
       flush();
       continue;
+    }
+    if (line.includes(" | ") || (line.startsWith("|") && line.endsWith("|") && line.split("|").length >= 4)) {
+      const cells = line.replace(/^\|+|\|+$/g, "").split("|").map((s) => s.trim()).filter(Boolean);
+      if (cells.length >= 2) {
+        flush();
+        para.push(...cells);
+        flush();
+        continue;
+      }
     }
     const bullet = /^[-*•]\s+(.*)$/.exec(line);
     const numbered = /^\d{1,2}[.)]\s+(.*)$/.exec(line);

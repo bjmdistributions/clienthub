@@ -15,6 +15,7 @@ import { EclipseProposalCard } from "./EclipseProposalCard";
 import { EclipseActions, EclipseReply } from "./EclipseReply";
 
 const CHAT_QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
+  { label: "Invoice balances owed", send: "How much money is left owed on my open invoices after linked payments?" },
   { label: "Message a team member", fill: "Send a message to " },
   { label: "Message everyone on the team", fill: "Message everyone on the team: " },
   { label: "Live inventory pricing", send: "What pricing do I have on my live inventory?" },
