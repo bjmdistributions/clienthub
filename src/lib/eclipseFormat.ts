@@ -23,6 +23,7 @@ const TOOLS: Record<string, EclipseAction> = {
   schedule_calendar_date: { label: "Schedule a date", fill: "Schedule " },
   search_inbox_mail: { label: "Search my inbox", fill: "Search my inbox for " },
   find_customers_for_followup: { label: "Follow-ups due", send: "Find quiet customers due for a follow up" },
+  prepare_newsletter_outreach: { label: "Reach out in Newsletter", send: "Prepare a newsletter to reach out to clients with no contact yet" },
   scan_inbox_for_client_contacts: { label: "Scan my inbox", send: "Scan my inbox to update last contact with clients" },
   assess_client_needs: { label: "Assess client needs", send: "Assess client needs" },
   propose_customer_followup: { label: "Draft a follow-up", fill: "Draft a follow up for " },
