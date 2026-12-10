@@ -1228,6 +1228,9 @@ pub struct StockPlace {
     pub place: String,
     pub boxes: i64,
     pub qty: i64,
+    /// R-784: the load's lines its units here are counted under, so a sale can name them.
+    #[serde(default)]
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -1270,8 +1273,11 @@ fn add_place(places: &mut Vec<StockPlace>, b: &StockBox) {
         Some(p) => {
             p.boxes += 1;
             p.qty += b.qty;
+            if !p.lines.contains(&b.line_id) {
+                p.lines.push(b.line_id.clone());
+            }
         }
-        None => places.push(StockPlace { load_id: b.load_id.clone(), load: b.load_name.clone(), pallet: b.pallet, place: b.place.clone(), boxes: 1, qty: b.qty }),
+        None => places.push(StockPlace { load_id: b.load_id.clone(), load: b.load_name.clone(), pallet: b.pallet, place: b.place.clone(), boxes: 1, qty: b.qty, lines: vec![b.line_id.clone()] }),
     }
 }
 
@@ -1648,7 +1654,7 @@ Pallet 2	6 E"));
         assert_eq!(s.products.len(), 2);
         assert_eq!(s.products[0].listing, "off the storefront");
         assert_eq!(s.products[0].variants[0].label, "King / Mint");
-        assert_eq!(s.products[0].variants[0].places, vec![StockPlace { load_id: "L1".into(), load: "Load 1".into(), pallet: 1, place: "A4".into(), boxes: 2, qty: 4 }]);
+        assert_eq!(s.products[0].variants[0].places, vec![StockPlace { load_id: "L1".into(), load: "Load 1".into(), pallet: 1, place: "A4".into(), boxes: 2, qty: 4, lines: vec![mp.clone()] }]);
         assert_eq!(s.products[1].name, "Sleep Mask");
         assert_eq!(s.units, 124);
     }

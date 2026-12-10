@@ -80,6 +80,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
   const r = d.rollup;
   const unit = b.load_id ? "pairs" : "units";
   const live = d.orders.filter((o) => !o.undone);
+  const cash = d.cash_sales ?? [];
   const canRemove = live.length === 0 && d.payments.length === 0 && d.truck_cost.live === 0 && !b.from_deal_id;
   const canEdit = isAdmin(me) || can(me, "deal_flow:edit");
   const tookBoxes = new Set((held?.outs ?? []).filter((o) => !o.undone && o.takes.length > 0).map((o) => o.invoice_id));
@@ -170,7 +171,7 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
             <LinkDelivery buyId={b.id} exclude={new Set(live.map((o) => o.invoice_id))} onLinked={() => { setLinking(false); setPalletsKey((k) => k + 1); void load().then(() => onChanged?.()); }} onCancel={() => setLinking(false)} />
           </div>
         )}
-        {live.length === 0 ? (
+        {live.length === 0 ? cash.length > 0 ? null : (
           <p className="text-[12.5px] text-muted px-4 py-6">No sales yet. Press Add an invoice to put one on this load, even before the load is here, or import Whatnot sales from the Loads list.</p>
         ) : (
           <div className="overflow-x-auto">
@@ -190,6 +191,20 @@ export default function PurchasePanel({ buyId, onChanged, onOpenWarehouse, onRem
               <tbody>{live.map((o) => <OrderRow key={o.id} o={o} d={d} unit="units" numbers={numbers} busy={busy} run={run}
                 onGrab={tookBoxes.has(o.invoice_id) ? () => setGrab(grab === o.invoice_id ? null : o.invoice_id) : undefined} />)}</tbody>
             </table>
+          </div>
+        )}
+        {cash.length > 0 && (
+          <div className={`px-4 py-3 ${live.length > 0 ? "border-t border-line" : ""}`}>
+            <div className="text-[13px] font-semibold text-ink">Sold for cash</div>
+            <p className="text-[12.5px] text-muted mt-0.5">Sold off a pallet from Warehouse, Stock. Counted in this load's units and profit, never in Financials. Undo one there.</p>
+            {cash.map((s) => (
+              <div key={s.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 py-2 border-t border-line mt-2 text-[13px]">
+                <span className="flex-1 basis-40 min-w-0 text-ink"><span className="tabular-nums">{n0(s.units)}</span> {s.what || "units"}<span className="text-muted">, {dayWord(s.sold_on)}, pallet {s.pallet}, {s.buyer || "Walk-in"}</span></span>
+                {numbers && <span className="text-muted tabular-nums">cost {fmtAmount(s.cost ?? 0)}</span>}
+                {numbers && <span className="text-ink tabular-nums">cash {fmtAmount(s.cash)}</span>}
+                {numbers && <span className="text-ink font-semibold tabular-nums">made {fmtAmount(s.made ?? 0)}</span>}
+              </div>
+            ))}
           </div>
         )}
         {held && grabbing && (

@@ -594,6 +594,30 @@ struct Worked {
     /// buyer came up short by then.
     closed: bool,
     shorts: BTreeMap<String, f64>,
+    /// R-784: the load's live cash sales, each in the plan as an order that keeps its own cost.
+    cash: Vec<crate::warehouse_loads::CashSale>,
+}
+
+/// R-784: the live cash sales off the pallets of a buy's load (the delivery it sits on, and the delivery holding the
+/// pallets it was received on), oldest first.
+fn cash_of(c: &rusqlite::Connection, b: &BuyRow) -> Vec<crate::warehouse_loads::CashSale> {
+    let ids: Vec<String> = c
+        .prepare("SELECT id FROM warehouse_loads WHERE COALESCE(buy_id,'') = ?1 OR id = ?2 ORDER BY created_at")
+        .and_then(|mut st| st.query_map([&b.id, &b.load_id], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default();
+    let mut out: Vec<crate::warehouse_loads::CashSale> = ids.iter().flat_map(|id| crate::warehouse_loads::cash_sales(c, id).unwrap_or_default()).collect();
+    out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    out
+}
+
+fn cash_order_id(sale_id: &str) -> String {
+    format!("cash-{sale_id}")
+}
+
+/// R-784: a cash sale in the plan. It counts its units after every invoice's, takes its share of the load's cost as
+/// its own (so no bank row is ever booked to it and what paid for it stays held on the buy), and writes nothing.
+fn cash_ins(cash: &[crate::warehouse_loads::CashSale]) -> Vec<core::OrderIn> {
+    cash.iter().map(|s| core::OrderIn { id: cash_order_id(&s.id), count: s.units as f64, goods_typed: None, own_cost: true }).collect()
 }
 
 /// Whether a cost line is this order's (each buy writes only its own two ids on a deal).
@@ -648,7 +672,10 @@ fn work_as(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, u
     let trucks = trucks_of(c, &b.id);
     let tc = truck_cost_of(&trucks);
     let t = totals_of(&b, &tc);
-    let ins: Vec<core::OrderIn> = live.iter().map(|o| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
+    let mut ins: Vec<core::OrderIn> = live.iter().map(|o| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
+    // R-784: the cash sales, after the invoices (their shorts are 0).
+    let cash = cash_of(c, &b);
+    ins.extend(cash_ins(&cash));
     // R-715: sold out, the units the orders took less what their buyers came up short by are all the load had.
     let closed = !b.sold_out_at.is_empty() || close.is_some();
     let mut shorts = BTreeMap::new();
@@ -716,7 +743,7 @@ fn work_as(c: &rusqlite::Connection, buy_id: &str, link: Option<(&str, Kind)>, u
         let _ = stage;
         lines.insert(d.clone(), (want_lines, now_lines, o.id.clone()));
     }
-    Ok(Worked { b, ords, deal_of_order, owned, rows, t, trucks, tc, plan, wants, lines, closed, shorts })
+    Ok(Worked { b, ords, deal_of_order, owned, rows, t, trucks, tc, plan, wants, lines, closed, shorts, cash })
 }
 
 fn line(id: String, amount: f64, count: f64, paid: bool, paid_at: &str, category: &str, supplier: (&str, Option<String>), note: String) -> SupplierPayment {
@@ -914,7 +941,9 @@ fn markup_shares(c: &rusqlite::Connection, b: &BuyRow) -> Vec<(String, f64)> {
     }
     let ords = orders(c, &b.id);
     let live: Vec<(&OrderRow, Option<String>)> = ords.iter().filter(|o| !o.undone).map(|o| (o, deal_of(c, &o.invoice_id))).filter(|(_, d)| d.is_some()).collect();
-    let ins: Vec<core::OrderIn> = live.iter().map(|(o, _)| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
+    let mut ins: Vec<core::OrderIn> = live.iter().map(|(o, _)| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: o.goods_typed, own_cost: o.own_cost }).collect();
+    // R-784: the cash sales count their units here as in `work`, after the invoices.
+    ins.extend(cash_ins(&cash_of(c, b)));
     let (t, ins) = if b.sold_out_at.is_empty() {
         (totals_of(b, &tc), ins)
     } else {
@@ -1000,12 +1029,13 @@ pub(crate) fn load_cost(c: &rusqlite::Connection, id: &str) -> Result<f64, Strin
 
 /// R-715: why the load as worked out cannot be marked sold out, or None.
 fn close_error(w: &Worked) -> Option<&'static str> {
-    let ins: Vec<core::OrderIn> = w
+    let mut ins: Vec<core::OrderIn> = w
         .ords
         .iter()
         .filter(|o| !o.undone && w.deal_of_order.contains_key(&o.id))
         .map(|o| core::OrderIn { id: o.id.clone(), count: o.count, goods_typed: None, own_cost: o.own_cost })
         .collect();
+    ins.extend(cash_ins(&w.cash));
     let shorts: Vec<f64> = ins.iter().map(|o| w.shorts.get(&o.id).copied().unwrap_or(0.0)).collect();
     core::sold_out_error(&ins, &shorts)
 }
@@ -1025,7 +1055,14 @@ fn detail_as(c: &rusqlite::Connection, id: &str, close: Option<&BTreeMap<String,
     if w.closed {
         left = 0.0;
     }
-    let money: Vec<core::OrderMoney> = w.plan.orders.iter().filter_map(|p| w.deal_of_order.get(&p.id).map(|d| order_money(c, d, p))).collect();
+    let mut money: Vec<core::OrderMoney> = w.plan.orders.iter().filter_map(|p| w.deal_of_order.get(&p.id).map(|d| order_money(c, d, p))).collect();
+    // R-784: a cash sale brought in its cash, all of it received, and cost its share of the load.
+    for s in &w.cash {
+        let id = cash_order_id(&s.id);
+        if let Some(p) = w.plan.orders.iter().find(|p| p.id == id) {
+            money.push(core::OrderMoney { id, sales: s.cash, received: s.cash, other_cost: 0.0, refunds: 0.0, own_cost: core::r2(p.goods_net + p.ship) });
+        }
+    }
     let mut roll = core::rollup(&t, &w.plan, &money, left);
     roll.state = core::po_state(w.b.units_received.is_some(), roll.refund_left, roll.owed_supplier, w.tc.live > 0).to_string();
     if w.closed {
@@ -1072,6 +1109,18 @@ fn detail_as(c: &rusqlite::Connection, id: &str, close: Option<&BTreeMap<String,
             })
         })
         .collect();
+    // R-784: the cash sales off this load's pallets, each with what it cost and made.
+    let cash_json: Vec<Value> = w
+        .cash
+        .iter()
+        .map(|s| {
+            let f = roll.orders.iter().find(|f| f.id == cash_order_id(&s.id));
+            json!({
+                "id": s.id, "load_id": s.load_id, "units": s.units, "cash": s.cash, "buyer": s.buyer, "sold_on": s.sold_on, "what": s.what, "pallet": s.pallet,
+                "cost": f.map(|f| f.cost).unwrap_or(0.0), "made": f.map(|f| f.made).unwrap_or(0.0),
+            })
+        })
+        .collect();
     let owned_by_txn = |t: &str| -> f64 { w.owned.iter().filter(|a| a.txn_id == t).map(|a| a.amount).sum() };
     let payments: Vec<Value> = w
         .rows
@@ -1105,6 +1154,7 @@ fn detail_as(c: &rusqlite::Connection, id: &str, close: Option<&BTreeMap<String,
         "unit_goods": w.plan.unit_goods, "unit_ship": w.plan.unit_ship, "unit_markup": w.plan.unit_markup,
         "trucks": truck_rows(&w.trucks, &w.tc), "truck_cost": w.tc,
         "orders": orders_json,
+        "cash_sales": cash_json,
         "payments": payments,
         "missing": missing,
         "in_step": in_step(&w),
@@ -1823,7 +1873,9 @@ pub async fn add_warehouse_buy_order(id: String, invoice_id: String, count: f64,
                 if basis <= 0.0 {
                     return Err("Enter how many were bought on this order first.".into());
                 }
-                let left = (basis - core::total(ords.iter().filter(|o| !o.undone).map(|o| o.count))).max(0.0);
+                // R-784: units sold for cash are gone too.
+                let cash = core::total(cash_of(&c, &b).iter().map(|s| s.units as f64));
+                let left = (basis - core::total(ords.iter().filter(|o| !o.undone).map(|o| o.count)) - cash).max(0.0);
                 if count > left + 1e-9 {
                     return Err(format!("Only {} {} left on this order.", fmt_units(left), if (left - 1.0).abs() < 1e-9 { "is" } else { "are" }));
                 }
@@ -2618,4 +2670,94 @@ mod tests {
         take_load_pairs("ld_g".into(), Some("g-inv".into()), Some("G-INV".into()), None, takes(), None, None).await.unwrap();
         assert_eq!(on_map(), (2, 1, 3));
     }
+
+    /// R-784, on invented data: a cash sale off a named pallet lowers only that pallet, counts on its load (units sold,
+    /// the cash as sales, its share of the cost), leaves every invoice's cost as it was, makes no bank row, counts in
+    /// the final count when the load is marked sold out, and Undo puts all of it back.
+    #[tokio::test]
+    async fn r784_a_cash_sale_counts_on_its_load_and_never_in_financials() {
+        use crate::warehouse_loads::{cash_sale, undo_cash_sale};
+        let _db = crate::db::init_test_store();
+        let buy = create_warehouse_buy(BuyInput { name: Some("Invented cash load".into()), supplier_name: Some("Invented supplier".into()), units_bought: Some(10.0), goods_total: Some(100.0), ..Default::default() })
+            .await
+            .unwrap();
+        let id = buy["buy"]["id"].as_str().unwrap().to_string();
+        {
+            let c = conn().unwrap();
+            c.execute(
+                "INSERT INTO warehouse_loads (id, name, lines_json, buy_id, archived, unit, created_at, updated_at) VALUES ('ld_c', 'Invented cash load', ?1, ?2, 0, 'units', 't', 't')",
+                rusqlite::params![r#"[{"id":"c1","style":"Invented lamp","sizes":[{"size":"Each","qty":10}]}]"#, id],
+            )
+            .unwrap();
+            for (n, place, qty) in [(1, "A1", 6), (2, "B1", 4)] {
+                c.execute("INSERT INTO warehouse_load_pallets (id, load_id, number, location, archived, created_at, updated_at) VALUES (?1, 'ld_c', ?2, ?3, 0, 't', 't')", rusqlite::params![format!("pal-ld_c-{n}"), n, place]).unwrap();
+                c.execute(
+                    "INSERT INTO warehouse_cases (id, load_id, pallet, number, contents_json, kind, code, created_at, updated_at) VALUES (?1, 'ld_c', ?2, 1, ?3, 'box', ?4, 't', 't')",
+                    rusqlite::params![format!("cb{n}"), n, format!(r#"[{{"line_id":"c1","size":"Each","pairs":{qty}}}]"#), format!("{place}-1")],
+                )
+                .unwrap();
+            }
+        }
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let lines = || vec!["c1".to_string()];
+        let on = |s: &Value, pallet: i64| -> i64 {
+            s["products"].as_array().unwrap().iter()
+                .flat_map(|p| p["variants"].as_array().unwrap().iter())
+                .flat_map(|v| v["places"].as_array().unwrap().iter())
+                .find(|pl| pl["load_id"] == "ld_c" && pl["pallet"] == pallet)
+                .and_then(|pl| pl["qty"].as_i64())
+                .unwrap_or(0)
+        };
+        let bank_rows = || conn().unwrap().query_row("SELECT COUNT(*) FROM bank_txn", [], |r| r.get::<_, i64>(0)).unwrap();
+        let bank_before = bank_rows();
+
+        // Refused, and nothing written: more than the pallet holds (though the other pallet has some), a day to come, no day.
+        assert_eq!(cash_sale("ld_c".into(), 1, lines(), 7, 70.0, None, today.clone()).await.unwrap_err(), "Pallet 1 holds 6 of that now, so 7 cannot come off it.");
+        assert_eq!(cash_sale("ld_c".into(), 1, lines(), 1, 10.0, None, "2999-01-01".into()).await.unwrap_err(), "The day of the sale cannot be after today.");
+        assert_eq!(cash_sale("ld_c".into(), 1, lines(), 1, 10.0, None, "".into()).await.unwrap_err(), "Enter the day of the sale as a day.");
+
+        // An invoice for 5 first: its share of the cost is 5 x $10.
+        invoice("c-inv", "C-INV", 100.0);
+        add_warehouse_buy_order(id.clone(), "c-inv".into(), 5.0, None, None).await.unwrap();
+        assert_eq!(goods_line("c-inv").unwrap().amount, 50.0);
+
+        // 3 off pallet 1 for $60 cash.
+        let s = cash_sale("ld_c".into(), 1, lines(), 3, 60.0, Some("  ".into()), today.clone()).await.unwrap();
+        assert_eq!((on(&s, 1), on(&s, 2)), (3, 4), "{s}");
+        let mine: Vec<&Value> = s["sales"].as_array().unwrap().iter().filter(|x| x["load_id"] == "ld_c").collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!((mine[0]["units"].as_i64(), mine[0]["cash"].as_f64(), mine[0]["pallet"].as_i64(), mine[0]["what"].as_str(), mine[0]["buyer"].as_str()), (Some(3), Some(60.0), Some(1), Some("Invented lamp"), Some("")));
+        assert_eq!(s["costs"]["ld_c"], json!(10.0));
+        let sale_id = mine[0]["id"].as_str().unwrap().to_string();
+
+        let v = get_warehouse_buy(id.clone()).await.unwrap();
+        assert_eq!(v["rollup"]["sold"], json!(8.0), "5 on the invoice and 3 for cash");
+        assert_eq!(v["rollup"]["left"], json!(2.0));
+        assert_eq!((v["orders"][0]["goods"].as_f64(), goods_line("c-inv").unwrap().amount), (Some(50.0), 50.0), "the invoice's cost is what it was");
+        // An invoice for more than is left, the cash sale counted, is refused.
+        invoice("c-inv2", "C-INV2", 30.0);
+        assert_eq!(add_warehouse_buy_order(id.clone(), "c-inv2".into(), 3.0, None, None).await.unwrap_err(), "Only 2 are left on this order.");
+        assert_eq!(v["orders"].as_array().unwrap().len(), 1, "a cash sale is not an invoice order");
+        assert_eq!((v["cash_sales"][0]["cash"].as_f64(), v["cash_sales"][0]["cost"].as_f64(), v["cash_sales"][0]["made"].as_f64()), (Some(60.0), Some(30.0), Some(30.0)));
+        assert_eq!(v["rollup"]["sales"], json!(160.0));
+        assert_eq!(bank_rows(), bank_before, "a cash sale never makes a bank row");
+        assert_eq!(conn().unwrap().query_row("SELECT COUNT(*) FROM bank_allocation WHERE deal_flow_id LIKE 'cash-%' OR note LIKE '%cash sale%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+        // Sold out: the 8 units are all it had, $12.50 each. The invoice carries 5 of them, the cash sale 3.
+        let v = mark_warehouse_buy_sold_out(id.clone(), Some(true), None).await.unwrap();
+        assert_eq!(v["rollup"]["bought"], json!(8.0));
+        assert_eq!(goods_line("c-inv").unwrap().amount, 62.5);
+        assert_eq!(v["cash_sales"][0]["cost"], json!(37.5));
+        assert_eq!(cash_sale("ld_c".into(), 2, lines(), 1, 10.0, None, today.clone()).await.unwrap_err(), core::SOLD_OUT_CLOSED);
+        assert_eq!(undo_cash_sale("ld_c".into(), sale_id.clone()).await.unwrap_err(), core::SOLD_OUT_CLOSED);
+        mark_warehouse_buy_sold_out(id.clone(), Some(false), None).await.unwrap();
+
+        // Undo: the units are on the pallet again and the load no longer counts the sale.
+        let s = undo_cash_sale("ld_c".into(), sale_id).await.unwrap();
+        assert_eq!((on(&s, 1), on(&s, 2)), (6, 4));
+        assert!(s["sales"].as_array().unwrap().iter().all(|x| x["load_id"] != "ld_c"));
+        let v = get_warehouse_buy(id.clone()).await.unwrap();
+        assert_eq!((v["rollup"]["sold"].as_f64(), v["rollup"]["sales"].as_f64(), v["cash_sales"].as_array().unwrap().len()), (Some(5.0), Some(100.0), 0));
+    }
+
 }

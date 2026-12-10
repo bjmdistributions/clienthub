@@ -3570,6 +3570,8 @@ export interface BuyDetail {
   };
   rollup: BuyRollup; unit_goods: number; unit_ship: number; unit_markup: number; trucks: TruckRow[]; truck_cost: TruckCost;
   orders: BuyOrder[]; payments: BuyPayment[];
+  /** R-784: units sold off its pallets for cash, each with its share of the load's cost. */
+  cash_sales?: CashSale[];
   missing: { invoice_id: string; number: string; count: number; own_cost: boolean }[];
   in_step: boolean; can_book_bank?: boolean;
   /** R-715: why the load cannot be marked sold out, on a sold-out read or a preview. */
@@ -4674,12 +4676,18 @@ export interface CountProductsAnswer {
   cost: { load: number; units: number; unit: number | null };
 }
 export interface CountInventoryAnswer { made: number; added: number; taken_back: number; lots: string[] }
-export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number }
+export interface StockPlace { load_id: string; load: string; pallet: number; place: string; boxes: number; qty: number; /** R-784: the load's lines its units here are counted under. */ lines?: string[] }
+/** R-784: a cash sale off a pallet. Kept in Warehouse only: it counts on its load and never in Financials. */
+export interface CashSale { id: string; load_id: string; load?: string; units: number; cash: number; buyer: string; sold_on: string; created_at: string; what: string; pallet: number; cost?: number; made?: number }
 export interface StockProduct {
   name: string; lot_id: string; listing: string; unit_price: number; photo: string; qty: number; boxes: number;
-  variants: { label: string; qty: number; places: StockPlace[]; /** R-740: its SKU from the load, "" when none. */ sku?: string }[];
+  variants: { label: string; qty: number; places: StockPlace[]; /** R-740: its SKU from the load, "" when none. */ sku?: string; /** R-768: its price a unit in Inventory, 0 when none. */ unit_price?: number }[];
 }
-export interface WarehouseStock { products: StockProduct[]; older: { name: string; kind: string; units: number }[]; units: number; boxes: number }
+export interface WarehouseStock {
+  products: StockProduct[]; older: { name: string; kind: string; units: number }[]; units: number; boxes: number;
+  /** R-784: each load's landed cost a unit, the category of each Inventory product by lot id, the cash sales of the last 30 days. */
+  costs?: Record<string, number>; categories?: Record<string, string>; sales?: CashSale[];
+}
 
 export interface LotBulkEditFields {
   expire_days?: number;
@@ -4953,6 +4961,10 @@ export const api = {
   countInventory: (loadId: string, plan: CountPlan, leaveOut: string[], newKeys: string[]) =>
     invoke<CountInventoryAnswer>("count_inventory", { loadId, plan, leaveOut, new: newKeys }),
   warehouseStock: () => invoke<WarehouseStock>("warehouse_stock"),
+  /** R-784: sell units off one pallet for cash. Answers with Stock as it stands after. */
+  cashSale: (loadId: string, o: { pallet: number; lines: string[]; qty: number; cash: number; buyer: string; day: string }) =>
+    invoke<WarehouseStock>("cash_sale", { loadId, pallet: o.pallet, lines: o.lines, qty: o.qty, cash: o.cash, buyer: o.buyer || null, day: o.day }),
+  undoCashSale: (loadId: string, outId: string) => invoke<WarehouseStock>("undo_cash_sale", { loadId, outId }),
   updateWarehouseLoad: (id: string, patch: { name?: string; notes?: string; archived?: boolean; unit?: "pairs" | "units" }) =>
     invoke<LoadDetail>("update_warehouse_load", { id, name: patch.name ?? null, notes: patch.notes ?? null, archived: patch.archived ?? null, unit: patch.unit ?? null }),
   addWarehouseLoadLine: (id: string, line: NewLine) => invoke<LoadDetail>("add_warehouse_load_line", { id, line }),

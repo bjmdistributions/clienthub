@@ -2963,4 +2963,15 @@ const MIGRATIONS: &[(u32, &str)] = &[
         ALTER TABLE invoices ADD COLUMN paid_by_link TEXT NOT NULL DEFAULT '';
         "#,
     ),
+    (
+        133,
+        // R-784: a cash sale off a pallet, made in Warehouse > Stock. It is an out with no invoice whose `sold_on` is
+        // the day of the sale ('' on every other out) and `cash_total` the cash taken. Kept in Warehouse only: it
+        // counts on its load (units sold, what it made) and never makes a bank row. Synced (the server's sync.rs
+        // ALTER list adds the same columns first), so heal generation 22 refreshes warehouse_load_outs.
+        r#"
+        ALTER TABLE warehouse_load_outs ADD COLUMN cash_total REAL DEFAULT 0;
+        ALTER TABLE warehouse_load_outs ADD COLUMN sold_on TEXT DEFAULT '';
+        "#,
+    ),
 ];
