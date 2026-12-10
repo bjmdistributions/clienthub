@@ -369,16 +369,31 @@ export function dayLabel(ymd: string): string {
 
 // ── R-581: lists, filters, the map's colours, what they said ──
 
-/** Where a warehouse stands on the map and in the legend, furthest first. */
-export type Stage = "stop" | "converted" | "supplier" | "replied" | "emailed" | "waiting" | "not_emailed";
+/** Where a warehouse stands on the map and in the legend, furthest first.
+ *  Bland gray = no response; vivid colors = active replies, stock, converted, or bounced/blocked. */
+export type Stage = "stop" | "bounced" | "converted" | "supplier" | "has_goods" | "replied" | "emailed" | "waiting" | "not_emailed";
 export const STAGES: [Stage, string, string][] = [
-  ["not_emailed", "Not emailed", "--c-muted"], ["waiting", "Waiting to send", "--c-warning"], ["emailed", "Emailed, no reply", "--c-step-now"], ["replied", "Replied", "--c-accent"],
-  ["supplier", "Supplier", "--c-ink"], ["converted", "Converted", "--c-success"], ["stop", "Do not contact", "--c-danger"],
+  ["emailed", "No response", "--c-muted"],
+  ["not_emailed", "Not emailed", "--c-line-3"],
+  ["waiting", "Queued", "--c-warning"],
+  ["replied", "Replied", "--c-accent"],
+  ["has_goods", "Has goods", "--c-step-now"],
+  ["supplier", "Supplier", "--c-ink"],
+  ["converted", "Converted", "--c-success"],
+  ["bounced", "Bounced / Blocked", "--c-danger"],
+  ["stop", "Do not contact", "--c-danger"],
 ];
+
+export function isBouncedOrBlocked(l: Lead): boolean {
+  return l.delivery_status === "bounced" || l.delivery_status === "blocked" || (l.failed ?? 0) > 0;
+}
+
 export function stageOf(l: Lead): Stage {
   if (l.status === "do_not_contact") return "stop";
   if (l.status === "converted") return "converted";
   if (l.status === "supplier") return "supplier";
+  if (l.status === "has_goods") return "has_goods";
+  if (l.delivery_status === "bounced" || l.delivery_status === "blocked") return "bounced";
   if (l.replied) return "replied";
   if (l.emailed) return "emailed";
   return l.queued ? "waiting" : "not_emailed";

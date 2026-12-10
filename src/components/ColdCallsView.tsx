@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, Share2, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Copy, FileDown, FileUp, ListChecks, Mail, Pencil, Phone, Plus, Reply, Search, Send, Settings2, Share2, Sparkles, X } from "lucide-react";
 import StatusPill from "./StatusPill";
 import { AddressInput, PageActions, Tabs, useCountUp } from "./ui";
 import ColdCallsMap from "./ColdCallsMap";
@@ -12,7 +12,7 @@ import { can } from "../lib/permissions";
 import { useSessionMe } from "../lib/useSessionMe";
 import { api, type Supplier } from "../lib/api";
 import {
-  AI_CATEGORY_LABEL, ANSWERED_HOW, KIND_LABEL, OVERSEAS_CHECKS, isOverseas, OUTCOMES, OUTCOME_LABEL, REACH, REPLY_TAG, STATUSES, STATUS_LABEL, TOKENS, attemptLine, emailedLine, inReach, MAIL, mailLines, mailOf, nextLine, noEmail, rollout,
+  AI_CATEGORY_LABEL, ANSWERED_HOW, KIND_LABEL, OVERSEAS_CHECKS, isBouncedOrBlocked, isOverseas, OUTCOMES, OUTCOME_LABEL, REACH, REPLY_TAG, STATUSES, STATUS_LABEL, TOKENS, attemptLine, emailedLine, inReach, MAIL, mailLines, mailOf, nextLine, noEmail, rollout,
   COLD_LEAD_OPEN_KEY, outreach, rate, saidLine, sendable, type DraftEmail, type ImportAnswer, type LeadListName, type Lead, type LeadDetail, type LeadList, type LeadStatus, type MailStage, type OutreachReply, type PumpState, type Skipped,
 } from "../lib/outreach";
 
@@ -130,10 +130,11 @@ export default function ColdCallsView() {
   const [review, setReview] = useState<{ emails: DraftEmail[]; skipped: Skipped[] } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [imported, setImported] = useState<ImportAnswer | null>(null);
-  const [view, setView] = useState<"leads" | "noemail" | "map" | "text" | "replies" | "overseas">("leads");
-  // R-581: the list picked at the top ("" is every list) and a status on top of the chips ("" is any). The list is kept per computer.
-  const [list, setListState] = useState<string>(() => { try { return localStorage.getItem(LIST_KEY) ?? ""; } catch { return ""; } });
+  const [view, setView] = useState<"leads" | "bounced" | "noemail" | "map" | "text" | "replies" | "overseas">("leads");
+  // Default to "" (All lists) so opening Cold calls immediately shows all total outreach statistics.
+  const [list, setListState] = useState<string>("");
   const setList = (n: string) => { setListState(n); try { localStorage.setItem(LIST_KEY, n); } catch { /* blocked: kept until reload */ } };
+  const [showDashMap, setShowDashMap] = useState(true);
   const [status, setStatus] = useState<string>("");
   const [renaming, setRenaming] = useState<LeadListName | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -169,13 +170,11 @@ export default function ColdCallsView() {
   // R-631: overseas suppliers live in their own tab, never among the warehouses, the map or the texts.
   const leads = useMemo(() => everyLead.filter((l) => !isOverseas(l) && (!pickedList || l.list === pickedList)), [everyLead, pickedList]);
   const overseas = useMemo(() => everyLead.filter(isOverseas), [everyLead]);
-  const bouncedCount = useMemo(() => leads.filter((l) => l.delivery_status === "bounced" || l.delivery_status === "blocked").length, [leads]);
+  const bouncedCount = useMemo(() => leads.filter(isBouncedOrBlocked).length, [leads]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return leads.filter((l) => {
-      const okFilter = filter === "bounced"
-        ? (l.delivery_status === "bounced" || l.delivery_status === "blocked")
-        : inReach(l, filter);
+      const okFilter = filter === "bounced" ? isBouncedOrBlocked(l) : inReach(l, filter);
       return okFilter && (!status || l.status === status)
         && (!q || `${l.company} ${l.city} ${l.state} ${l.email} ${l.contact_name} ${l.phone} ${l.delivery_error ?? ""}`.toLowerCase().includes(q));
     });
@@ -278,26 +277,77 @@ export default function ColdCallsView() {
 
       {data && (
         <>
-          {lists.length > 0 && (
-            <div className="flex gap-2.5 mb-4 overflow-x-auto p-px pb-1.5">
-              <ListCard name="All lists" n={allLists} on={!pickedList} onPick={() => setList("")} />
-              {lists.map((x) => (
-                <ListCard key={x.name} name={x.name} n={x} on={pickedList === x.name} onPick={() => setList(x.name)} onRename={() => setRenaming(x)} />
-              ))}
-            </div>
-          )}
+          {/* 1. Top dashboard KPIs (All lists & All time total emails sent by default) */}
           <ColdCallsAnalyticsStrip
             listName={pickedList}
             refreshTick={refreshTick}
             onShowReplies={() => setView("replies")}
-            onShowBounced={() => { setView("leads"); setFilter("bounced"); setStatus(""); }}
+            onShowBounced={() => setView("bounced")}
+            onClearList={() => setList("")}
           />
+
+          {/* 2. Specific list selector strip */}
+          {lists.length > 0 && (
+            <div className="mb-4">
+              <div className="text-[11.5px] font-medium text-muted mb-1.5 px-0.5">
+                Select a list to filter stats, map, and leads
+              </div>
+              <div className="flex gap-2.5 overflow-x-auto p-px pb-1.5">
+                <ListCard name="All lists" n={allLists} on={!pickedList} onPick={() => setList("")} />
+                {lists.map((x) => (
+                  <ListCard key={x.name} name={x.name} n={x} on={pickedList === x.name} onPick={() => setList(x.name)} onRename={() => setRenaming(x)} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 3. Embedded 2D Outreach Activity Map (gray = bland no response, color = activity/response) */}
+          {view !== "map" && leads.length > 0 && (
+            <section className="cc-panel p-4 mb-4" aria-label="2D Outreach activity map">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div className="min-w-0">
+                  <h2 className="m-0 text-[14.5px] font-semibold text-ink tracking-[-0.2px]">
+                    2D Outreach map{pickedList ? ` · ${pickedList}` : " · All lists"}
+                  </h2>
+                  <p className="m-0 text-[12px] text-muted mt-0.5">
+                    Gray pins are emailed with no response yet. Colored pins highlight replies, stock, conversions, and bounced emails.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDashMap((v) => !v)}
+                  className="ui-btn !py-1 !px-2.5 !text-[12px]"
+                >
+                  {showDashMap ? "Hide map" : "Show 2D map"}
+                </button>
+              </div>
+              {showDashMap && (
+                <ColdCallsMap
+                  leads={leads}
+                  onOpen={setOpenId}
+                  compact
+                  listLabel={pickedList || "all"}
+                  onExpand={() => setView("map")}
+                />
+              )}
+            </section>
+          )}
+
+          {/* 4. Email stage flow & daily rollout */}
           <Overview leads={leads} count={mailCount} filter={filter} shownList={shownList} list={data}
             onFilter={(k) => { setView("leads"); setFilter(filter === k ? "all" : k); setStatus(""); }} onSettings={() => setSettingsOpen(true)} />
 
           <div className="flex flex-wrap items-center justify-between gap-3 mt-7 mb-3">
             <Tabs label="Cold calls" value={view} onChange={(v) => setView(v as typeof view)}
-              tabs={([["leads", "Warehouses", 0], ["noemail", "No email", notAttempted], ["map", "Map", 0], ["text", "To text", toText], ["replies", "Replies", data.replies_waiting ?? 0], ["overseas", "Overseas", 0]] as ["leads" | "noemail" | "map" | "text" | "replies" | "overseas", string, number][])
+              tabs={([
+                ["leads", "Warehouses", 0],
+                ["replies", "Replies", data.replies_waiting ?? 0],
+                ["bounced", "Bounced", bouncedCount],
+                ["noemail", "No email", notAttempted],
+                ["text", "To text", toText],
+                ["map", "Map", 0],
+                ["overseas", "Overseas", 0],
+              ] as ["leads" | "bounced" | "noemail" | "map" | "text" | "replies" | "overseas", string, number][])
                 .map(([id, label, n]) => ({ id, label, count: n > 0 ? n : undefined }))} />
             {view === "leads" && (
               <label className="ui-search w-72 max-w-full">
@@ -309,7 +359,8 @@ export default function ColdCallsView() {
 
           {view === "overseas" ? <OverseasList leads={overseas} onOpen={setOpenId} onAdd={() => setForm({ kind: "overseas" })} />
           : view === "replies" ? <Replies settings={data.settings} onOpenLead={setOpenId} onChanged={load} onSettings={() => setSettingsOpen(true)} />
-          : view === "map" ? <ColdCallsMap leads={leads} onOpen={setOpenId} />
+          : view === "bounced" ? <BouncedList leads={leads} onOpen={setOpenId} onEdit={(l) => setForm(l)} />
+          : view === "map" ? <ColdCallsMap leads={leads} onOpen={setOpenId} listLabel={pickedList || "all"} />
           : view === "text" ? <TextList leads={leads} onOpen={setOpenId} onChanged={load} />
           : view === "noemail" ? <NoEmailList leads={leads} logisticsEnabled={Boolean(data.logistics_share_enabled)} onOpen={setOpenId} onChanged={load} /> : <>
           <div className="flex flex-wrap items-center gap-2 mb-2">
@@ -770,6 +821,131 @@ function TextList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id: st
             </div>
           ))}
         </div>
+      )}
+    </>
+  );
+}
+
+/** Dedicated separated list of all bounced, blocked, and failed emails so dead/rejected addresses stay out of active outreach. */
+function BouncedList({ leads, onOpen, onEdit }: { leads: Lead[]; onOpen: (id: string) => void; onEdit: (l: Lead) => void }) {
+  const [kind, setKind] = useState<"all" | "blocked" | "bounced" | "failed">("all");
+  const [q, setQ] = useState("");
+  const pool = useMemo(() => leads.filter(isBouncedOrBlocked), [leads]);
+  const blockedN = useMemo(() => pool.filter((l) => l.delivery_status === "blocked").length, [pool]);
+  const bouncedN = useMemo(() => pool.filter((l) => l.delivery_status === "bounced").length, [pool]);
+  const failedN = useMemo(() => pool.filter((l) => !l.delivery_status && (l.failed ?? 0) > 0).length, [pool]);
+  const shown = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return pool.filter((l) => {
+      if (kind === "blocked" && l.delivery_status !== "blocked") return false;
+      if (kind === "bounced" && l.delivery_status !== "bounced") return false;
+      if (kind === "failed" && (Boolean(l.delivery_status) || !(l.failed ?? 0))) return false;
+      if (!needle) return true;
+      return `${l.company} ${l.contact_name} ${l.email} ${l.list ?? ""} ${l.delivery_error ?? ""} ${l.failed_error ?? ""}`
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [pool, kind, q]);
+
+  const askAudit = () => {
+    window.dispatchEvent(
+      new CustomEvent("eclipse-ask", {
+        detail: { prompt: "Audit all my bounced and blocked Cold Calls emails, group them by error reason, and tell me how to improve deliverability." },
+      })
+    );
+  };
+
+  return (
+    <>
+      <div className="cc-panel p-5 mb-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0 flex-1 basis-40">
+          <div className="text-[18px] font-medium tracking-[-0.3px] text-ink tabular-nums flex items-center gap-2">
+            <AlertTriangle size={18} className="text-danger-ink shrink-0" />
+            {pool.length === 0 ? "No bounced or blocked emails" : `${pool.length} bounced or blocked ${pool.length === 1 ? "email" : "emails"}`}
+          </div>
+          <div className="text-[12.5px] text-muted mt-0.5">
+            Kept separate from active outreach and excluded from your meaningful answer rate. Fix typos to retry, or call them directly.
+          </div>
+        </div>
+        {pool.length > 0 && (
+          <button type="button" onClick={askAudit} className={ghost}>
+            <Sparkles size={14} /> Audit with Eclipse
+          </button>
+        )}
+      </div>
+
+      {pool.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["all", "All", pool.length],
+                ["blocked", "Blocked / Spam filter", blockedN],
+                ["bounced", "Bounced", bouncedN],
+                ["failed", "SMTP failed", failedN],
+              ] as ["all" | "blocked" | "bounced" | "failed", string, number][]
+            )
+              .filter(([k, , n]) => k === "all" || n > 0)
+              .map(([k, lb, n]) => (
+                <button key={k} type="button" onClick={() => setKind(k)} className={`ui-opt ${kind === k ? "on" : ""}`}>
+                  {lb} <span className="tabular-nums opacity-60 ml-1">{n}</span>
+                </button>
+              ))}
+          </div>
+          <label className="ui-search w-72 max-w-full">
+            <Search size={14} />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search company, email, or error" aria-label="Search bounced emails" />
+          </label>
+        </div>
+      )}
+
+      {shown.length === 0 ? (
+        <div className="py-16 text-center text-[13px] text-muted">
+          {pool.length === 0 ? "Every email sent so far went through cleanly with no bounces or blocks detected." : "No bounced emails match this filter."}
+        </div>
+      ) : (
+        <table className="ui-table ui-table-click cc-table">
+          <thead>
+            <tr>
+              <th>Warehouse</th>
+              <th>Email</th>
+              <th>Type</th>
+              <th>Why it couldn&apos;t get through</th>
+              <th className="r">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((l) => {
+              const reason = l.delivery_error || l.failed_error || "Email bounced or could not be delivered";
+              const badge = l.delivery_status === "blocked" ? "Blocked" : l.delivery_status === "bounced" ? "Bounced" : "SMTP failed";
+              return (
+                <tr key={l.id} onClick={() => onOpen(l.id)}>
+                  <td className="max-w-0 w-[24%]">
+                    <div className="text-[14px] font-medium text-ink truncate">{l.company}</div>
+                    <div className="text-[12px] text-muted truncate">
+                      {[l.city, l.state].filter(Boolean).join(", ")}{l.list ? ` · ${l.list}` : ""}
+                    </div>
+                  </td>
+                  <td className="max-w-0 w-[22%]">
+                    <div className="text-[13px] text-ink truncate select-text">{l.email || "No email"}</div>
+                    {l.phone && <div className="text-[12px] text-muted tabular-nums">{l.phone_shown || l.phone}</div>}
+                  </td>
+                  <td className="whitespace-nowrap">
+                    <StatusPill tone="danger" size="md">{badge}</StatusPill>
+                  </td>
+                  <td className="max-w-0 w-[32%]">
+                    <div className="text-[12.5px] text-danger-ink line-clamp-2" title={reason}>{reason}</div>
+                  </td>
+                  <td className="r whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => onEdit(l)} className={`${ghost} !py-1 !px-2.5 !text-[12px]`}>
+                      <Pencil size={12} /> Edit email
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       )}
     </>
   );

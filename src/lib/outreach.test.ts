@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptLine, emailedLine, inReach, mailLines, mailOf, noEmail, rate, rollout, saidLine, spread, stageOf, type Lead } from "./outreach";
+import { attemptLine, emailedLine, inReach, isBouncedOrBlocked, mailLines, mailOf, noEmail, rate, rollout, saidLine, spread, stageOf, type Lead } from "./outreach";
 
 // R-581: the Cold calls rules this screen keeps for itself. Everything else (emailed, replied, no reply, texted,
 // what they said) the server works out; these only read it.
@@ -14,12 +14,19 @@ describe("Cold calls lists and the map", () => {
     expect(stageOf(lead())).toBe("not_emailed");
     expect(stageOf(lead({ emailed: true }))).toBe("emailed");
     expect(stageOf(lead({ emailed: true, replied: true, status: "talking" }))).toBe("replied");
+    expect(stageOf(lead({ emailed: true, status: "has_goods" }))).toBe("has_goods");
+    expect(stageOf(lead({ emailed: true, delivery_status: "bounced" }))).toBe("bounced");
+    expect(stageOf(lead({ emailed: true, delivery_status: "blocked" }))).toBe("bounced");
     expect(stageOf(lead({ replied: true, status: "supplier" }))).toBe("supplier");
     expect(stageOf(lead({ replied: true, status: "converted" }))).toBe("converted");
     expect(stageOf(lead({ replied: true, status: "do_not_contact" }))).toBe("stop");
     // R-607: queued and not gone yet has its own colour, so a stalled queue is seen on the map.
     expect(stageOf(lead({ queued: 1 }))).toBe("waiting");
     expect(stageOf(lead({ queued: 1, emailed: true }))).toBe("emailed");
+    expect(isBouncedOrBlocked(lead({ delivery_status: "bounced" }))).toBe(true);
+    expect(isBouncedOrBlocked(lead({ delivery_status: "blocked" }))).toBe(true);
+    expect(isBouncedOrBlocked(lead({ failed: 1 }))).toBe(true);
+    expect(isBouncedOrBlocked(lead({ emailed: true }))).toBe(false);
   });
 
   it("writes a rate so a small one is not 0% (R-643)", () => {

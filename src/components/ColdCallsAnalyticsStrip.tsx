@@ -7,12 +7,13 @@ interface Props {
   refreshTick: number;
   onShowReplies: () => void;
   onShowBounced: () => void;
+  onClearList?: () => void;
 }
 
 const WINDOWS: [number, string][] = [
-  [7, "7d"],
-  [30, "30d"],
   [0, "All time"],
+  [30, "30d"],
+  [7, "7d"],
 ];
 
 function fmtPct(v: number): string {
@@ -20,8 +21,8 @@ function fmtPct(v: number): string {
   return `${v < 10 ? v.toFixed(1).replace(/\.0$/, "") : Math.round(v)}%`;
 }
 
-export default function ColdCallsAnalyticsStrip({ listName, refreshTick, onShowReplies, onShowBounced }: Props) {
-  const [days, setDays] = useState<number>(30);
+export default function ColdCallsAnalyticsStrip({ listName, refreshTick, onShowReplies, onShowBounced, onClearList }: Props) {
+  const [days, setDays] = useState<number>(0);
   const [data, setData] = useState<OutreachAnalytics | null>(null);
   const [classifying, setClassifying] = useState(false);
   const [showLists, setShowLists] = useState(false);
@@ -62,9 +63,18 @@ export default function ColdCallsAnalyticsStrip({ listName, refreshTick, onShowR
     <section className="cc-panel p-4 mb-4" aria-label="Cold calls performance breakdown">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          <h2 className="m-0 text-[14.5px] font-semibold text-ink tracking-[-0.2px]">
-            Outreach performance{listName ? ` · ${listName}` : ""}
+          <h2 className="m-0 text-[15px] font-semibold text-ink tracking-[-0.2px]">
+            {listName ? `${listName} stats` : "All lists · Total outreach"}
           </h2>
+          {listName && onClearList && (
+            <button
+              type="button"
+              onClick={onClearList}
+              className="ui-opt !py-0.5 !px-2 !text-[11.5px]"
+            >
+              Back to all lists
+            </button>
+          )}
           <div className="inline-flex items-center gap-1">
             {WINDOWS.map(([d, label]) => (
               <button
