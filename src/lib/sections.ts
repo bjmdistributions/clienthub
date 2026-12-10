@@ -80,9 +80,8 @@ export const SECTIONS: SectionDef[] = [
     { id: "datasafety", label: "Data safety" },
   ] },
   { id: "settings", label: "Settings", tabs: [{ id: "settings", label: "Settings" }] },
-  // R-743: Members left Settings and is the last thing on the sidebar (Jack: "make members the very last thing in
-  // navbar so it can be easier to communicate with them").
-  { id: "members", label: "Members", tabs: [{ id: "members", label: "Members" }] },
+  // R-743: Chat (formerly Members) left Settings and is the last thing on the sidebar.
+  { id: "members", label: "Chat", tabs: [{ id: "members", label: "Chat" }] },
 ];
 
 /** Every screen id with its label, in section order (the split picker and the All screens menu). */

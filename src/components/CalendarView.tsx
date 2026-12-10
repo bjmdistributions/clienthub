@@ -154,7 +154,7 @@ function openDestinationLabel(ev: CalendarEventItem): string {
     case "call":
       return "Open in Booked calls";
     case "task":
-      return "Open in Members";
+      return "Open in Chat";
     default:
       return "Open";
   }

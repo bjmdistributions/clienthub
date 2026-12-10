@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  ArrowUp, Check, ChevronLeft, Copy, CornerUpLeft, Download, FileText, Forward as ForwardIcon, Heart, Image as ImageIcon, Laugh, ListTodo, Play,
+  ArrowUp, Check, ChevronLeft, Copy, CornerUpLeft, Download, FileText, Forward as ForwardIcon, Heart, Image as ImageIcon, Laugh, ListTodo, Mail, MessageSquare, Play,
   SlidersHorizontal, ThumbsUp, Trash2, Users, X,
 } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -9,6 +9,7 @@ import { Section } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
 import { api, type Client, type Me } from "../lib/api";
+import { agentApi } from "../lib/agentApi";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
 import { fmtAmount, localDay } from "../lib/format";
 import { can } from "../lib/permissions";
@@ -23,8 +24,11 @@ import {
 } from "../lib/teamChat";
 import { MEMBERS_OPEN_KEY, openCard, startTask, taskHand } from "../lib/teamOpen";
 import { useWide } from "../lib/useWide";
+import { CompanionAvatar } from "./companion/CompanionAvatar";
+import { EclipseChatPane } from "./companion/EclipseChatPane";
+import { EmailInboxPane } from "./EmailView";
 
-// R-707: Settings, Members. Everyone in the organization with their photo, and a conversation with each of them.
+// R-707: Chat (formerly Members). Everyone in the organization with their photo, Eclipse Bot, and Email inbox toggle.
 // Open to every member, a Logistics-only account included. Role and pay controls stay on the admin's Team screen.
 
 
@@ -56,10 +60,13 @@ function RoomAvatar({ size }: { size: number }) {
 }
 
 export default function MembersPanel({ me }: { me?: Me | null }) {
+  const [chatMode, setChatMode] = useState<"dm" | "email">("dm");
   const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [room, setRoom] = useState<TeamRoom | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [open, setOpen] = useState<TeamMember | null>(null);
+  const [eclipseOpen, setEclipseOpen] = useState(false);
+  const [eclipsePending, setEclipsePending] = useState(0);
   // R-746: on a wide window the people stay on the left and the conversation is beside them.
   const wide = useWide();
 
@@ -76,35 +83,121 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
       try { want = sessionStorage.getItem(MEMBERS_OPEN_KEY); if (want) sessionStorage.removeItem(MEMBERS_OPEN_KEY); } catch { /* ignore */ }
       if (want) {
         const hit = r.room && want === r.room.id ? roomAsMember(r.room) : r.members.find((m) => m.id === want && !m.me);
-        if (hit) setOpen(hit);
+        if (hit) {
+          setChatMode("dm");
+          setEclipseOpen(false);
+          setOpen(hit);
+        }
       }
     } catch (e) {
       setFailed(typeof e === "string" ? e : "Could not load your team. Check your connection and try again.");
     }
+    agentApi.pulse()
+      .then((p) => setEclipsePending(p.counts?.pending_proposals ?? 0))
+      .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
   // The list follows new messages while it is showing.
   useEffect(() => {
-    if (open && !wide) return;
+    if (chatMode !== "dm") return;
+    if ((open || eclipseOpen) && !wide) return;
     const t = window.setInterval(load, 30_000);
     window.addEventListener("focus", load);
     return () => { window.clearInterval(t); window.removeEventListener("focus", load); };
-  }, [open, wide, load]);
+  }, [chatMode, open, eclipseOpen, wide, load]);
 
-  if (open && !wide) return <Conversation who={open} me={me} onBack={() => { setOpen(null); load(); }} />;
+  const modeToggle = (
+    <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+      <div
+        role="tablist"
+        aria-label="Chat mode"
+        className="inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={chatMode === "dm"}
+          onClick={() => setChatMode("dm")}
+          className={`inline-flex items-center gap-1.5 px-3 h-8 rounded-lg text-[13px] font-medium transition-colors ${
+            chatMode === "dm"
+              ? "bg-surface text-ink shadow-sm"
+              : "text-muted hover:text-ink"
+          }`}
+        >
+          <MessageSquare size={14} /> Direct messages
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={chatMode === "email"}
+          onClick={() => setChatMode("email")}
+          className={`inline-flex items-center gap-1.5 px-3 h-8 rounded-lg text-[13px] font-medium transition-colors ${
+            chatMode === "email"
+              ? "bg-surface text-ink shadow-sm"
+              : "text-muted hover:text-ink"
+          }`}
+        >
+          <Mail size={14} /> Email
+        </button>
+      </div>
+    </div>
+  );
+
+  if (chatMode === "email") {
+    return (
+      <div>
+        {modeToggle}
+        <EmailInboxPane showComposeToggle />
+      </div>
+    );
+  }
+
+  if (eclipseOpen && !wide) {
+    return (
+      <div>
+        {modeToggle}
+        <div className="border border-line rounded-2xl overflow-hidden bg-surface" style={{ height: "max(480px, calc(100vh - 196px))" }}>
+          <EclipseChatPane
+            onBack={() => { setEclipseOpen(false); load(); }}
+            onTeamMessageSent={load}
+            onPulseUpdate={(p) => setEclipsePending(p.counts?.pending_proposals ?? 0)}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (open && !wide) {
+    return (
+      <div>
+        {modeToggle}
+        <Conversation who={open} me={me} onBack={() => { setOpen(null); load(); }} />
+      </div>
+    );
+  }
 
   if (failed && !members) {
     return (
-      <Section>
-        <p className="text-[13px] text-muted m-0">{failed}</p>
-        <button type="button" onClick={load} className="ui-link mt-2">Try again</button>
-      </Section>
+      <div>
+        {modeToggle}
+        <Section>
+          <p className="text-[13px] text-muted m-0">{failed}</p>
+          <button type="button" onClick={load} className="ui-link mt-2">Try again</button>
+        </Section>
+      </div>
     );
   }
-  if (!members) return <Section><p className="text-[13px] text-muted m-0">Loading your team...</p></Section>;
+  if (!members) {
+    return (
+      <div>
+        {modeToggle}
+        <Section><p className="text-[13px] text-muted m-0">Loading your team...</p></Section>
+      </div>
+    );
+  }
 
   const others = members.filter((m) => !m.me);
-  const person = (key: string, avatar: ReactNode, name: string, line: string, when: string, unread: number, onOpen: (() => void) | null, on: boolean, you = false) => (
+  const person = (key: string, avatar: ReactNode, name: string, line: string, when: string, unread: number, onOpen: (() => void) | null, on: boolean, you = false, badgeText?: string) => (
     <div key={key}
       role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} aria-current={on ? "true" : undefined}
       onClick={onOpen ?? undefined}
@@ -115,6 +208,7 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
         <div className="flex items-center gap-2 min-w-0">
           <span className={`truncate text-[14px] ${unread > 0 ? "font-semibold text-ink" : "font-medium text-ink"}`}>{name}</span>
           {you && <StatusPill tone="neutral">You</StatusPill>}
+          {badgeText && <StatusPill tone="neutral">{badgeText}</StatusPill>}
         </div>
         <div className="text-[12px] text-muted truncate">{line}</div>
       </div>
@@ -126,32 +220,59 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
   );
   const people = (
     <div className="flex flex-col gap-0.5">
+      {person(
+        "eclipse-bot",
+        <CompanionAvatar mood={eclipsePending > 0 ? "nudge" : "idle"} size={38} interactive={false} />,
+        "Eclipse Bot",
+        eclipsePending > 0
+          ? `${eclipsePending} approval${eclipsePending === 1 ? "" : "s"} waiting`
+          : "Ask anything or message your team",
+        "",
+        eclipsePending,
+        () => { setOpen(null); setEclipseOpen(true); },
+        eclipseOpen,
+        false,
+        "AI",
+      )}
       {room && others.length > 0 && person(
         "team", <RoomAvatar size={38} />, room.display_name,
         room.last ? `${room.last.from_me ? "You" : firstName(room.last.from_name) || "Someone"}: ${room.last.body.replace(/\s+/g, " ")}` : "The whole team in one conversation",
-        room.last ? whenLabel(room.last.created_at) : "", open?.id === room.id ? 0 : room.unread, () => setOpen(roomAsMember(room)), open?.id === room.id,
+        room.last ? whenLabel(room.last.created_at) : "", open?.id === room.id ? 0 : room.unread, () => { setEclipseOpen(false); setOpen(roomAsMember(room)); }, open?.id === room.id,
       )}
       {members.map((x) => person(
         x.id, <Avatar m={x} size={38} />, x.display_name,
         x.last ? `${x.last.from_me ? "You: " : ""}${x.last.body.replace(/\s+/g, " ")}` : roleLine(x) || (x.me ? "Your account" : "No messages yet"),
-        x.last ? whenLabel(x.last.created_at) : "", open?.id === x.id ? 0 : x.unread, x.me ? null : () => setOpen(x), open?.id === x.id, x.me,
+        x.last ? whenLabel(x.last.created_at) : "", open?.id === x.id ? 0 : x.unread, x.me ? null : () => { setEclipseOpen(false); setOpen(x); }, open?.id === x.id, x.me,
       ))}
       {others.length === 0 && (
         <p className="text-[13px] text-muted mt-3 mb-0 px-2.5">No one else is in your organization yet. An admin adds people under Team and pay, Invites.</p>
       )}
     </div>
   );
-  if (!wide) return <Section><ChatSettings />{people}</Section>;
+  if (!wide) return <div>{modeToggle}<Section><ChatSettings />{people}</Section></div>;
   return (
-    <div className="grid grid-cols-[minmax(240px,300px)_minmax(0,1fr)] border border-line rounded-2xl overflow-hidden bg-surface" style={{ height: "max(480px, calc(100vh - 150px))" }}>
-      <div className="border-r border-line p-2 overflow-y-auto flex flex-col min-h-0">
-        {people}
-        <div className="mt-auto pt-3 px-2.5"><ChatSettings /></div>
-      </div>
-      <div className="min-w-0 min-h-0">
-        {open
-          ? <Conversation key={open.id} who={open} me={me} wide onBack={() => { setOpen(null); load(); }} />
-          : <div className="h-full grid place-items-center text-[14px] text-muted px-6 text-center">Pick a person to see your conversation.</div>}
+    <div>
+      {modeToggle}
+      <div className="grid grid-cols-[minmax(240px,300px)_minmax(0,1fr)] border border-line rounded-2xl overflow-hidden bg-surface" style={{ height: "max(480px, calc(100vh - 196px))" }}>
+        <div className="border-r border-line p-2 overflow-y-auto flex flex-col min-h-0">
+          {people}
+          <div className="mt-auto pt-3 px-2.5"><ChatSettings /></div>
+        </div>
+        <div className="min-w-0 min-h-0">
+          {eclipseOpen ? (
+            <EclipseChatPane
+              wide
+              onTeamMessageSent={load}
+              onPulseUpdate={(p) => setEclipsePending(p.counts?.pending_proposals ?? 0)}
+            />
+          ) : open ? (
+            <Conversation key={open.id} who={open} me={me} wide onBack={() => { setOpen(null); load(); }} />
+          ) : (
+            <div className="h-full grid place-items-center text-[14px] text-muted px-6 text-center">
+              Pick a person or Eclipse Bot to see your conversation.
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -764,7 +885,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
     <div ref={root} className={`chat chat-tone-${tone} relative ${wide ? "h-full flex flex-col" : "max-w-[760px]"}`}>
       {!wide && (
         <button type="button" onClick={onBack} className="ui-link muted mb-3">
-          <ChevronLeft size={14} /> Members
+          <ChevronLeft size={14} /> Chat
         </button>
       )}
       <div className={`flex items-center gap-3 pb-3 border-b border-line ${wide ? "px-5 pt-4" : ""}`}>
