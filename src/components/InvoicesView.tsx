@@ -1,4 +1,4 @@
-import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Plus, RotateCcw, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
+import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Package, Plus, RotateCcw, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, Client, Invoice, LineItem, PaymentMethod, LineItemTemplate, Payment, CompanyInfo, InvoiceTemplate, DealFlow, type BuyBrief, type ManifestGridSheet, type PurchaseRow } from "../lib/api";
 import { canSeePayments } from "../lib/dealPayments";
@@ -8,8 +8,10 @@ import { parseLineItems, queryTokens, matchesAllTokens, matchingItems, describeI
 import { fmtAmount, localDay, projectedCostOf } from "../lib/format";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { changeRate, type TakenLine } from "../lib/invoiceImport";
+import { type TakenLine } from "../lib/invoiceImport";
+import { applyBulkPrice, groupGrabByBuy, type GrabLineItem, type WhGrabTag } from "../lib/invoiceWarehouse";
 import InvoiceImport from "./InvoiceImport";
+import InvoiceWarehousePicker from "./InvoiceWarehousePicker";
 
 import RecurringView from "./RecurringView";
 import InvoicePreview, { DEFAULT_INVOICE_TEMPLATE } from "./InvoicePreview";
@@ -666,7 +668,7 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
   // form is open, so saving can take exactly what the invoice ends up carrying off the
   // shelf. It never reaches the stored invoice — see plainLines.
   // `tick` (R-697) marks a line for a price change together; plainLines leaves it off the stored invoice.
-  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag; tick?: boolean })[]>(() => {
+  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag; grab?: WhGrabTag; tick?: boolean })[]>(() => {
     if (initial) {
       const parsed: LineItem[] = JSON.parse(initial.line_items_json || "[]");
       return parsed.length ? parsed : [{ description: "", qty: 1, rate: 0, amount: 0 }];
@@ -674,6 +676,7 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
     if (prefill?.lines.length) return prefill.lines.map((l) => ({ ...l }));
     return [{ description: "", qty: 1, rate: 0, amount: 0 }];
   });
+  const [grabOpen, setGrabOpen]     = useState(false);
   const whOut = !initial && prefill?.warehouse ? changesForInvoice(items) : [];
   const whUnits = !initial && prefill?.warehouse ? unitsOnInvoice(items) : 0;
   // R-519 phase 2: a delivery line's pairs are fixed (qty is read-only); a deleted line takes none.
@@ -793,19 +796,22 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
   }, []);
   const addTaken = (taken: TakenLine[]) => {
     // The blank line a new invoice opens with gives way to them.
-    const kept = items.filter((it) => it.description.trim() || it.amount || it.wh || it.dl);
+    const kept = items.filter((it) => it.description.trim() || it.amount || it.wh || it.dl || it.grab);
     setItems([...kept, ...taken.map((l) => ({ ...l, tick: true }))]);
     setSheet(null);
     toast(`${taken.length} ${taken.length === 1 ? "line" : "lines"} added`);
   };
+  const addGrabbed = (grabbed: GrabLineItem[]) => {
+    const kept = items.filter((it) => it.description.trim() || it.amount || it.wh || it.dl || it.grab);
+    setItems([...kept, ...grabbed]);
+    toast(`${grabbed.length} ${grabbed.length === 1 ? "line" : "lines"} grabbed from ${grabbed[0]?.grab?.buy_name ?? "warehouse"}`);
+  };
+  const grabGroups = groupGrabByBuy(items);
   const tickedCount = items.filter((it) => it.tick).length;
-  const changePrice = (dir: 1 | -1) => {
-    if (!(changeBy > 0)) { toast("Type how much to change the price by.", "error"); return; }
-    setItems(items.map((it) => {
-      if (!it.tick) return it;
-      const rate = changeRate(it.rate || 0, changeBy, changeUnit, dir);
-      return { ...it, rate, amount: (it.qty || 0) * rate };
-    }));
+  const changePrice = (mode: "raise" | "lower" | "set") => {
+    if (mode !== "set" && !(changeBy > 0)) { toast("Type how much to change the price by.", "error"); return; }
+    if (mode === "set" && !(changeBy >= 0)) { toast("Type the price to set.", "error"); return; }
+    setItems(applyBulkPrice(items, mode, changeBy, changeUnit));
   };
 
   // Standing clause config. The 24-hour notice is display-only here (it is a standing
@@ -894,9 +900,12 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
       // "" (not undefined) when the toggle is off, so switching it off on an existing
       // invoice actually clears the stored clause instead of merging the old one back.
       const data = { due_date: dueDate, issue_date: issueDate, line_items: plainLines(items), tax_rate: taxRate / 100, notes: notes || undefined, recurring: recurring || undefined, return_policy: policyOn ? policyText : "" };
-      if (initial) await api.updateInvoice(initial.id, data);
-      else {
+      let savedId = initial ? initial.id : "";
+      if (initial) {
+        await api.updateInvoice(initial.id, data);
+      } else {
         const invId = await api.createInvoice({ ...data, client_id: cid });
+        savedId = invId;
         // Draw the credit down only for what the invoice actually carries: if the line
         // was deleted again by hand, `negTotal` is 0 and nothing is spent.
         const negTotal = -items.reduce((sum, it) => sum + Math.min(it.amount, 0), 0);
@@ -959,6 +968,69 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
             .catch((e: any) => toast(`Invoice created, but its pallets were not saved: ${e}`, "error"));
         }
       }
+      // Multi-truckload warehouse grab: link each truckload independently, deduct its hard-counted boxes
+      // off the floor, and let warehouse_buys write each truckload's own landed-cost line on Deal Flow.
+      const grabs = groupGrabByBuy(items);
+      if (savedId && grabs.length > 0) {
+        const invNum = await api.getInvoice(savedId).then((v) => v?.number ?? "").catch(() => "");
+        const linkedSummary: string[] = [];
+        for (const g of grabs) {
+          let unitsToLink = g.totalUnits;
+          if (g.takes.length > 0 && g.load_id) {
+            try {
+              let takes = g.takes;
+              if (initial) {
+                const curLoad = await api.getWarehouseLoad(g.load_id).catch(() => null);
+                const prevOut = curLoad?.outs.find((o) => !o.undone && o.invoice_id === savedId);
+                if (prevOut) {
+                  const merged = new Map<string, { line_id: string; size: string; pairs: number }>();
+                  for (const t of [...prevOut.takes, ...g.takes]) {
+                    const k = `${t.line_id}|${t.size}`;
+                    const cur = merged.get(k);
+                    if (cur) cur.pairs += t.pairs;
+                    else merged.set(k, { line_id: t.line_id, size: t.size, pairs: t.pairs });
+                  }
+                  await api.undoLoadOut(g.load_id, prevOut.id);
+                  takes = [...merged.values()];
+                }
+              }
+              const res = await api.takeLoadPairs(g.load_id, {
+                invoiceId: savedId,
+                reference: invNum,
+                note: "Invoiced",
+                takes,
+                over: true,
+              });
+              const short = (res.short ?? []).reduce((a, x) => a + Math.max(0, x.asked - x.taken), 0);
+              if (short > 0) {
+                unitsToLink = Math.max(0, g.totalUnits - short);
+                toast(`${g.buy_name}: ${short.toLocaleString()} units were no longer on the floor.`, "error");
+              }
+            } catch (e: any) {
+              toast(`Invoice saved, but boxes from ${g.buy_name} were not taken off the floor: ${e}`, "error");
+            }
+          }
+          if (unitsToLink > 0) {
+            try {
+              if (initial) {
+                const bd = await api.getWarehouseBuy(g.buy_id).catch(() => null);
+                const prev = bd?.orders.find((o) => !o.undone && o.invoice_id === savedId);
+                if (prev) {
+                  await api.updateWarehouseBuyOrder(g.buy_id, prev.id, { undone: true });
+                  unitsToLink = prev.count + unitsToLink;
+                }
+              }
+              await api.addWarehouseBuyOrder(g.buy_id, savedId, unitsToLink);
+              linkedSummary.push(`${g.buy_name} (${unitsToLink.toLocaleString()})`);
+            } catch (e: any) {
+              toast(`Invoice saved, but ${g.buy_name} was not linked to Deal Flow: ${e}`, "error");
+            }
+          }
+        }
+        if (linkedSummary.length > 0) {
+          toast(`Linked to ${linkedSummary.join(" and ")}`);
+        }
+      }
       onClose();
     } catch (e: any) { toast(String(e), "error"); }
     finally { setSubmitting(false); }
@@ -977,6 +1049,7 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
         </div>
       )}
       {sheet && <InvoiceImport sheets={sheet.sheets} title={sheet.title} onAdd={addTaken} onClose={() => setSheet(null)} />}
+      {grabOpen && <InvoiceWarehousePicker existingItems={items} seesCost={seesCost} onAdd={addGrabbed} onClose={() => setGrabOpen(false)} />}
       <div className="w-full xl:flex-1 min-w-0 bg-surface border border-line rounded-xl p-6">
       <div className="flex justify-between items-center mb-5">
         <h3 className="text-[14px] font-medium text-ink">{initial ? "Edit invoice" : "New invoice"}</h3>
@@ -1169,6 +1242,29 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
         </div>
       )}
 
+      {/* Multi-truckload Deal Flow cost summary (internal only, never on PDF) */}
+      {grabGroups.length > 0 && seesCost && (
+        <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-surface-2 border border-line text-[12.5px]">
+          <div className="font-medium text-ink mb-1">
+            {grabGroups.length === 1 ? "Truckload cost going to Deal Flow" : `${grabGroups.length} separate truckload costs going to Deal Flow`}
+          </div>
+          <div className="space-y-0.5 tabular-nums text-ink-2">
+            {grabGroups.map((g) => (
+              <div key={g.buy_id} className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="truncate">
+                  <strong className="font-medium text-ink">{g.buy_name}</strong> · {g.totalUnits.toLocaleString()} {g.totalUnits === 1 ? "unit" : "units"}
+                  {g.unit_cost > 0 ? ` × ${fmtAmount(g.unit_cost)} landed ea` : ""}
+                </span>
+                {g.unit_cost > 0 && (
+                  <span className="font-medium text-ink shrink-0">{fmtAmount(Math.round(g.totalUnits * g.unit_cost * 100) / 100)}</span>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="text-[11.5px] text-muted mt-1">Each truckload links independently and writes its own cost line in Deal Flow — never shown on the customer PDF.</div>
+        </div>
+      )}
+
       {/* Line items */}
       <div className="mb-5">
         <div className="flex items-center gap-2.5 mb-2">
@@ -1184,7 +1280,8 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
           </div>
         </div>
         {items.map((it, i) => (
-          <div key={i} className="flex items-center gap-2.5 mb-1.5">
+          <div key={i} className="mb-1.5">
+          <div className="flex items-center gap-2.5">
           <input type="checkbox" className="cc-check flex-shrink-0" checked={!!it.tick}
             onChange={() => setItems(items.map((x, j) => (j === i ? { ...x, tick: !x.tick } : x)))} aria-label={`Tick line ${i + 1}`} />
           <div className="grid grid-cols-12 gap-2 flex-1 min-w-0">
@@ -1206,11 +1303,23 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
             </button>
           </div>
           </div>
+          {it.grab && (
+            <div className="pl-7 mt-0.5 text-[11.5px] text-muted flex flex-wrap items-center gap-x-2">
+              <span className="text-ink-2 font-medium">{it.grab.buy_name}</span>
+              <span>{it.grab.source === "hard_count" ? "From hard count" : "From original invoice"}</span>
+              {seesCost && it.grab.unit_cost > 0 && <span className="tabular-nums">· Cost {fmtAmount(it.grab.unit_cost)} ea</span>}
+            </div>
+          )}
+          </div>
         ))}
         <div className="flex items-center gap-3 mt-2 flex-wrap">
           <button onClick={() => setItems([...items, { description: "", qty: 1, rate: 0, amount: 0 }])}
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150">
             <Plus size={13} /> Add line
+          </button>
+          <button type="button" onClick={() => setGrabOpen(true)} title="Pick items from one or more warehouse truckloads (hard count or original invoice)."
+            className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150">
+            <Package size={13} /> Grab warehouse inventory
           </button>
           <button onClick={browseFile} disabled={reading} title="Take lines from someone else's invoice. You can also drop the file onto this screen."
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150 disabled:opacity-50">
@@ -1228,20 +1337,40 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
             </div>
           )}
         </div>
-        {/* R-697: the ticked lines' price changed together, by dollars or a percent of each line's rate. */}
-        {items.some((it) => it.description.trim() || it.rate) && (
+        {/* R-697: the ticked lines' price changed together, by dollars, percent, or flat rate. */}
+        {items.some((it) => it.description.trim() || it.rate || it.grab) && (
           <div className="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-line-2 text-[13px]">
+            <button
+              type="button"
+              className="ui-opt"
+              onClick={() => { const all = tickedCount === items.length; setItems(items.map((it) => ({ ...it, tick: !all }))); }}
+            >
+              {tickedCount === items.length ? "Clear all" : `Select all (${items.length})`}
+            </button>
+            {grabGroups.length > 1 && grabGroups.map((g) => (
+              <button
+                key={g.buy_id}
+                type="button"
+                className="ui-opt"
+                onClick={() => setItems(items.map((it) => ({ ...it, tick: it.grab?.buy_id === g.buy_id })))}
+              >
+                Only {g.buy_name}
+              </button>
+            ))}
             {tickedCount === 0 ? (
               <span className="text-muted">Tick lines to change their price together.</span>
             ) : (
               <>
-                <span className="text-ink">Change the price of {tickedCount} ticked {tickedCount === 1 ? "line" : "lines"} by</span>
+                <span className="text-ink">Change {tickedCount} ticked {tickedCount === 1 ? "line" : "lines"} by</span>
                 <NumberInput value={changeBy || ""} onValue={(n) => setChangeBy(n)} aria-label="How much"
                   className="w-20 h-8 px-2 border border-line rounded-lg text-[13px] tabular-nums bg-surface focus:outline-none focus:border-ink" />
                 <button type="button" className={`ui-opt ${changeUnit === "$" ? "on" : ""}`} onClick={() => setChangeUnit("$")}>$ each</button>
                 <button type="button" className={`ui-opt ${changeUnit === "%" ? "on" : ""}`} onClick={() => setChangeUnit("%")}>%</button>
-                <button type="button" className="ui-btn" onClick={() => changePrice(1)}>Raise</button>
-                <button type="button" className="ui-btn" onClick={() => changePrice(-1)}>Lower</button>
+                <button type="button" className="ui-btn" onClick={() => changePrice("raise")}>Raise</button>
+                <button type="button" className="ui-btn" onClick={() => changePrice("lower")}>Lower</button>
+                {changeUnit === "$" && (
+                  <button type="button" className="ui-btn" onClick={() => changePrice("set")}>Set to $</button>
+                )}
               </>
             )}
           </div>
