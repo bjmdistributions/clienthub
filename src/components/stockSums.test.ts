@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StockProduct, WarehouseStock } from "../lib/api";
-import { placesOf, sellable, stockTotals } from "./stockSums";
+import { formatPalletName, matchesStockQuery, placesOf, planMultiPalletSale, sellable, sellableVariants, stockTotals } from "./stockSums";
 
 // Invented stock: a sneaker in two sizes on pallets 3 and 7 of one load, a bottle on pallet 1 of another.
 const place = (load_id: string, pallet: number, qty: number, boxes: number, lines: string[]) => ({ load_id, load: load_id === "L1" ? "Load 12" : "Load 9", pallet, place: `A${pallet}`, boxes, qty, lines });
@@ -39,5 +39,37 @@ describe("Warehouse > Stock sums (R-784, R-785)", () => {
   it("leaves a place an older server sent without lines unsellable rather than guessing", () => {
     const old: StockProduct = { ...bottle, variants: [{ label: "", qty: 312, places: [{ load_id: "L2", load: "Load 9", pallet: 1, place: "A1", boxes: 13, qty: 312 }] }] };
     expect(sellable(old, "L2|1")).toEqual([]);
+  });
+
+  it("formats pallet names consistently across short codes, long locations, and unplaced pallets", () => {
+    expect(formatPalletName(3, "A3")).toBe("Pallet A3");
+    expect(formatPalletName(7, " B-12 ")).toBe("Pallet B-12");
+    expect(formatPalletName(2, "Back by office")).toBe("Pallet P2 (Back by office)");
+    expect(formatPalletName(5, "")).toBe("Pallet P5");
+    expect(formatPalletName(5, undefined)).toBe("Pallet P5");
+  });
+
+  it("allocates a multi-pallet sale across pallets and pro-rates cash to the exact cent", () => {
+    const size9 = sellableVariants(sneaker).find((v) => v.label === "Size 9")!;
+    expect(size9.qty).toBe(72);
+    const plan = planMultiPalletSale(size9.places, 60, 100);
+    expect(plan.allocated).toBe(60);
+    expect(plan.short).toBe(0);
+    expect(plan.slices.map((s) => [s.palletName, s.qty, s.cash])).toEqual([
+      ["Pallet A3", 48, 80],
+      ["Pallet A7", 12, 20],
+    ]);
+    // Penny rounding stays exact
+    const oddPlan = planMultiPalletSale(size9.places, 50, 100);
+    const sumCash = Math.round(oddPlan.slices.reduce((a, s) => a + s.cash, 0) * 100) / 100;
+    expect(sumCash).toBe(100);
+  });
+
+  it("matches stock search queries by product, variant, load, and pallet name", () => {
+    expect(matchesStockQuery(sneaker, "canvas")).toBe(true);
+    expect(matchesStockQuery(sneaker, "size 10")).toBe(true);
+    expect(matchesStockQuery(sneaker, "Pallet A7")).toBe(true);
+    expect(matchesStockQuery(sneaker, "load 12")).toBe(true);
+    expect(matchesStockQuery(sneaker, "A99")).toBe(false);
   });
 });

@@ -8,13 +8,16 @@ import { api, type BuyDetail, type PurchaseRow, type WarehouseStock } from "../l
 import type { LoadDetail, LoadSummary } from "../lib/deliveries";
 import { fmtAmount } from "../lib/format";
 import {
+  allocateGlobalStockTags,
   boxTakeKey,
+  buildGlobalStockRows,
   discrepancyOf,
   draftReserved,
   initialGrabRate,
   palletProgress,
   palletsForProduct,
   priceMapFromStock,
+  type GlobalStockRow,
   type GrabLineItem,
 } from "../lib/invoiceWarehouse";
 import { grabProducts, type GrabProduct } from "./WhereToGrab";
@@ -42,15 +45,19 @@ export default function InvoiceWarehousePicker({
 }: {
   existingItems: GrabLineItem[];
   seesCost: boolean;
-  onAdd: (lines: GrabLineItem[]) => void;
+  onAdd: (lines: GrabLineItem[]) => void | Promise<void>;
   onClose: () => void;
 }) {
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
+  const [mode, setMode] = useState<"search" | "truckloads">("search");
   const [buys, setBuys] = useState<PurchaseRow[]>([]);
   const [loadsByBuy, setLoadsByBuy] = useState<Record<string, LoadSummary>>({});
   const [stock, setStock] = useState<WarehouseStock | null>(null);
   const [q, setQ] = useState("");
+  const [globalQ, setGlobalQ] = useState("");
+  const [globalSel, setGlobalSel] = useState<Record<string, { qty: number; rate: number }>>({});
 
   // Opened truckload state
   const [openBuyId, setOpenBuyId] = useState<string | null>(null);
@@ -89,6 +96,9 @@ export default function InvoiceWarehousePicker({
         }
         setLoadsByBuy(byBuy);
         setStock(st);
+        if (!st?.products?.length && active.length > 0) {
+          setMode("truckloads");
+        }
       })
       .catch((e) => {
         if (alive) setErr(String(e));
@@ -233,26 +243,98 @@ export default function InvoiceWarehousePicker({
 
   const selectedUnits = selectedEntries.reduce((a, x) => a + x.qty, 0);
 
-  const confirmAdd = () => {
-    if (!detail || selectedEntries.length === 0) return;
-    const out: GrabLineItem[] = selectedEntries.map(({ row, qty, rate }) => ({
-      description: row.description,
-      qty,
-      rate: r2(rate),
-      amount: r2(qty * rate),
-      tick: true,
-      grab: {
-        buy_id: detail.buy.id,
-        buy_name: detail.buy.name,
-        load_id: row.load_id,
-        line_id: row.line_id,
-        size: row.size,
-        unit_cost: landedUnitCost,
-        source: row.source,
-      },
-    }));
-    onAdd(out);
-    onClose();
+  const globalRows = useMemo(() => buildGlobalStockRows(stock, reserved), [stock, reserved]);
+  const filteredGlobalRows = useMemo(() => {
+    const terms = globalQ.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return globalRows;
+    return globalRows.filter((r) => terms.every((t) => r.searchBlob.includes(t)));
+  }, [globalRows, globalQ]);
+
+  const toggleGlobalRow = (r: GlobalStockRow) => {
+    setGlobalSel((cur) => {
+      if (cur[r.key]) {
+        const next = { ...cur };
+        delete next[r.key];
+        return next;
+      }
+      return { ...cur, [r.key]: { qty: r.available, rate: r.defaultRate } };
+    });
+  };
+
+  const selectedGlobalEntries = useMemo(
+    () =>
+      globalRows
+        .filter((r) => globalSel[r.key] && globalSel[r.key].qty > 0)
+        .map((r) => ({
+          row: r,
+          qty: Math.min(r.available, Math.max(1, Math.round(globalSel[r.key].qty))),
+          rate: globalSel[r.key].rate,
+        })),
+    [globalRows, globalSel],
+  );
+  const selectedGlobalUnits = selectedGlobalEntries.reduce((a, x) => a + x.qty, 0);
+
+  const confirmGlobalAdd = async () => {
+    if (selectedGlobalEntries.length === 0 || saving) return;
+    setSaving(true);
+    setErr("");
+    try {
+      const loadIds = new Set<string>();
+      for (const { row } of selectedGlobalEntries) {
+        for (const pl of row.places) loadIds.add(pl.load_id);
+      }
+      const details: Record<string, LoadDetail | null> = {};
+      await Promise.all(
+        [...loadIds].map(async (lid) => {
+          details[lid] = await api.getWarehouseLoad(lid).catch(() => null);
+        }),
+      );
+      const out: GrabLineItem[] = selectedGlobalEntries.map(({ row, qty, rate }) => {
+        const tags = allocateGlobalStockTags(row, qty, buys, loadsByBuy, stock?.costs, details);
+        return {
+          description: row.description,
+          qty,
+          rate: r2(rate),
+          amount: r2(qty * rate),
+          tick: true,
+          ...(tags.length === 1 ? { grab: tags[0] } : tags.length > 1 ? { grabs: tags } : {}),
+        };
+      });
+      await onAdd(out);
+      onClose();
+    } catch (e) {
+      setErr(String(e));
+      setSaving(false);
+    }
+  };
+
+  const confirmAdd = async () => {
+    if (!detail || selectedEntries.length === 0 || saving) return;
+    setSaving(true);
+    setErr("");
+    try {
+      const out: GrabLineItem[] = selectedEntries.map(({ row, qty, rate }) => ({
+        description: row.description,
+        qty,
+        rate: r2(rate),
+        amount: r2(qty * rate),
+        tick: true,
+        grab: {
+          buy_id: detail.buy.id,
+          buy_name: detail.buy.name,
+          load_id: row.load_id,
+          line_id: row.line_id,
+          size: row.size,
+          unit_cost: landedUnitCost,
+          source: row.source,
+        },
+      }));
+      await onAdd(out);
+      onClose();
+    } catch (e) {
+      setErr(String(e));
+      setSaving(false);
+    }
   };
 
   const filteredBuys = useMemo(() => {
@@ -264,12 +346,15 @@ export default function InvoiceWarehousePicker({
   }, [buys, q]);
 
   const disc = detail ? discrepancyOf(detail.rollup.units_ordered, progress.totalCounted) : null;
+  const inSearchMode = mode === "search" && !openBuyId;
+  const activeCount = inSearchMode ? selectedGlobalEntries.length : selectedEntries.length;
+  const activeUnits = inSearchMode ? selectedGlobalUnits : selectedUnits;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
       <div
         role="dialog"
-        aria-label="Grab warehouse inventory"
+        aria-label="Pull from warehouse inventory"
         className="bg-surface border border-line rounded-xl w-full max-w-[780px] max-h-[85vh] flex flex-col overflow-hidden shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -293,7 +378,7 @@ export default function InvoiceWarehousePicker({
             )}
             <Package size={16} className="text-muted shrink-0" />
             <h2 className="text-[16px] font-semibold text-ink truncate">
-              {detail ? detail.buy.name : "Grab warehouse inventory"}
+              {detail ? detail.buy.name : "Pull from warehouse inventory"}
             </h2>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="text-muted hover:text-ink p-1 shrink-0">
@@ -301,11 +386,122 @@ export default function InvoiceWarehousePicker({
           </button>
         </div>
 
+        {/* Mode tabs when not inside a specific truckload */}
+        {!openBuyId && (
+          <div className="flex items-center gap-2 px-5 pt-3.5">
+            <button
+              type="button"
+              onClick={() => setMode("search")}
+              className={mode === "search" ? WH_BTN_PRIMARY : WH_BTN_SECONDARY}
+            >
+              Search inventory ({n0(globalRows.length)})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("truckloads")}
+              className={mode === "truckloads" ? WH_BTN_PRIMARY : WH_BTN_SECONDARY}
+            >
+              By truckload ({n0(buys.length)})
+            </button>
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
           {err && <p className="text-[13px] text-danger-ink mb-3">{err}</p>}
 
-          {!openBuyId ? (
+          {inSearchMode ? (
+            <>
+              <p className="text-[12.5px] text-muted mb-3">
+                Search exact products across all pallets and loads. Order any quantity up to the total on the floor — even if it is spread across multiple pallets or loads.
+              </p>
+              <label className="relative block mb-3">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                <input
+                  autoFocus
+                  value={globalQ}
+                  onChange={(e) => setGlobalQ(e.target.value)}
+                  placeholder="Search product, size, SKU, load, or pallet (e.g. Pallet A3)"
+                  className={`${WH_INPUT} pl-8`}
+                  style={WH_INPUT_BG}
+                />
+              </label>
+
+              {loading ? (
+                <div className="h-[100px] bg-surface-2 rounded-lg animate-pulse" />
+              ) : filteredGlobalRows.length === 0 ? (
+                <div className="text-center py-10 text-[13px] text-muted border border-dashed border-line rounded-lg">
+                  {globalRows.length === 0
+                    ? "No counted warehouse inventory on the floor yet. Switch to By truckload to pull from original supplier invoices."
+                    : "No warehouse inventory matches your search."}
+                </div>
+              ) : (
+                <div className="divide-y divide-line border border-line rounded-lg overflow-hidden">
+                  {filteredGlobalRows.map((r) => {
+                    const pick = globalSel[r.key];
+                    const checked = !!pick;
+                    return (
+                      <div
+                        key={r.key}
+                        className={`flex flex-wrap items-center gap-3 px-3.5 py-2.5 transition-colors ${checked ? "bg-surface-2" : "bg-surface"}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleGlobalRow(r)}
+                          aria-pressed={checked}
+                          className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                            checked ? "bg-ink border-ink text-surface" : "border-line-3 bg-surface"
+                          }`}
+                        >
+                          {checked && <Check size={12} />}
+                        </button>
+                        <div className="flex-1 basis-[240px] min-w-0 cursor-pointer" onClick={() => toggleGlobalRow(r)}>
+                          <div className="text-[13.5px] font-medium text-ink truncate">
+                            {r.description}
+                            {r.sku && <span className="ml-2 text-[11.5px] font-normal text-muted">SKU {r.sku}</span>}
+                          </div>
+                          <div className="text-[12px] text-muted flex flex-wrap gap-x-2.5">
+                            <span>{r.palletSummary}</span>
+                            <span className="tabular-nums font-medium text-ink-2">{n0(r.available)} total available</span>
+                          </div>
+                        </div>
+                        {checked && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <label className="text-[11.5px] text-muted flex items-center gap-1">
+                              Qty
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={pick.qty || ""}
+                                onChange={(e) => {
+                                  const v = Math.min(r.available, Math.max(0, parseInt(e.target.value.replace(/\D/g, ""), 10) || 0));
+                                  setGlobalSel((cur) => ({ ...cur, [r.key]: { ...pick, qty: v } }));
+                                }}
+                                className="w-[72px] h-8 px-2 border border-line rounded-md text-[13px] text-center tabular-nums bg-surface focus:outline-none focus:border-ink"
+                              />
+                            </label>
+                            <label className="text-[11.5px] text-muted flex items-center gap-1">
+                              Rate $
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={pick.rate || ""}
+                                onChange={(e) => {
+                                  const raw = e.target.value.replace(/[^0-9.]/g, "");
+                                  setGlobalSel((cur) => ({ ...cur, [r.key]: { ...pick, rate: parseFloat(raw) || 0 } }));
+                                }}
+                                className="w-[82px] h-8 px-2 border border-line rounded-md text-[13px] text-right tabular-nums bg-surface focus:outline-none focus:border-ink"
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : !openBuyId ? (
             <>
               <p className="text-[12.5px] text-muted mb-3">
                 Pick a truckload to select items from its hard count or original supplier invoice. You can grab from multiple truckloads onto the same invoice — each keeps its own cost in Deal Flow.
@@ -522,24 +718,32 @@ export default function InvoiceWarehousePicker({
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-line bg-surface-2">
           <div className="text-[12.5px] text-muted tabular-nums">
-            {detail && selectedEntries.length > 0
-              ? `${selectedEntries.length} ${selectedEntries.length === 1 ? "line" : "lines"} · ${n0(selectedUnits)} units from ${detail.buy.name}`
-              : detail
-                ? "Select one or more items to add to the invoice"
-                : "Choose a truckload above"}
+            {inSearchMode ? (
+              activeCount > 0
+                ? `${activeCount} ${activeCount === 1 ? "line" : "lines"} · ${n0(activeUnits)} units from warehouse stock`
+                : "Select one or more items to pull onto the invoice"
+            ) : detail && activeCount > 0 ? (
+              `${activeCount} ${activeCount === 1 ? "line" : "lines"} · ${n0(activeUnits)} units from ${detail.buy.name}`
+            ) : detail ? (
+              "Select one or more items to add to the invoice"
+            ) : (
+              "Choose a truckload above"
+            )}
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className={WH_BTN_SECONDARY}>
+            <button type="button" onClick={onClose} disabled={saving} className={WH_BTN_SECONDARY}>
               Cancel
             </button>
-            {detail && (
+            {(inSearchMode || detail) && (
               <button
                 type="button"
-                disabled={selectedEntries.length === 0}
-                onClick={confirmAdd}
+                disabled={activeCount === 0 || saving}
+                onClick={inSearchMode ? confirmGlobalAdd : confirmAdd}
                 className={WH_BTN_PRIMARY}
               >
-                Add {selectedEntries.length > 0 ? `${selectedEntries.length} ${selectedEntries.length === 1 ? "line" : "lines"}` : "lines"} to invoice
+                {saving
+                  ? "Adding…"
+                  : `Add ${activeCount > 0 ? `${activeCount} ${activeCount === 1 ? "line" : "lines"}` : "lines"} to invoice`}
               </button>
             )}
           </div>

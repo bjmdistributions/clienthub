@@ -35,6 +35,129 @@ export function sellable(p: StockProduct, at: string): SellPlace[] {
   return out;
 }
 
+/** Consistent pallet display name across Stock, Invoice picker, and Eclipse Bot.
+ *  Short floor codes (e.g. "A3", "B-12") render as "Pallet A3"; descriptive locations render as
+ *  "Pallet P7 (Back wall)"; unplaced pallets render as "Pallet P7". */
+export function formatPalletName(pallet: number, place?: string | null): string {
+  const l = (place || "").trim();
+  if (l && l.length <= 8 && /^[A-Za-z0-9-]+$/.test(l)) return `Pallet ${l}`;
+  if (l) return `Pallet P${pallet} (${l})`;
+  return `Pallet P${pallet}`;
+}
+
+/** One pallet deduction in a multi-pallet sale. */
+export interface MultiPalletSlice {
+  load_id: string;
+  load: string;
+  pallet: number;
+  place: string;
+  palletName: string;
+  lines: string[];
+  qty: number;
+  available: number;
+  cash: number;
+}
+
+/** One variant of a product with all pallets that hold it (or a single pallet if restricted). */
+export interface SellableVariant {
+  label: string;
+  sku: string;
+  qty: number;
+  unit_price: number;
+  places: StockPlace[];
+}
+
+/** All sellable variants of a product across all pallets (or filtered to one pallet key "load|pallet"). */
+export function sellableVariants(p: StockProduct, onlyPalletKey?: string): SellableVariant[] {
+  const out: SellableVariant[] = [];
+  for (const v of p.variants) {
+    const places = v.places
+      .filter((pl) => pl.qty > 0 && (pl.lines ?? []).length > 0 && (!onlyPalletKey || key(pl) === onlyPalletKey))
+      .slice()
+      .sort((a, b) => a.load.localeCompare(b.load) || a.pallet - b.pallet);
+    const qty = places.reduce((s, pl) => s + pl.qty, 0);
+    if (qty > 0) {
+      out.push({
+        label: v.label,
+        sku: v.sku || "",
+        qty,
+        unit_price: v.unit_price || 0,
+        places,
+      });
+    }
+  }
+  return out;
+}
+
+/** Allocate `qty` units across one or more pallets in order, pro-rating `totalCash` to the exact cent. */
+export function planMultiPalletSale(
+  places: StockPlace[],
+  qty: number,
+  totalCash: number,
+): { slices: MultiPalletSlice[]; allocated: number; short: number } {
+  const want = Math.max(0, Math.round(qty) || 0);
+  const cleanCash = Number.isFinite(totalCash) && totalCash >= 0 ? Math.round(totalCash * 100) / 100 : 0;
+  if (want <= 0) return { slices: [], allocated: 0, short: 0 };
+
+  const ordered = places
+    .filter((pl) => pl.qty > 0 && (pl.lines ?? []).length > 0)
+    .slice()
+    .sort((a, b) => a.load.localeCompare(b.load) || a.pallet - b.pallet);
+
+  const slices: MultiPalletSlice[] = [];
+  let rem = want;
+  for (const pl of ordered) {
+    if (rem <= 0) break;
+    const take = Math.min(rem, pl.qty);
+    slices.push({
+      load_id: pl.load_id,
+      load: pl.load,
+      pallet: pl.pallet,
+      place: pl.place || "",
+      palletName: formatPalletName(pl.pallet, pl.place),
+      lines: [...(pl.lines ?? [])],
+      qty: take,
+      available: pl.qty,
+      cash: 0,
+    });
+    rem -= take;
+  }
+
+  const allocated = want - rem;
+  if (allocated > 0 && cleanCash > 0) {
+    let cashLeftCents = Math.round(cleanCash * 100);
+    for (let i = 0; i < slices.length; i++) {
+      if (i === slices.length - 1) {
+        slices[i].cash = cashLeftCents / 100;
+      } else {
+        const shareCents = Math.round((cashLeftCents * slices[i].qty) / (allocated - slices.slice(0, i).reduce((a, x) => a + x.qty, 0)));
+        slices[i].cash = shareCents / 100;
+        cashLeftCents -= shareCents;
+      }
+    }
+  }
+
+  return { slices, allocated, short: rem };
+}
+
+/** Whether a StockProduct matches a search term across name, variant, SKU, load name, or pallet label. */
+export function matchesStockQuery(p: StockProduct, rawTerm: string): boolean {
+  const term = rawTerm.trim().toLowerCase();
+  if (!term) return true;
+  if (p.name.toLowerCase().includes(term)) return true;
+  for (const v of p.variants) {
+    if (v.label.toLowerCase().includes(term)) return true;
+    if ((v.sku || "").toLowerCase().includes(term)) return true;
+    for (const pl of v.places) {
+      if (pl.load.toLowerCase().includes(term)) return true;
+      if ((pl.place || "").toLowerCase().includes(term)) return true;
+      if (formatPalletName(pl.pallet, pl.place).toLowerCase().includes(term)) return true;
+      if (`p${pl.pallet}` === term || `pallet ${pl.pallet}` === term) return true;
+    }
+  }
+  return false;
+}
+
 /** The figures across the top: units counted on loads, the pallets holding them, and what they cost (each load's cost a unit). */
 export function stockTotals(s: WarehouseStock): { units: number; pallets: number; cost: number } {
   const pallets = new Set<string>();

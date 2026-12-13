@@ -14,7 +14,14 @@ import { canSeePayments } from "../lib/dealPayments";
 import { useSessionMe } from "../lib/useSessionMe";
 import StatusPill from "./StatusPill";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
-import { placesOf, sellable, stockTotals, type SellPlace } from "./stockSums";
+import {
+  formatPalletName,
+  matchesStockQuery,
+  placesOf,
+  planMultiPalletSale,
+  sellableVariants,
+  stockTotals,
+} from "./stockSums";
 
 // A photo is a path inside the synced folder ("media/<uuid>.jpg"), as Inventory stores it.
 const photoSrc = (p: string, base: string) => convertFileSrc(/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("/") || !base ? p.replace(/\\/g, "/") : `${base.replace(/\\/g, "/")}/${p}`);
@@ -55,8 +62,7 @@ export default function WarehouseStock() {
   const catCounts = new Map<string, number>();
   for (const p of stock.products) { const c = catOf(p); if (c) catCounts.set(c, (catCounts.get(c) ?? 0) + p.qty); }
   const term = q.trim().toLowerCase();
-  const shown = stock.products.filter((p) => (!cat || catOf(p) === cat)
-    && (!term || p.name.toLowerCase().includes(term) || p.variants.some((v) => v.label.toLowerCase().includes(term))));
+  const shown = stock.products.filter((p) => (!cat || catOf(p) === cat) && matchesStockQuery(p, q));
   const older = term ? stock.older.filter((o) => o.name.toLowerCase().includes(term)) : stock.older;
   const sales = stock.sales ?? [];
   if (stock.products.length === 0 && stock.older.length === 0 && sales.length === 0) {
@@ -84,9 +90,9 @@ export default function WarehouseStock() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mt-5">
-        <label className="relative block flex-1 basis-[220px] max-w-[320px] min-w-0">
+        <label className="relative block flex-1 basis-[220px] max-w-[360px] min-w-0">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a product, size or colour" aria-label="Find in stock"
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a product, size, SKU, load, or pallet" aria-label="Find in stock"
             className={`${WH_INPUT} pl-8`} style={WH_INPUT_BG} />
         </label>
         {catCounts.size > 1 && (
@@ -117,7 +123,7 @@ export default function WarehouseStock() {
                 <span className="flex-1 basis-40 min-w-0">
                   <span className="block text-ink"><span className="tabular-nums">{n0(s.units)}</span> {s.what || "units"}</span>
                   <span className="block text-[12.5px] text-muted">
-                    {dayWord(s.sold_on)}{s.load ? `, ${s.load}` : ""}{s.pallet ? `, pallet ${s.pallet}` : ""}, {s.buyer || "Walk-in"}
+                    {dayWord(s.sold_on)}{s.pallet ? ` · ${formatPalletName(s.pallet)}` : ""}{s.load ? ` · ${s.load}` : ""} · {s.buyer || "Walk-in"}
                   </span>
                 </span>
                 <span className="text-ink font-semibold tabular-nums">{fmtAmount(s.cash)}</span>
@@ -180,11 +186,12 @@ function Row({ p, base, category, onSell }: { p: StockProduct; base: string; cat
             {named.map((v) => <span key={v.label}>{v.label} <span className="font-semibold text-ink tabular-nums">{n0(v.qty)}</span></span>)}
           </div>
         )}
-        <div className="mt-2 text-[12.5px] text-ink-2">
+        <div className="mt-2 text-[12.5px] text-ink-2 space-y-0.5">
           {places.map((pl) => (
             <div key={`${pl.load_id}|${pl.pallet}`} className="flex flex-wrap gap-x-2">
-              <span>{pl.load}, pallet {pl.pallet}{pl.place ? ` at ${pl.place}` : ""}</span>
-              <span className="text-muted tabular-nums">{n0(pl.qty)} in {n0(pl.boxes)} {boxWord(pl.boxes)}</span>
+              <span className="font-medium text-ink">{formatPalletName(pl.pallet, pl.place)}</span>
+              <span className="text-muted">· {pl.load}</span>
+              <span className="text-muted tabular-nums">· {n0(pl.qty)} in {n0(pl.boxes)} {boxWord(pl.boxes)}</span>
             </div>
           ))}
         </div>
@@ -202,10 +209,11 @@ const placeKey = (pl: StockPlace) => `${pl.load_id}|${pl.pallet}`;
 
 function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => void; onSold: (s: Stock) => void }) {
   const places = placesOf(p);
+  // "" = All pallets (auto-pull across pallets for any qty); otherwise restricted to one specific pallet key.
   const [at, setAt] = useState(places.length === 1 ? placeKey(places[0]) : "");
-  const choices: SellPlace[] = at ? sellable(p, at) : [];
+  const variants = useMemo(() => sellableVariants(p, at || undefined), [p, at]);
   const [label, setLabel] = useState<string | null>(null);
-  const picked = choices.length === 1 ? choices[0] : choices.find((c) => c.label === label);
+  const picked = variants.length === 1 ? variants[0] : variants.find((v) => v.label === label) ?? variants[0];
   const [qty, setQty] = useState(1);
   const [price, setPrice] = useState("");
   const [cash, setCash] = useState("");
@@ -218,7 +226,11 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
   // The price a unit he has not typed: the variant's own, else the product's.
   const each = price !== "" ? Number(price) : (picked?.unit_price || p.unit_price || 0);
   const total = cash !== "" ? Number(cash) : Math.round(n * each * 100) / 100;
-  const ok = !!picked && n > 0 && Number.isFinite(total) && total >= 0 && !!day;
+  const plan = useMemo(
+    () => (picked && n > 0 ? planMultiPalletSale(picked.places, n, Number.isFinite(total) ? total : 0) : { slices: [], allocated: 0, short: 0 }),
+    [picked, n, total],
+  );
+  const ok = !!picked && n > 0 && plan.slices.length > 0 && Number.isFinite(total) && total >= 0 && !!day;
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", esc);
@@ -229,7 +241,18 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
     setBusy(true);
     setErr("");
     try {
-      onSold(await api.cashSale(picked.load_id, { pallet: picked.pallet, lines: picked.lines, qty: n, cash: total, buyer: buyer.trim(), day }));
+      let latest: Stock | null = null;
+      for (const slice of plan.slices) {
+        latest = await api.cashSale(slice.load_id, {
+          pallet: slice.pallet,
+          lines: slice.lines,
+          qty: slice.qty,
+          cash: slice.cash,
+          buyer: buyer.trim(),
+          day,
+        });
+      }
+      if (latest) onSold(latest);
     } catch (e) {
       setErr(String(e));
       setBusy(false);
@@ -238,35 +261,47 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
   const pick = "px-3 py-2 rounded-lg border text-left text-[13px] transition-colors duration-150";
   const on = "border-ink bg-ink text-surface";
   const off = "border-line-3 text-ink-2 hover:border-ink";
+  const totalAcrossPallets = places.reduce((a, pl) => a + pl.qty, 0);
   return (
     <div className="fixed inset-0 z-[60] flex justify-end bg-black/40" onClick={onClose}>
-      <div role="dialog" aria-label={`Sell ${p.name}`} className="bg-surface border-l border-line w-[440px] max-w-full h-full overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-label={`Sell ${p.name}`} className="bg-surface border-l border-line w-[460px] max-w-full h-full overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <h2 className="text-[18px] font-medium text-ink min-w-0">Sell {p.name}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className="text-muted hover:text-ink shrink-0"><X size={18} /></button>
         </div>
 
         <div className="mt-5">
-          <div className="text-[13px] font-semibold text-ink mb-1.5">Which pallet did it come off?</div>
+          <div className="text-[13px] font-semibold text-ink mb-1.5">Which pallet?</div>
           <div className="flex flex-wrap gap-2">
+            {places.length > 1 && (
+              <button
+                type="button"
+                aria-pressed={at === ""}
+                onClick={() => { setAt(""); setCash(""); }}
+                className={`${pick} ${at === "" ? on : off}`}
+              >
+                <span className="block font-medium">All {places.length} pallets (auto-pull)</span>
+                <span className="block text-[12px] opacity-75"><span className="tabular-nums">{n0(totalAcrossPallets)}</span> total on floor</span>
+              </button>
+            )}
             {places.map((pl) => (
-              <button key={placeKey(pl)} type="button" aria-pressed={at === placeKey(pl)} onClick={() => { setAt(placeKey(pl)); setLabel(null); setCash(""); }}
+              <button key={placeKey(pl)} type="button" aria-pressed={at === placeKey(pl)} onClick={() => { setAt(placeKey(pl)); setCash(""); }}
                 className={`${pick} ${at === placeKey(pl) ? on : off}`}>
-                <span className="block font-medium">Pallet {pl.pallet}{pl.place ? ` at ${pl.place}` : ""}</span>
-                <span className="block text-[12px] opacity-75">{pl.load}, <span className="tabular-nums">{n0(pl.qty)}</span> on it</span>
+                <span className="block font-medium">{formatPalletName(pl.pallet, pl.place)}</span>
+                <span className="block text-[12px] opacity-75">{pl.load} · <span className="tabular-nums">{n0(pl.qty)}</span> on it</span>
               </button>
             ))}
           </div>
         </div>
 
-        {choices.length > 1 && (
+        {variants.length > 1 && (
           <div className="mt-5">
-            <div className="text-[13px] font-semibold text-ink mb-1.5">Which one?</div>
+            <div className="text-[13px] font-semibold text-ink mb-1.5">Which size / variant?</div>
             <div className="flex flex-wrap gap-2">
-              {choices.map((c) => (
-                <button key={c.label} type="button" aria-pressed={picked === c} onClick={() => { setLabel(c.label); setCash(""); }} className={`${pick} ${picked === c ? on : off}`}>
-                  <span className="block font-medium">{c.label || "As counted"}</span>
-                  <span className="block text-[12px] opacity-75"><span className="tabular-nums">{n0(c.qty)}</span> here</span>
+              {variants.map((v) => (
+                <button key={v.label} type="button" aria-pressed={picked?.label === v.label} onClick={() => { setLabel(v.label); setCash(""); }} className={`${pick} ${picked?.label === v.label ? on : off}`}>
+                  <span className="block font-medium">{v.label || "As counted"}</span>
+                  <span className="block text-[12px] opacity-75"><span className="tabular-nums">{n0(v.qty)}</span> available</span>
                 </button>
               ))}
             </div>
@@ -276,15 +311,28 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
         {picked && (
           <>
             <div className="mt-5">
-              <div className="text-[13px] font-semibold text-ink mb-1.5">How many? <span className="font-normal text-muted">{n0(max)} on this pallet</span></div>
+              <div className="text-[13px] font-semibold text-ink mb-1.5">
+                How many? <span className="font-normal text-muted">{n0(max)} available{picked.places.length > 1 ? ` across ${picked.places.length} pallets` : ` on ${formatPalletName(picked.places[0].pallet, picked.places[0].place)}`}</span>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" aria-label="One less" onClick={() => { setQty(Math.max(1, n - 1)); setCash(""); }} className={WH_BTN_SECONDARY}><Minus size={14} /></button>
                 <input inputMode="numeric" aria-label="How many" value={qty || ""} onChange={(e) => { setQty(parseInt(e.target.value.replace(/\D/g, ""), 10) || 0); setCash(""); }}
-                  className={`${WH_INPUT} !w-[84px] text-center tabular-nums`} style={WH_INPUT_BG} />
+                  className={`${WH_INPUT} !w-[92px] text-center tabular-nums`} style={WH_INPUT_BG} />
                 <button type="button" aria-label="One more" onClick={() => { setQty(Math.min(max, n + 1)); setCash(""); }} className={WH_BTN_SECONDARY}><Plus size={14} /></button>
                 <button type="button" onClick={() => { setQty(max); setCash(""); }} className={WH_BTN_SECONDARY}>All {n0(max)}</button>
               </div>
-              {qty > max && <p className="text-[12.5px] text-muted mt-1">Only {n0(max)} on this pallet, so this sale is for {n0(max)}.</p>}
+              {qty > max && <p className="text-[12.5px] text-muted mt-1">Only {n0(max)} available across selected pallets, so this sale is for {n0(max)}.</p>}
+              {plan.slices.length > 1 && (
+                <div className="mt-2.5 rounded-lg bg-surface-2 border border-line px-3 py-2 text-[12px] text-ink-2 space-y-0.5">
+                  <div className="font-medium text-ink">Pulls across {plan.slices.length} pallets:</div>
+                  {plan.slices.map((s) => (
+                    <div key={`${s.load_id}|${s.pallet}`} className="flex justify-between gap-2 tabular-nums">
+                      <span>{s.palletName} · {s.load}</span>
+                      <span className="font-medium text-ink">{n0(s.qty)} of {n0(s.available)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-3 mt-5">
@@ -316,7 +364,7 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
               <span className="text-[18px] font-semibold text-ink tabular-nums">{fmtAmount(Number.isFinite(total) ? total : 0)}</span>
             </div>
             <p className="text-[12.5px] text-muted mt-1">
-              <span className="tabular-nums">{n0(max)}</span> on pallet {picked.pallet} now, <span className="tabular-nums">{n0(max - n)}</span> after this sale. No invoice is made and nothing goes to Financials.
+              <span className="tabular-nums">{n0(max)}</span> on floor now, <span className="tabular-nums">{n0(max - n)}</span> after this sale. No invoice is made and nothing goes to Financials.
             </p>
           </>
         )}
@@ -326,7 +374,7 @@ function SellPanel({ p, onClose, onSold }: { p: StockProduct; onClose: () => voi
           <button type="button" onClick={onClose} className={`${WH_BTN_SECONDARY} flex-1 basis-[120px] justify-center`}>Cancel</button>
           <button type="button" onClick={save} disabled={!ok || busy} className={`${WH_BTN_PRIMARY} flex-1 basis-[120px] justify-center`}>{busy ? "Saving" : "Save sale"}</button>
         </div>
-        <p className="text-[12.5px] text-muted mt-3">Selling a pallet to a buyer who wants paperwork? Make the invoice in Invoices and link it to the load, which takes the boxes off the same way.</p>
+        <p className="text-[12.5px] text-muted mt-3">Need an invoice for this buyer? Open any invoice and click Pull from warehouse to add these items and deduct the pallets automatically.</p>
       </div>
     </div>
   );

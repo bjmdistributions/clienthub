@@ -623,6 +623,10 @@ export default function InvoicesView() {
       {detailId && detailInvoice && (
         <InvoiceDetailPanel
           invoice={detailInvoice}
+          onReload={() => {
+            api.getInvoice(detailInvoice.id).then((fresh) => { if (fresh) setDetailInvoice(fresh); }).catch(() => {});
+            load();
+          }}
           onClose={() => { setDetailId(null); setDetailInvoice(null); load(); }}
           onPdf={() => handlePdf(detailInvoice.id)}
           onResend={() => handleSend(detailInvoice.id)}
@@ -668,7 +672,7 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
   // form is open, so saving can take exactly what the invoice ends up carrying off the
   // shelf. It never reaches the stored invoice — see plainLines.
   // `tick` (R-697) marks a line for a price change together; plainLines leaves it off the stored invoice.
-  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag; grab?: WhGrabTag; tick?: boolean })[]>(() => {
+  const [items, setItems]           = useState<(LineItem & { wh?: WhTag; dl?: DlTag; grab?: WhGrabTag; grabs?: WhGrabTag[]; tick?: boolean })[]>(() => {
     if (initial) {
       const parsed: LineItem[] = JSON.parse(initial.line_items_json || "[]");
       return parsed.length ? parsed : [{ description: "", qty: 1, rate: 0, amount: 0 }];
@@ -1303,11 +1307,23 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
             </button>
           </div>
           </div>
-          {it.grab && (
+          {(it.grab || (it.grabs && it.grabs.length > 0)) && (
             <div className="pl-7 mt-0.5 text-[11.5px] text-muted flex flex-wrap items-center gap-x-2">
-              <span className="text-ink-2 font-medium">{it.grab.buy_name}</span>
-              <span>{it.grab.source === "hard_count" ? "From hard count" : "From original invoice"}</span>
-              {seesCost && it.grab.unit_cost > 0 && <span className="tabular-nums">· Cost {fmtAmount(it.grab.unit_cost)} ea</span>}
+              <span className="text-ink-2 font-medium">
+                {it.grabs && it.grabs.length > 0
+                  ? [...new Set(it.grabs.map((g) => g.buy_name))].join(" + ")
+                  : it.grab!.buy_name}
+              </span>
+              <span>
+                {it.grabs && it.grabs.length > 0
+                  ? "Multi-pallet / load"
+                  : it.grab!.source === "hard_count"
+                    ? "From hard count"
+                    : "From original invoice"}
+              </span>
+              {seesCost && (it.grab?.unit_cost ?? it.grabs?.[0]?.unit_cost ?? 0) > 0 && (
+                <span className="tabular-nums">· Cost {fmtAmount(it.grab?.unit_cost ?? it.grabs?.[0]?.unit_cost ?? 0)} ea</span>
+              )}
             </div>
           )}
           </div>
@@ -1317,9 +1333,9 @@ function InvoiceForm({ clients, initial, prefill, startClient, onClose }: { clie
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150">
             <Plus size={13} /> Add line
           </button>
-          <button type="button" onClick={() => setGrabOpen(true)} title="Pick items from one or more warehouse truckloads (hard count or original invoice)."
+          <button type="button" onClick={() => setGrabOpen(true)} title="Search warehouse inventory across all pallets and loads, or pick from a truckload."
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150">
-            <Package size={13} /> Grab warehouse inventory
+            <Package size={13} /> Pull from warehouse
           </button>
           <button onClick={browseFile} disabled={reading} title="Take lines from someone else's invoice. You can also drop the file onto this screen."
             className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150 disabled:opacity-50">
@@ -1601,11 +1617,12 @@ function MenuItem({ icon: Icon, label, onClick, danger }: {
   );
 }
 
-function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onDelete, onVoid }: {
-  invoice: Invoice; clientName: string; onClose: () => void;
+function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onResend, onDelete, onVoid }: {
+  invoice: Invoice; clientName: string; onReload: () => void; onClose: () => void;
   onPdf: () => void; onResend: () => void; onDelete: () => void;
   onVoid: (voided: boolean) => void;
 }) {
+  const seesCost = canSeePayments(useSessionMe());
   const voided = isVoided(invoice);
   const items: LineItem[]  = JSON.parse(invoice.line_items_json || "[]");
 
@@ -1616,6 +1633,74 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
   const [moneyRev, setMoneyRev] = useState(0);
   // R-574: the Link to a delivery card, open over the panel.
   const [linking, setLinking] = useState(false);
+  // Direct Pull from warehouse modal right on the invoice detail panel.
+  const [pullOpen, setPullOpen] = useState(false);
+
+  const handlePullFromWarehouse = async (grabbed: GrabLineItem[]) => {
+    if (!grabbed.length) return;
+    const nextItems = [...items, ...plainLines(grabbed)];
+    const taxRate = invoice.subtotal > 0 ? invoice.tax / invoice.subtotal : 0;
+    await api.updateInvoice(invoice.id, {
+      due_date: invoice.due_date,
+      line_items: nextItems,
+      tax_rate: taxRate,
+      notes: invoice.notes || undefined,
+    });
+    const grabs = groupGrabByBuy(grabbed);
+    const linkedSummary: string[] = [];
+    for (const g of grabs) {
+      let unitsToLink = g.totalUnits;
+      if (g.takes.length > 0 && g.load_id) {
+        try {
+          let takes = g.takes;
+          const curLoad = await api.getWarehouseLoad(g.load_id).catch(() => null);
+          const prevOut = curLoad?.outs.find((o) => !o.undone && o.invoice_id === invoice.id);
+          if (prevOut) {
+            const merged = new Map<string, { line_id: string; size: string; pairs: number }>();
+            for (const t of [...prevOut.takes, ...g.takes]) {
+              const k = `${t.line_id}|${t.size}`;
+              const cur = merged.get(k);
+              if (cur) cur.pairs += t.pairs;
+              else merged.set(k, { line_id: t.line_id, size: t.size, pairs: t.pairs });
+            }
+            await api.undoLoadOut(g.load_id, prevOut.id);
+            takes = [...merged.values()];
+          }
+          const res = await api.takeLoadPairs(g.load_id, {
+            invoiceId: invoice.id,
+            reference: invoice.number,
+            note: "Invoiced",
+            takes,
+            over: true,
+          });
+          const short = (res.short ?? []).reduce((a, x) => a + Math.max(0, x.asked - x.taken), 0);
+          if (short > 0) {
+            unitsToLink = Math.max(0, g.totalUnits - short);
+            toast(`${g.buy_name}: ${short.toLocaleString()} units were no longer on the floor.`, "error");
+          }
+        } catch (e: any) {
+          toast(`Invoice updated, but boxes from ${g.buy_name} were not taken off the floor: ${e}`, "error");
+        }
+      }
+      if (unitsToLink > 0) {
+        try {
+          await api.addWarehouseBuyOrder(g.buy_id, invoice.id, unitsToLink, g.unit_cost > 0 ? g.unit_cost : undefined);
+          linkedSummary.push(`${unitsToLink.toLocaleString()} from ${g.buy_name}`);
+        } catch (e: any) {
+          toast(`Invoice updated, but cost for ${g.buy_name} did not reach Deal Flow: ${e}`, "error");
+        }
+      }
+    }
+    toast(
+      linkedSummary.length
+        ? `Added ${grabbed.length} ${grabbed.length === 1 ? "line" : "lines"} · Pulled ${linkedSummary.join(" + ")}`
+        : `Added ${grabbed.length} ${grabbed.length === 1 ? "line" : "lines"} to ${invoice.number}`,
+    );
+    setMoneyRev((n) => n + 1);
+    api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {});
+    onReload();
+  };
+
   useEffect(() => {
     let alive = true;
     if (voided) { setDealFlow(null); return; }
@@ -1670,7 +1755,18 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
 
           {/* Line items */}
           <div>
-            <div className="text-[12.5px] font-medium text-muted mb-2">Line items</div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="text-[12.5px] font-medium text-muted">Line items</div>
+              {!voided && (
+                <button
+                  type="button"
+                  onClick={() => setPullOpen(true)}
+                  className="text-[12px] font-medium text-accent hover:text-ink flex items-center gap-1 transition-colors duration-150"
+                >
+                  <Package size={13} /> Pull from warehouse
+                </button>
+              )}
+            </div>
             <table className="w-full text-[13px]">
               <thead className="bg-surface-2 rounded-lg">
                 <tr>
@@ -1772,6 +1868,10 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
                   <Trash2 size={13} /> Delete
                 </button>
               </div>
+              <button onClick={() => setPullOpen(true)} title="Search warehouse inventory across all pallets and pull items directly onto this invoice"
+                className="ui-btn ui-btn-block">
+                <Package size={14} /> Pull from warehouse
+              </button>
               <button onClick={() => setLinking(true)} title="Put this invoice on a load or a delivery: its units come off it and the landed cost goes on its deal"
                 className="ui-btn ui-btn-block">
                 Link to a load
@@ -1784,6 +1884,14 @@ function InvoiceDetailPanel({ invoice, clientName, onClose, onPdf, onResend, onD
           )}
         </div>
       </div>
+      {pullOpen && (
+        <InvoiceWarehousePicker
+          existingItems={[]}
+          seesCost={seesCost}
+          onAdd={handlePullFromWarehouse}
+          onClose={() => setPullOpen(false)}
+        />
+      )}
       {linking && <LinkDeliveryModal invoice={invoice} onClose={() => {
         setLinking(false); setMoneyRev((n) => n + 1);
         api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {});

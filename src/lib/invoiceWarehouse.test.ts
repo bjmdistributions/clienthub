@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  allocateGlobalStockTags,
   applyBulkPrice,
   boxTakeKey,
+  buildGlobalStockRows,
   discrepancyOf,
   draftReserved,
   groupGrabByBuy,
@@ -9,7 +11,8 @@ import {
   palletProgress,
   type GrabLineItem,
 } from "./invoiceWarehouse";
-import type { LoadDetail } from "./deliveries";
+import type { PurchaseRow, WarehouseStock } from "./api";
+import type { LoadDetail, LoadSummary } from "./deliveries";
 
 describe("invoiceWarehouse", () => {
   it("tracks partial pallet progress (e.g. 4 of 26 pallets counted) and discrepancy", () => {
@@ -129,5 +132,55 @@ describe("invoiceWarehouse", () => {
     expect(flat[0].rate).toBe(15);
     expect(flat[0].amount).toBe(150);
     expect(flat[1].rate).toBe(20);
+  });
+
+  it("builds globally searchable stock rows and allocates one line across multiple pallets & loads", () => {
+    const stock: WarehouseStock = {
+      units: 70,
+      boxes: 7,
+      older: [],
+      costs: { L1: 5.5, L2: 6.25 },
+      products: [
+        {
+          name: "Tumbler 40oz",
+          lot_id: "lot-t",
+          listing: "on the storefront",
+          unit_price: 18,
+          photo: "",
+          qty: 70,
+          boxes: 7,
+          variants: [
+            {
+              label: "Black",
+              qty: 70,
+              sku: "T40-BLK",
+              unit_price: 19,
+              places: [
+                { load_id: "L1", load: "Load 1", pallet: 2, place: "A2", boxes: 3, qty: 30, lines: ["ln1"] },
+                { load_id: "L1", load: "Load 1", pallet: 5, place: "", boxes: 2, qty: 20, lines: ["ln1"] },
+                { load_id: "L2", load: "Load 2", pallet: 1, place: "B1", boxes: 2, qty: 20, lines: ["ln9"] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const rows = buildGlobalStockRows(stock, { byLoadLine: {} });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].available).toBe(70);
+    expect(rows[0].palletSummary).toContain("Pallet A2 (30)");
+    expect(rows[0].palletSummary).toContain("Pallet P5 (20)");
+    expect(rows[0].palletSummary).toContain("Pallet B1 (20)");
+
+    const buys = [
+      { id: "B1", name: "Buy 1", buy: { id: "B1", name: "Buy 1", load_id: "L1" } },
+      { id: "B2", name: "Buy 2", buy: { id: "B2", name: "Buy 2", load_id: "L2" } },
+    ] as unknown as PurchaseRow[];
+    const tags = allocateGlobalStockTags(rows[0], 60, buys, {} as Record<string, LoadSummary>, stock.costs, {});
+    expect(tags).toHaveLength(2);
+    const grouped = groupGrabByBuy([{ description: rows[0].description, qty: 60, rate: 19, amount: 1140, grabs: tags }]);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toMatchObject({ buy_id: "B1", load_id: "L1", totalUnits: 50, unit_cost: 5.5 });
+    expect(grouped[1]).toMatchObject({ buy_id: "B2", load_id: "L2", totalUnits: 10, unit_cost: 6.25 });
   });
 });

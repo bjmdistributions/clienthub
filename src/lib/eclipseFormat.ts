@@ -35,6 +35,8 @@ const TOOLS: Record<string, EclipseAction> = {
   get_deal_and_ops_radar: { label: "Deals and freight radar", send: "Check deals, invoices, and freight needing attention" },
   get_invoice_balances_owed: { label: "Invoice balances owed", send: "How much money is left owed on my open invoices after linked payments?" },
   get_deal_flow_financials: { label: "Deal Flow revenue & profit", send: "How much net revenue and profit have I done from deal flows?" },
+  search_warehouse_stock: { label: "Find warehouse pallet", fill: "What pallet is " },
+  add_items_to_invoice: { label: "Add warehouse stock to invoice", fill: "Add " },
   list_team_members: { label: "Team members", send: "Who is on my team?" },
   propose_team_message: { label: "Message a team member", fill: "Send a message to " },
 };
