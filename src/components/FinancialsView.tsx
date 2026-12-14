@@ -917,6 +917,7 @@ export default function FinancialsView() {
   // R-188: which tax year the P&L report shows. Defaults to the current Central
   // calendar year, same "today" helper the rest of this screen uses (R-159).
   const [pnlYear, setPnlYear] = useState(() => Number(localDay().slice(0, 4)));
+  const [pnlOpen, setPnlOpen] = useState(false);
   // R-735/R-736: his own categories, and the Whatnot year-end counts the tax report reads.
   const chartRev = useCustomCategories();
   const [whatnotYears, setWhatnotYears] = useState<WhatnotYears>({});
@@ -3700,89 +3701,130 @@ export default function FinancialsView() {
       {tab === "zelle" && <ZelleView txns={txns} onSet={saveReview} onOpenRow={openLedgerRow} onCategories={() => setTab("categories")} />}
       {tab === "whatnot" && <WhatnotView txns={txns} years={whatnotYears} onSaved={loadWhatnotYears} onSet={saveReview}
         onOpenRow={openLedgerRow} onZelle={() => setTab("zelle")} />}
-      {tab === "report" && <BalancesAndTax onToBook={() => setTab("tobook")} onCheckBooks={() => setTab("check")} onOpenRow={openLedgerRow} />}
       {tab === "report" && (
-        <div className="space-y-6 border-t border-line pt-6">
-          <h3 className="text-[15px] font-medium text-ink">Tax report</h3>
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2.5">
-              <span className="text-[13px] text-muted">Tax year</span>
-              <select
-                value={pnlYear}
-                onChange={(e) => setPnlYear(Number(e.target.value))}
-                className="ui-btn cursor-pointer"
-              >
-                {taxYears.map((y) => <option key={y} value={y}>{y}</option>)}
-              </select>
-            </div>
-            <Button onClick={handleExportPnl} icon={<Download size={14} />}>Export CSV</Button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)] gap-x-6 gap-y-4">
-            <div>
-              <div className="ui-label">Net income (P&L)</div>
-              <div className={`ui-fig ${pnlReport.netIncome >= 0 ? "text-success-ink" : "text-danger-ink"}`}>
-                {fmtAmount(pnlReport.netIncome)}
-              </div>
-              <div className="ui-note mt-0.5">Income, cost of goods and expenses; refunds and discounts subtracted in full</div>
-            </div>
-            <div className="vsep hidden md:block" />
-            <div>
-              <div className="ui-label">All bank activity this year</div>
-              <div className="ui-fig text-ink">{fmtAmount(pnlReport.grandTotal)}</div>
-              <div className="ui-note mt-0.5">Every dollar in or out, same total as the Ledger for this year</div>
-            </div>
-          </div>
-          <div className="hsep" />
-
-          {pnlReport.uncategorized.length > 0 && (
-            <div className="flex items-start gap-2.5 min-w-0">
-              <AlertTriangle size={16} className="text-warning-ink flex-shrink-0 mt-0.5" />
-              <p className="text-[13px] text-ink-2 flex-1 min-w-0 leading-relaxed">
-                <span className="font-medium text-ink tabular-nums">{fmtAmount(pnlReport.uncategorizedNet)}</span> across{" "}
-                {pnlReport.uncategorized.length} categor{pnlReport.uncategorized.length === 1 ? "y" : "ies"} in {pnlYear} has no
-                category and is <span className="font-medium">not counted</span> in net income above. Categorize it in the
-                Ledger to include it. It is included in "All bank activity" so nothing goes missing quietly.
-              </p>
-            </div>
-          )}
-
-          {pnlReport.groups.map((g) => {
-            const excluded = g.group === "Transfers, owner & assets";
-            return (
-              <div key={g.group}>
-                <div className="flex items-center justify-between py-2">
-                  <div>
-                    <span className="text-[14px] font-medium text-ink">{g.group}</span>
-                    {excluded && <span className="ml-2 ui-note">Not profit or loss, shown for the record</span>}
-                  </div>
-                  <span className={`text-[14px] font-medium tabular-nums ${g.net >= 0 ? "text-success-ink" : "text-danger-ink"}`}>{fmtAmount(g.net)}</span>
+        <BalancesAndTax
+          txns={txns}
+          deals={deals}
+          catGroup={catGroup}
+          catLabel={catLabel}
+          onToBook={() => setTab("tobook")}
+          onCheckBooks={() => setTab("check")}
+          onOpenRow={openLedgerRow}
+          onOpenMonth={(_m, start, end) => openLedgerOn("all", start, end)}
+          onOpenPnl={() => {
+            setPnlOpen(true);
+            window.setTimeout(() => document.getElementById("tax-pnl-report")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+          }}
+        />
+      )}
+      {tab === "report" && (
+        <div id="tax-pnl-report" className="pt-4 min-w-0">
+          <div className="rounded-xl border border-line bg-surface-2/40 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setPnlOpen((v) => !v)}
+              aria-expanded={pnlOpen}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap text-left hover:bg-surface-2 transition-colors"
+            >
+              <div className="min-w-0 basis-60 grow">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="text-[14px] font-medium text-ink">Tax report ({pnlYear} P&amp;L categories)</span>
+                  <span className="text-[12px] text-muted tabular-nums">
+                    Net {pnlReport.netIncome < 0 ? "-" : ""}{fmtAmount(Math.abs(pnlReport.netIncome))}
+                  </span>
                 </div>
-                {g.categories.length === 0 ? (
-                  <div className="py-3 text-[13px] text-muted border-t border-line">Nothing this year</div>
-                ) : (
-                  <table className="ui-table ui-table-sm">
-                    <tbody>
-                      {g.categories.map((c) => {
-                        const passthrough = g.group === "Taxes & licences" && TAX_PASSTHROUGH_CATS.includes(c.value);
-                        return (
-                          <tr key={c.value}>
-                            <td className="text-ink-2">
-                              {c.label}
-                              {passthrough && <span className="ml-1.5 ui-note">Not profit or loss</span>}
-                            </td>
-                            <td className="r text-success-ink">{c.in > 0 ? fmtAmount(c.in) : ""}</td>
-                            <td className="r text-danger-ink">{c.out > 0 ? fmtAmount(c.out) : ""}</td>
-                            <td className="r text-ink font-medium">{fmtAmount(c.net)}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
+                <p className="ui-note mt-0.5">Full year-end income, cost of goods, and write-off lines for your accountant.</p>
               </div>
-            );
-          })}
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <span className="text-[12.5px] font-medium text-ink-2">{pnlOpen ? "Hide categories" : "Show categories"}</span>
+                <ChevronDown size={16} className={`text-muted transition-transform duration-200 ${pnlOpen ? "rotate-180" : ""}`} />
+              </div>
+            </button>
+
+            {pnlOpen && (
+              <div className="border-t border-line px-4 py-5 bg-surface space-y-6">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[13px] text-muted">Tax year</span>
+                    <select
+                      value={pnlYear}
+                      onChange={(e) => setPnlYear(Number(e.target.value))}
+                      className="ui-btn cursor-pointer"
+                    >
+                      {taxYears.map((y) => <option key={y} value={y}>{y}</option>)}
+                    </select>
+                  </div>
+                  <Button onClick={handleExportPnl} icon={<Download size={14} />}>Export CSV</Button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)] gap-x-6 gap-y-4">
+                  <div>
+                    <div className="ui-label">Net income (P&amp;L)</div>
+                    <div className={`ui-fig ${pnlReport.netIncome >= 0 ? "text-success-ink" : "text-danger-ink"}`}>
+                      {fmtAmount(pnlReport.netIncome)}
+                    </div>
+                    <div className="ui-note mt-0.5">Income, cost of goods and expenses; refunds and discounts subtracted in full</div>
+                  </div>
+                  <div className="vsep hidden md:block" />
+                  <div>
+                    <div className="ui-label">All bank activity this year</div>
+                    <div className="ui-fig text-ink">{fmtAmount(pnlReport.grandTotal)}</div>
+                    <div className="ui-note mt-0.5">Every dollar in or out, same total as the Ledger for this year</div>
+                  </div>
+                </div>
+                <div className="hsep" />
+
+                {pnlReport.uncategorized.length > 0 && (
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle size={16} className="text-warning-ink flex-shrink-0 mt-0.5" />
+                    <p className="text-[13px] text-ink-2 flex-1 min-w-0 leading-relaxed">
+                      <span className="font-medium text-ink tabular-nums">{fmtAmount(pnlReport.uncategorizedNet)}</span> across{" "}
+                      {pnlReport.uncategorized.length} categor{pnlReport.uncategorized.length === 1 ? "y" : "ies"} in {pnlYear} has no
+                      category and is <span className="font-medium">not counted</span> in net income above. Categorize it in the
+                      Ledger to include it. It is included in "All bank activity" so nothing goes missing quietly.
+                    </p>
+                  </div>
+                )}
+
+                {pnlReport.groups.map((g) => {
+                  const excluded = g.group === "Transfers, owner & assets";
+                  return (
+                    <div key={g.group}>
+                      <div className="flex items-center justify-between gap-3 flex-wrap py-2">
+                        <div className="min-w-0 basis-48 grow">
+                          <span className="text-[14px] font-medium text-ink">{g.group}</span>
+                          {excluded && <span className="ml-2 ui-note">Not profit or loss, shown for the record</span>}
+                        </div>
+                        <span className={`text-[14px] font-medium tabular-nums ${g.net >= 0 ? "text-success-ink" : "text-danger-ink"}`}>{fmtAmount(g.net)}</span>
+                      </div>
+                      {g.categories.length === 0 ? (
+                        <div className="py-3 text-[13px] text-muted border-t border-line">Nothing this year</div>
+                      ) : (
+                        <table className="ui-table ui-table-sm">
+                          <tbody>
+                            {g.categories.map((c) => {
+                              const passthrough = g.group === "Taxes & licences" && TAX_PASSTHROUGH_CATS.includes(c.value);
+                              return (
+                                <tr key={c.value}>
+                                  <td className="text-ink-2">
+                                    {c.label}
+                                    {passthrough && <span className="ml-1.5 ui-note">Not profit or loss</span>}
+                                  </td>
+                                  <td className="r text-success-ink">{c.in > 0 ? fmtAmount(c.in) : ""}</td>
+                                  <td className="r text-danger-ink">{c.out > 0 ? fmtAmount(c.out) : ""}</td>
+                                  <td className="r text-ink font-medium">{fmtAmount(c.net)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
