@@ -1,5 +1,6 @@
 import { Check, FileText, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { api, type DealFlow, type FreightBooking, type FreightBookingPatch, type FreightDraft, type FreightPlace, type FreightPrefill } from "../lib/api";
 import { fmtAmount, localDay } from "../lib/format";
@@ -507,7 +508,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
       : ["Ask logistics for a quote. Once it is quoted, send the load to book from its page."];
   const savedLine = draft ? `Draft saved ${fmtDayLabel(draft.updated_at)}${timeOf(draft.updated_at) ? `, ${timeOf(draft.updated_at)}` : ""}${draft.updated_by_name ? ` by ${draft.updated_by_name}` : ""}` : "";
 
-  return (
+  const screen = (
     <>
       <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-[60] bg-surface-2 flex flex-col">
         <header className="flex flex-wrap items-center gap-4 px-6 min-h-[64px] py-2 border-b border-line bg-surface flex-shrink-0">
@@ -793,6 +794,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
       {carrierId && <CarrierHost id={carrierId} onClose={() => setCarrierId(null)} onChanged={() => {}} />}
     </>
   );
+  return typeof document !== "undefined" ? createPortal(screen, document.body) : screen;
 }
 
 /** An extra pickup as the server takes it: every stop field, the ones this screen does not show left blank. */
