@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, FileDown, Plus, RefreshCw, Send } from "lucide-react";
+import { ArrowUp, ChevronLeft, FileDown, Plus, RefreshCw } from "lucide-react";
 import {
   agentApi,
   type AgentMessage,
@@ -253,7 +253,7 @@ export function EclipseChatPane({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0">
+    <div className="chat flex flex-col h-full min-h-0">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line bg-surface flex-shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -266,11 +266,11 @@ export function EclipseChatPane({
               <ChevronLeft size={14} /> Chat
             </button>
           )}
-          <CompanionAvatar mood={activeMood} size={34} interactive={false} />
+          <CompanionAvatar mood={activeMood} size={40} interactive={false} />
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold text-ink truncate">Eclipse Bot</div>
-            <div className="text-[11.5px] text-muted truncate">
-              AI assistant · Ask questions or send messages to your team
+            <div className="text-[16px] font-semibold text-ink truncate">Eclipse</div>
+            <div className="text-[13px] text-muted truncate">
+              {pulse?.status_label || "Ask about your business, or have it message your team"}
             </div>
           </div>
         </div>
@@ -295,44 +295,38 @@ export function EclipseChatPane({
           <button
             type="button"
             onClick={handleNewChat}
-            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-surface-2 hover:bg-surface-3 border border-line text-[12px] font-medium text-ink"
+            className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-surface-2 hover:bg-surface-3 text-[13px] font-medium text-ink"
           >
-            <Plus size={12} /> New
+            <Plus size={14} /> New chat
           </button>
         </div>
       </div>
 
       {/* Messages */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3 min-h-0">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4 min-h-0">
+        {/* R-796: reads like the team chat. The conversation rests on the box; an empty one offers things to ask. */}
+        <div className="chat-col min-h-full flex flex-col"><div className="flex-1" /><div className="space-y-3">
         {messages.length === 0 && !sending && (
-          <div className="h-full flex flex-col items-center justify-center text-center py-8">
-            <CompanionAvatar mood={activeMood} size={50} interactive={false} />
-            <div className="mt-3 text-[15px] font-medium text-ink">
-              What can I help with, {pulse?.user_name || "there"}?
-            </div>
-            <div className="mt-1 text-[12.5px] text-muted max-w-[340px] leading-relaxed">
-              Ask me to message a team member, check inventory pricing, review deals, or stage actions for your approval.
-            </div>
-            <div className="mt-4 flex flex-wrap justify-center gap-2 max-w-[520px]">
-              {CHAT_QUICK_PROMPTS.map((q) => (
-                <button
-                  key={q.label}
-                  type="button"
-                  disabled={sending}
-                  onClick={() => {
-                    if (q.send) {
-                      sendMessage(q.send);
-                    } else if (q.fill) {
-                      setDraft(q.fill);
-                      requestAnimationFrame(() => composerRef.current?.focus());
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-full bg-surface-2 hover:bg-surface-3 border border-line text-[12px] font-medium text-ink transition-colors disabled:opacity-50"
-                >
-                  {q.label}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-col gap-1.5">
+            <p className="text-[14px] text-muted m-0 mb-1">Ask anything about your business, or start with one of these.</p>
+            {CHAT_QUICK_PROMPTS.map((q) => (
+              <button
+                key={q.label}
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  if (q.send) {
+                    sendMessage(q.send);
+                  } else if (q.fill) {
+                    setDraft(q.fill);
+                    requestAnimationFrame(() => composerRef.current?.focus());
+                  }
+                }}
+                className="text-left px-3.5 min-h-[40px] rounded-[10px] border border-line hover:bg-surface-2 text-[14px] text-ink transition-colors disabled:opacity-50"
+              >
+                {q.label}
+              </button>
+            ))}
           </div>
         )}
 
@@ -359,11 +353,10 @@ export function EclipseChatPane({
               )}
 
               <div
-                className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
-                  isUser
-                    ? "bg-accent text-on-accent rounded-br-sm"
-                    : "bg-surface-2 text-ink border border-line rounded-bl-sm"
+                className={`whitespace-pre-wrap break-words text-[15px] leading-[1.45] ${
+                  isUser ? "max-w-[78%] rounded-[18px] px-3.5 py-2" : "max-w-[94%] text-ink"
                 }`}
+                style={isUser ? { background: "var(--chat-me)", color: "var(--chat-me-ink)" } : undefined}
               >
                 {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
               </div>
@@ -423,6 +416,7 @@ export function EclipseChatPane({
             <span>Checking workspace...</span>
           </div>
         )}
+        </div></div>
       </div>
 
       {/* Composer */}
@@ -431,9 +425,9 @@ export function EclipseChatPane({
           e.preventDefault();
           sendMessage();
         }}
-        className="p-3 border-t border-line bg-surface flex-shrink-0"
+        className="px-5 py-3 border-t border-line bg-surface flex-shrink-0"
       >
-        <div className="flex items-end gap-2">
+        <div className="chat-col flex items-end gap-2">
           <textarea
             ref={composerRef}
             rows={1}
@@ -445,16 +439,18 @@ export function EclipseChatPane({
                 sendMessage();
               }
             }}
-            placeholder="Message Eclipse Bot..."
-            className="flex-1 resize-none rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px] text-ink placeholder:text-muted focus:outline-none focus:border-accent max-h-32"
+            placeholder="Ask Eclipse"
+            aria-label="Ask Eclipse"
+            className="flex-1 resize-none rounded-[21px] border border-line bg-surface px-4 py-[9px] text-[15px] leading-[22px] text-ink placeholder:text-muted focus:outline-none focus:border-accent max-h-32"
           />
           <button
             type="submit"
             disabled={sending || !draft.trim()}
-            aria-label="Send to Eclipse Bot"
-            className="h-9 px-3.5 rounded-xl bg-accent text-on-accent text-[13px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-40 flex-shrink-0"
+            aria-label="Send"
+            title="Send"
+            className="chat-send flex-shrink-0"
           >
-            <Send size={14} />
+            <ArrowUp size={16} />
           </button>
         </div>
       </form>

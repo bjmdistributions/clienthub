@@ -1,18 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   X,
-  Send,
+  ArrowUp,
   Plus,
   Check,
-  BookOpen,
-  Target,
-  Calendar,
   Cpu,
-  MessageSquare,
-  ArrowLeftRight,
   Moon,
   RefreshCw,
-  UserCheck,
   Maximize2,
   Minimize2,
   FileDown,
@@ -42,6 +36,8 @@ type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "prov
 
 const CORNER_KEY = "ecliptr_companion_corner";
 const SLEEP_KEY = "ecliptr_companion_sleep";
+// R-795: the number on Eclipse he has already looked at. Kept on this computer; the website keeps its own.
+const SEEN_KEY = "ecliptr_eclipse_seen";
 
 const QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
   {
@@ -78,7 +74,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [open, setOpen] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("chat");
-  const [corner, setCorner] = useState<"right" | "left">(() =>
+  const [corner] = useState<"right" | "left">(() =>
     localStorage.getItem(CORNER_KEY) === "left" ? "left" : "right"
   );
   const [sleeping, setSleeping] = useState<boolean>(
@@ -286,13 +282,25 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     }
   }, [messages, proposals, sending]);
 
+  // R-795: Clear the number remembers the count he has seen, so the badge shows only what came after it.
+  const [seen, setSeen] = useState<number>(() => Number(localStorage.getItem(SEEN_KEY)) || 0);
+  const keepSeen = (n: number) => { setSeen(n); localStorage.setItem(SEEN_KEY, String(n)); };
+  const rawBadge = pulse?.badge_count ?? 0;
+  useEffect(() => { if (pulse && rawBadge < seen) keepSeen(rawBadge); }, [pulse, rawBadge, seen]);
+  const shownBadge = Math.max(0, rawBadge - seen);
+  const waiting = [
+    pulse?.counts?.due_followups ? `${pulse.counts.due_followups} follow-up${pulse.counts.due_followups === 1 ? "" : "s"} due` : "",
+    pulse?.counts?.pending_proposals ? `${pulse.counts.pending_proposals} action${pulse.counts.pending_proposals === 1 ? "" : "s"} to approve` : "",
+    pulse?.counts?.overdue_invoices ? "1 for overdue invoices" : "",
+  ].filter(Boolean).join(", ");
+
   const activeMood: CompanionMood = (() => {
     if (sending) return "thinking";
     if (transientMood) return transientMood;
     if (sleeping && !open) return "sleeping";
     if (open && draft.trim().length > 0) return "listening";
     if (open) return "idle";
-    if (pulse && pulse.badge_count > 0) return "nudge";
+    if (shownBadge > 0) return "nudge";
     return "idle";
   })();
 
@@ -558,12 +566,6 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     }
   };
 
-  const toggleCorner = () => {
-    const next = corner === "right" ? "left" : "right";
-    setCorner(next);
-    localStorage.setItem(CORNER_KEY, next);
-  };
-
   const toggleSleep = () => {
     const next = !sleeping;
     setSleeping(next);
@@ -583,9 +585,9 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
         <CompanionAvatar
           mood={activeMood}
           size={56}
-          badgeCount={sleeping && !open ? 0 : pulse?.badge_count ?? 0}
+          badgeCount={sleeping && !open ? 0 : shownBadge}
           urgent={pulse?.urgent ?? false}
-          statusLabel={!open && !sleeping ? pulse?.status_label : undefined}
+          statusLabel={!open && !sleeping && shownBadge > 0 ? pulse?.status_label : undefined}
           interactive
           title="Open Eclipse (Ctrl+Shift+.)"
           onClick={() => {
@@ -612,30 +614,34 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
             className={
               fullScreen
                 ? "fixed inset-4 z-[85] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in"
-                : `fixed bottom-24 ${posClass} z-[80] w-[420px] max-w-[calc(100vw-32px)] h-[600px] max-h-[calc(100vh-120px)] rounded-2xl bg-surface border border-line shadow-xl flex flex-col overflow-hidden animate-scale-in`
+                : `fixed top-0 bottom-0 ${corner === "right" ? "right-0 border-l" : "left-0 border-r"} z-[80] w-[400px] max-w-full bg-surface border-line shadow-xl flex flex-col overflow-hidden`
             }
           >
             {/* Header */}
             <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
-              <CompanionAvatar mood={activeMood} size={36} interactive={false} gaze />
+              <CompanionAvatar mood={activeMood} size={40} interactive={false} gaze />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[14px] font-medium text-ink truncate">
-                    Eclipse
-                  </span>
-                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-surface-3 text-muted font-medium">
-                    {pulse?.ai_pool && pulse.ai_pool.total_slots > 0
-                      ? `${pulse.ai_pool.healthy_slots}/${pulse.ai_pool.total_slots} slots`
-                      : "Local"}
-                  </span>
-                </div>
-                <div className="text-[11.5px] text-muted truncate">
+                <div className="text-[16px] font-semibold text-ink truncate">Eclipse</div>
+                <div className="text-[13px] text-muted truncate">
                   {sending
                     ? "Checking workspace..."
                     : pulse?.status_label || "Workspace companion"}
                 </div>
               </div>
 
+              <button
+                onClick={() => {
+                  setTab("chat");
+                  setActiveThreadId(null);
+                  setMessages([]);
+                  setProposals([]);
+                }}
+                className="ui-ib"
+                title="New chat"
+                aria-label="New chat"
+              >
+                <Plus size={15} />
+              </button>
               {pulse?.is_owner && (
                 <button
                   onClick={() => setTab(tab === "providers" ? "chat" : "providers")}
@@ -654,15 +660,6 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               >
                 {fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               </button>
-              {!fullScreen && (
-                <button
-                  onClick={toggleCorner}
-                  className="ui-ib"
-                  title={`Move to bottom-${corner === "right" ? "left" : "right"} corner`}
-                >
-                  <ArrowLeftRight size={13} />
-                </button>
-              )}
               <button
                 onClick={() => {
                   toggleSleep();
@@ -694,50 +691,37 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               <div className="flex items-center gap-1">
                 {(
                   [
-                    { id: "chat", label: "Chat", icon: MessageSquare },
-                    {
-                      id: "followups",
-                      label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups",
-                      icon: UserCheck,
-                    },
-                    { id: "journal", label: "Journal", icon: BookOpen },
-                    { id: "goals", label: "Goals", icon: Target },
-                    { id: "calendar", label: "Dates", icon: Calendar },
-                  ] as { id: DrawerTab; label: string; icon: typeof MessageSquare }[]
+                    { id: "chat", label: "Chat" },
+                    { id: "followups", label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups" },
+                    { id: "journal", label: "Journal" },
+                    { id: "goals", label: "Goals" },
+                    { id: "calendar", label: "Dates" },
+                  ] as { id: DrawerTab; label: string }[]
                 ).map((item) => {
-                  const Icon = item.icon;
                   const active = tab === item.id;
                   return (
                     <button
                       key={item.id}
                       onClick={() => setTab(item.id)}
-                      className={`flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      className={`flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
                         active
                           ? "bg-accent text-on-accent"
                           : "text-muted hover:text-ink hover:bg-surface-2"
                       }`}
                     >
-                      <Icon size={12} />
                       <span>{item.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {tab === "chat" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveThreadId(null);
-                    setMessages([]);
-                    setProposals([]);
-                  }}
-                  className="flex items-center gap-1 px-2.5 h-7 rounded-lg text-[11.5px] font-medium text-muted hover:text-ink hover:bg-surface-2 whitespace-nowrap flex-shrink-0"
-                >
-                  <Plus size={12} /> New
-                </button>
-              )}
             </div>
+            {shownBadge > 0 && waiting && (
+              <div className="px-4 py-2 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-1.5 flex-shrink-0">
+                <span className="text-[13px] text-muted flex-1 basis-40 min-w-0">The {shownBadge} on Eclipse: {waiting}.</span>
+                <button type="button" onClick={() => keepSeen(rawBadge)} className="ui-link flex-shrink-0">Clear the number</button>
+              </div>
+            )}
 
             {/* TAB 1: AGENTIC CHAT */}
             {tab === "chat" && (
@@ -810,37 +794,30 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   )}
 
                   {/* Message Feed */}
-                  <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
-                    <div className={fullScreen ? "max-w-[740px] mx-auto space-y-4" : "space-y-3.5"}>
-                      {messages.length === 0 && (
-                        <div className={`flex flex-col items-center text-center ${fullScreen ? "py-16" : "py-8"}`}>
-                          <CompanionAvatar mood={activeMood} size={52} interactive={false} />
-                          <div className="mt-4 text-[16px] font-medium text-ink">
-                            What can I help with, {pulse?.user_name || "there"}?
-                          </div>
-                          <div className="mt-1 text-[12.5px] text-muted max-w-[300px] leading-relaxed">
-                            Ask about inventory pricing, past customer purchases, buyer matches, or export any answer to PDF.
-                          </div>
-                          <div className="mt-5 flex flex-wrap justify-center gap-2 max-w-[520px]">
-                            {QUICK_PROMPTS.map((q) => (
-                              <button
-                                key={q.label}
-                                type="button"
-                                disabled={sending}
-                                onClick={() => {
-                                  if (q.send) {
-                                    sendMessage(q.send);
-                                  } else if (q.fill) {
-                                    setDraft(q.fill);
-                                    requestAnimationFrame(() => composerRef.current?.focus());
-                                  }
-                                }}
-                                className="px-3.5 py-1.5 rounded-full bg-surface-2 hover:bg-surface-3 border border-line text-[12px] font-medium text-ink transition-colors disabled:opacity-50"
-                              >
-                                {q.label}
-                              </button>
-                            ))}
-                          </div>
+                  <div ref={scrollRef} className="chat flex-1 overflow-y-auto px-4 py-4">
+                    {/* R-796: reads like the team chat. The conversation rests on the box; an empty one offers things to ask. */}
+                    <div className={`min-h-full flex flex-col ${fullScreen ? "chat-col" : ""}`}><div className="flex-1" /><div className="space-y-3">
+                      {messages.length === 0 && !sending && (
+                        <div className="flex flex-col gap-1.5">
+                          <p className="text-[14px] text-muted m-0 mb-1">Ask anything about your business, or start with one of these.</p>
+                          {QUICK_PROMPTS.map((q) => (
+                            <button
+                              key={q.label}
+                              type="button"
+                              disabled={sending}
+                              onClick={() => {
+                                if (q.send) {
+                                  sendMessage(q.send);
+                                } else if (q.fill) {
+                                  setDraft(q.fill);
+                                  requestAnimationFrame(() => composerRef.current?.focus());
+                                }
+                              }}
+                              className="text-left px-3.5 min-h-[40px] rounded-[10px] border border-line hover:bg-surface-2 text-[14px] text-ink transition-colors disabled:opacity-50"
+                            >
+                              {q.label}
+                            </button>
+                          ))}
                         </div>
                       )}
 
@@ -868,11 +845,10 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                             )}
 
                             <div
-                              className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
-                                isUser
-                                  ? "bg-accent text-on-accent rounded-br-sm"
-                                  : "bg-surface-2 text-ink border border-line rounded-bl-sm"
+                              className={`whitespace-pre-wrap break-words text-[15px] leading-[1.45] ${
+                                isUser ? "max-w-[78%] rounded-[18px] px-3.5 py-2" : "max-w-[94%] text-ink"
                               }`}
+                              style={isUser ? { background: "var(--chat-me)", color: "var(--chat-me-ink)" } : undefined}
                             >
                               {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
                             </div>
@@ -932,7 +908,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                           <span>Checking workspace...</span>
                         </div>
                       )}
-                    </div>
+                    </div></div>
                   </div>
 
                   {/* Chat Composer */}
@@ -943,7 +919,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                     }}
                     className="p-3 border-t border-line bg-surface flex-shrink-0"
                   >
-                    <div className={fullScreen ? "max-w-[740px] mx-auto flex items-end gap-2" : "flex items-end gap-2"}>
+                    <div className={`chat flex items-end gap-2 ${fullScreen ? "chat-col" : ""}`}>
                       <textarea
                         ref={composerRef}
                         rows={1}
@@ -955,16 +931,18 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                             sendMessage();
                           }
                         }}
-                        placeholder="Ask Eclipse about inventory, buyers, deals, or notes..."
-                        className="flex-1 resize-none max-h-28 rounded-xl bg-surface-2 border border-line px-3.5 py-2 text-[13px] text-ink placeholder:text-faint outline-none focus:border-ink/30"
+                        placeholder="Ask Eclipse"
+                        aria-label="Ask Eclipse"
+                        className="flex-1 resize-none max-h-28 rounded-[21px] bg-surface border border-line px-4 py-[9px] text-[15px] leading-[22px] text-ink placeholder:text-muted outline-none focus:border-accent"
                       />
                       <button
                         type="submit"
                         disabled={!draft.trim() || sending}
-                        className="h-9 w-9 rounded-xl bg-accent text-on-accent flex items-center justify-center disabled:opacity-40 transition-opacity flex-shrink-0"
-                        aria-label="Send message"
+                        className="chat-send flex-shrink-0"
+                        aria-label="Send"
+                        title="Send"
                       >
-                        <Send size={14} />
+                        <ArrowUp size={16} />
                       </button>
                     </div>
                   </form>

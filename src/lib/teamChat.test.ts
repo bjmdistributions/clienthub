@@ -26,6 +26,8 @@ describe("team chat layout", () => {
     ], now);
     expect(rows.map((r) => r.day)).toEqual(["Yesterday", "", "", "", "Today"]);
     expect(rows.map((r) => [r.first, r.last])).toEqual([[true, false], [false, true], [true, true], [true, true], [true, true]]);
+    // R-796: a time only where the conversation pauses. b is answered a minute later, so it carries none.
+    expect(rows.map((r) => r.stamp)).toEqual([false, false, true, true, true]);
   });
 
   it("says Sent until they open it, Seen with the time after, and nothing when the newest message is theirs", () => {

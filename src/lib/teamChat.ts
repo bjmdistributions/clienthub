@@ -4,6 +4,8 @@ import type { CardKind, TaskKind, TaskStatus, TeamCard, TeamMessage, TeamTask } 
 
 /** Messages from one person this close together read as one run: one tail, one time. */
 const RUN_GAP_MS = 5 * 60_000;
+/** R-796: a time is shown where the conversation stops for longer than this, not under every run. */
+const PAUSE_MS = 15 * 60_000;
 
 export type Reaction = "up" | "check" | "heart" | "laugh";
 export const REACTIONS: Reaction[] = ["up", "check", "heart", "laugh"];
@@ -44,6 +46,9 @@ export interface LaidOut {
   /** First and last of a run from one person. The last one carries the tail and the time. */
   first: boolean;
   last: boolean;
+  /** R-796: the time is drawn under this message. Only where the conversation pauses: the newest message, the
+   *  last of a day, or the last of a run with more than 15 minutes before the next one. */
+  stamp: boolean;
 }
 
 export function layOut(messages: readonly TeamMessage[], now = new Date()): LaidOut[] {
@@ -54,7 +59,8 @@ export function layOut(messages: readonly TeamMessage[], now = new Date()): Laid
     const joins = (o: TeamMessage | undefined) =>
       !!o && o.from_me === m.from_me && (o.from_id ?? "") === (m.from_id ?? "") && dayKey(new Date(o.created_at)) === dayKey(new Date(m.created_at))
       && Math.abs(new Date(o.created_at).getTime() - t) <= RUN_GAP_MS;
-    return { m, day: newDay ? dayLabel(m.created_at, now) : "", first: !joins(prev), last: !joins(next) };
+    const pause = !next || dayKey(new Date(next.created_at)) !== dayKey(new Date(m.created_at)) || new Date(next.created_at).getTime() - t > PAUSE_MS;
+    return { m, day: newDay ? dayLabel(m.created_at, now) : "", first: !joins(prev), last: !joins(next), stamp: !joins(next) && pause };
   });
 }
 

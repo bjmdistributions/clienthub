@@ -38,11 +38,11 @@ function roleLine(m: Pick<TeamMember, "title" | "role_name">): string {
   return t && r && t.toLowerCase() !== r.toLowerCase() ? `${t} · ${r}` : t || r;
 }
 
-export function Avatar({ m, size }: { m: Pick<TeamMember, "avatar" | "display_name">; size: number }) {
+export function Avatar({ m, size, quiet = false }: { m: Pick<TeamMember, "avatar" | "display_name">; size: number; quiet?: boolean }) {
   if (m.avatar) return <img src={m.avatar} alt="" className="rounded-full object-cover flex-shrink-0" style={{ width: size, height: size }} />;
   return (
-    <div className="rounded-full flex items-center justify-center font-bold text-on-accent flex-shrink-0"
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.38), background: "var(--accent-600)" }}>
+    <div className={`rounded-full flex items-center justify-center flex-shrink-0 ${quiet ? "font-medium bg-surface-3 text-muted" : "font-bold text-on-accent"}`}
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.38), ...(quiet ? {} : { background: "var(--accent-600)" }) }}>
       {(m.display_name || "?").trim().charAt(0).toUpperCase()}
     </div>
   );
@@ -210,11 +210,11 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
           {you && <StatusPill tone="neutral">You</StatusPill>}
           {badgeText && <StatusPill tone="neutral">{badgeText}</StatusPill>}
         </div>
-        <div className="text-[12px] text-muted truncate">{line}</div>
+        <div className={`text-[13px] truncate ${unread > 0 ? "text-ink" : "text-muted"}`}>{line}</div>
       </div>
       <div className="flex flex-col items-end gap-1 flex-shrink-0">
         {when && <span className="text-[12px] text-muted whitespace-nowrap">{when}</span>}
-        {unread > 0 && <span className="ui-count calm" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</span>}
+        {unread > 0 && <span className="chat-dot" role="img" aria-label={`${unread > 99 ? "99+" : unread} unread`} />}
       </div>
     </div>
   );
@@ -239,10 +239,10 @@ export default function MembersPanel({ me }: { me?: Me | null }) {
         room.last ? `${room.last.from_me ? "You" : firstName(room.last.from_name) || "Someone"}: ${room.last.body.replace(/\s+/g, " ")}` : "The whole team in one conversation",
         room.last ? whenLabel(room.last.created_at) : "", open?.id === room.id ? 0 : room.unread, () => { setEclipseOpen(false); setOpen(roomAsMember(room)); }, open?.id === room.id,
       )}
-      {members.map((x) => person(
-        x.id, <Avatar m={x} size={38} />, x.display_name,
-        x.last ? `${x.last.from_me ? "You: " : ""}${x.last.body.replace(/\s+/g, " ")}` : roleLine(x) || (x.me ? "Your account" : "No messages yet"),
-        x.last ? whenLabel(x.last.created_at) : "", open?.id === x.id ? 0 : x.unread, x.me ? null : () => { setEclipseOpen(false); setOpen(x); }, open?.id === x.id, x.me,
+      {others.map((x) => person(
+        x.id, <Avatar m={x} size={38} quiet />, x.display_name,
+        x.last ? `${x.last.from_me ? "You: " : ""}${x.last.body.replace(/\s+/g, " ")}` : roleLine(x) || "No messages yet",
+        x.last ? whenLabel(x.last.created_at) : "", open?.id === x.id ? 0 : x.unread, () => { setEclipseOpen(false); setOpen(x); }, open?.id === x.id,
       ))}
       {others.length === 0 && (
         <p className="text-[13px] text-muted mt-3 mb-0 px-2.5">No one else is in your organization yet. An admin adds people under Team and pay, Invites.</p>
@@ -889,16 +889,18 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
         </button>
       )}
       <div className={`flex items-center gap-3 pb-3 border-b border-line ${wide ? "px-5 pt-4" : ""}`}>
-        {room ? <RoomAvatar size={44} /> : <Avatar m={who} size={44} />}
+        {room ? <RoomAvatar size={40} /> : <Avatar m={who} size={40} quiet />}
         <div className="min-w-0">
-          <div className="text-[15px] font-medium text-ink truncate">{who.display_name}</div>
-          {sub && <div className="text-[12px] text-muted truncate">{sub}</div>}
+          <div className="text-[16px] font-semibold text-ink truncate">{who.display_name}</div>
+          {sub && <div className="text-[13px] text-muted truncate">{sub}</div>}
         </div>
       </div>
 
       <div ref={list}
         onScroll={(e) => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
         className={`overflow-y-auto py-4 ${wide ? "flex-1 min-h-0 px-5" : ""}`} style={wide ? undefined : { height: "max(320px, calc(100vh - 330px))" }}>
+        {/* R-796: the conversation rests on the message box, in one column that stays readable on a wide window. */}
+        <div className="chat-col min-h-full flex flex-col"><div className="flex-1" /><div>
         {failed && !messages && (
           <div className="text-[13px] text-muted">
             {failed} <button type="button" onClick={load} className="ui-link">Try again</button>
@@ -908,7 +910,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
         {messages && messages.length === 0 && (
           <div className="text-[13px] text-muted text-center pt-10">{room ? "Nothing here yet. What you write here, the whole team reads." : `No messages with ${who.display_name} yet.`}</div>
         )}
-        {rows.map(({ m, day, first: head, last: tail }) => {
+        {rows.map(({ m, day, first: head, last: tail, stamp }) => {
           const mine = myReaction(m);
           const fresh = !!known.current && !known.current.has(m.id);
           // R-746: a task and a shared record are a plain line across the conversation, not a bubble.
@@ -974,19 +976,20 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
                   })}
                 </div>
               )}
-              {tail && <div className={`text-[11px] text-muted mt-1 ${m.from_me ? "text-right" : "text-left"}`}>{timeLabel(m.created_at)}</div>}
+              {stamp && <div className={`text-[12px] text-muted mt-1 ${m.from_me ? "text-right" : "text-left"}`}>{timeLabel(m.created_at)}</div>}
             </div>
           );
         })}
-        {seen && <div className="text-[11px] text-muted text-right -mt-0.5">{seen}</div>}
+        {seen && <div className="text-[12px] text-muted text-right -mt-0.5">{seen}</div>}
         {theyType && (
           <div className="chat-row them mt-3 chat-in">
             <div className="chat-bubble them tail chat-typing" role="status" aria-label={`${room ? typer : first} is typing`}><i /><i /><i /></div>
           </div>
         )}
+        </div></div>
       </div>
 
-      <div className={`border-t border-line pt-3 ${wide ? "px-5 pb-4" : ""}`}>
+      <div className={`border-t border-line pt-3 ${wide ? "px-5 pb-4" : ""}`}><div className="chat-col">
         {replyTo && (
           <div className="flex items-center gap-2 mb-2 text-[12px] text-muted">
             <CornerUpLeft size={13} className="flex-shrink-0" />
@@ -1021,7 +1024,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
         )}
         {/* R-747: what a message can carry is always in sight, never behind a menu. */}
         <div className="chat-menu mb-2">
-          <button type="button" disabled={sending} onClick={() => picker.current?.click()}><ImageIcon size={15} /> <span>Picture, video or file</span></button>
+          <button type="button" disabled={sending} onClick={() => picker.current?.click()}><ImageIcon size={15} /> <span>Picture or file</span></button>
           {!room && <button type="button" disabled={sending} onClick={() => setSheet("task")}><ListTodo size={15} /> <span>Task</span></button>}
           <button type="button" disabled={sending} onClick={() => setSheet("record")}><FileText size={15} /> <span>Record</span></button>
         </div>
@@ -1037,7 +1040,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
             placeholder={`Message ${who.display_name}`}
             aria-label={`Message ${who.display_name}`}
             maxLength={2000}
-            className="flex-1 resize-none border border-line rounded-2xl px-3.5 py-2 text-[14px] bg-surface text-ink focus:outline-none focus:border-accent" />
+            className="flex-1 resize-none border border-line rounded-[21px] px-4 py-[9px] text-[15px] leading-[22px] bg-surface text-ink focus:outline-none focus:border-accent" />
           <button type="button" onClick={send} disabled={(!text.trim() && !attaches.length && !card) || sending} aria-label="Send" title="Send"
             className="chat-send flex-shrink-0">
             <ArrowUp size={16} />
@@ -1046,7 +1049,7 @@ function Conversation({ who, me, onBack, wide = false }: { who: TeamMember; me?:
         {sendError
           ? <p className="text-[12px] text-danger-ink mt-1.5 mb-0">{sendError}</p>
           : <p className="text-[12px] text-muted mt-1.5 mb-0">Enter sends. Shift and Enter starts a new line.</p>}
-      </div>
+      </div></div>
       {viewing && <ChatViewer file={viewing} onClose={closeViewer} />}
       {dragOn && <div className="chat-drop" aria-hidden="true"><span>Drop to send to {room ? "Everyone" : who.display_name}</span></div>}
       {menu && <MessageMenu m={menu.m} x={menu.x} y={menu.y} onClose={closeMenu} onAct={(a) => onMenu(menu.m, a)} />}

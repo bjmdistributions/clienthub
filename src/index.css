@@ -1571,6 +1571,14 @@ button.chat-react { cursor: pointer; padding: 0; }
 .chat-menu button { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border: 1px solid rgb(var(--c-line-3)); border-radius: 999px; background: rgb(var(--c-surface)); color: rgb(var(--c-ink)); font: inherit; font-size: 13px; cursor: pointer; }
 .chat-menu button:hover { background: rgb(var(--c-surface-2)); }
 .chat-menu button:disabled { opacity: 0.45; cursor: default; }
+/* R-796: the three things a message can carry sit in one row of equal buttons; a dot marks an unread conversation;
+   the conversation and its box share one centred column. */
+.chat-menu { flex-wrap: nowrap; }
+.chat-menu button { flex: 1 1 0; min-width: 0; justify-content: center; height: 36px; border: 0; border-radius: 10px; background: rgb(var(--c-surface-2)); white-space: nowrap; }
+.chat-menu button:hover { background: rgb(var(--c-surface-3)); }
+.chat-menu button span { overflow: hidden; text-overflow: ellipsis; }
+.chat-dot { width: 10px; height: 10px; border-radius: 999px; background: var(--chat-me, #0040dd); }
+.chat-col { width: 100%; max-width: 680px; margin-inline: auto; }
 
 /* R-772: a document on a message, and the sheet over the conversation while files are dragged onto it.
    R-773: the menu a right-click on a message opens, and the mark on a forwarded one. */
