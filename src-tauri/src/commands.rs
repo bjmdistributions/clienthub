@@ -22229,6 +22229,50 @@ fn plaid_copies(
     (delivered, copies)
 }
 
+/// R-805 (Jack, 2026-12-14: "almost every new charge ask if its a duplicate"). A PENDING transaction whose every
+/// copy in the books is itself a pending row another bank link brought in is that same pending charge, seen again
+/// through this link: each link gives one charge its own id, and since R-779 the importing computer changes within
+/// hours, so every handover re-offered every charge still pending and each became a question. Nothing is asked
+/// and nothing is held. It is safe because a pending row never holds a posted transaction out (`plaid_copies`),
+/// so the charge still comes in when the bank posts it, and the caller's count still imports a second identical
+/// charge. A posted copy, or a posted incoming transaction, is asked about as before.
+fn pending_seen_through_another_link(incoming_pending: bool, copies: &[crate::bank_dedup::TxnRow]) -> bool {
+    incoming_pending && !copies.is_empty()
+        && copies.iter().all(|c| crate::bank_dedup::pending_and_retracted(&c.raw_json) == (true, false))
+}
+
+/// R-805: the questions the rule above no longer asks, already open. An open "looked like a copy" row whose bank
+/// transaction is pending, and whose matched rows are each pending or no longer in the books, is closed as
+/// `same_pending`. Not `copy`: `bank_declined::record` brings a `same_pending` row back if the bank ever offers
+/// that id again, so nothing the bank later posts under it can be held out by this answer.
+fn close_pending_copy_questions(conn: &rusqlite::Connection, now: &str) -> usize {
+    let open: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, COALESCE(bank_json,'{}'), COALESCE(matched_json,'[]') FROM bank_declined \
+                   WHERE status='open' AND reason='copy' AND source='plaid'")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default();
+    let mut closed = 0;
+    for (id, bank, matched) in open {
+        let raw = serde_json::from_str::<Value>(&bank).ok()
+            .and_then(|v| v.get("raw_json").and_then(|r| r.as_str()).map(str::to_string)).unwrap_or_default();
+        if crate::bank_dedup::pending_and_retracted(&raw) != (true, false) { continue; }
+        let matched: Vec<String> = serde_json::from_str(&matched).unwrap_or_default();
+        let all_pending = matched.iter().all(|m| {
+            match conn.query_row("SELECT COALESCE(raw_json,'') FROM bank_txn WHERE id=?1", [m], |r| r.get::<_, String>(0)) {
+                Ok(rj) => crate::bank_dedup::pending_and_retracted(&rj).0,
+                Err(_) => true, // gone: retired beside its posted copy, or withdrawn
+            }
+        });
+        if !all_pending { continue; }
+        match crate::bank_declined::set_status(conn, &id, "same_pending", "Ecliptr", now) {
+            Ok(()) => closed += 1,
+            Err(e) => tracing::warn!("plaid_sync: pending copy question {} not closed: {}", id, e),
+        }
+    }
+    closed
+}
+
 /// R-586: a bank-feed transaction for the Not imported list, carrying exactly the columns `plaid_sync`'s insert
 /// writes, so Import stores the row the bank sent.
 #[allow(clippy::too_many_arguments)]
@@ -22613,6 +22657,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
         .map(|a| (a.plaid_id.clone(), a.key.clone())).collect();
     let standby_account = |plaid_id: &str| key_of_plaid.get(plaid_id).is_some_and(|k| !fed.keys.contains(k));
     let mut standby = 0i64; // transactions skipped because another computer feeds their account
+    let mut pending_elsewhere = 0i64; // R-805: pending charges already in the books through another link
     // R-779: what was skipped, remembered until the books hold it, and every id the bank withdrew this pull.
     let mut left_to_feeder: Vec<crate::bank_waiting::Waiting> = Vec::new();
     let mut withdrawn: std::collections::HashSet<String> = Default::default();
@@ -22987,6 +23032,8 @@ pub async fn plaid_sync() -> Result<Value, String> {
                     let used = copies_used.get(&copy_key).copied().unwrap_or(0);
                     if copies.len() > delivered + used {
                         *copies_used.entry(copy_key).or_insert(0) += 1;
+                        // R-805: the same pending charge through another link. Not a question, not held.
+                        if pending_seen_through_another_link(incoming_pending, &copies) { pending_elsewhere += 1; continue; }
                         let renamed_from: Vec<String> = copies.iter()
                             .filter(|c| c.account != label).map(|c| c.account.clone())
                             .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -23543,6 +23590,13 @@ pub async fn plaid_sync() -> Result<Value, String> {
             let (n, left) = repoint_handed_over_bookings(&c, &now, &mut touched_deals);
             if n > 0 { tracing::info!("plaid_sync: {} late bookings moved onto the copy that replaced their payment", n); }
             settle_refused.extend(left);
+        }
+    }
+    if pending_elsewhere > 0 { tracing::info!("plaid_sync: {} pending charge(s) already in the books through another bank link, not asked about", pending_elsewhere); }
+    if converged {
+        if let Ok(c) = pool().get() {
+            let n = close_pending_copy_questions(&c, &now);
+            if n > 0 { tracing::info!("plaid_sync: {} open question(s) about a pending charge already in the books closed", n); }
         }
     }
     let (link_twins_retired, link_twins_refused) = if converged && pulled_ok {
@@ -34688,6 +34742,58 @@ mod r437_plaid_copy_tests {
         // Same without the bank naming the pending row (cards rarely do).
         let cands = vec![row("pB", "acctB", true), row("qA", "acctA", false)];
         assert!(skipped(cands, &incoming("qB", "acctB", false), false, "acctB", None, &[]));
+    }
+
+    #[test]
+    fn a_pending_charge_already_pending_through_another_link_is_not_a_question() {
+        let removed = HashSet::new();
+        let ask = |cands: Vec<TxnRow>, inc_pending: bool| {
+            let (delivered, copies) = plaid_copies(cands, &incoming("pB", "acctB", inc_pending), inc_pending, "acctB", None, &removed);
+            (copies.len() > delivered, pending_seen_through_another_link(inc_pending, &copies))
+        };
+        // The other computer's link put the pending charge in the books; this link offers the same one: skipped, silently.
+        assert_eq!(ask(vec![row("pA", "acctA", true)], true), (true, true));
+        // The other link's copy has posted: still held and asked about, as before.
+        assert_eq!(ask(vec![row("qA", "acctA", false)], true), (true, false));
+        // One pending and one posted copy: asked.
+        assert_eq!(ask(vec![row("pA", "acctA", true), row("qA", "acctA", false)], true), (true, false));
+        // The incoming one has posted: the pending row is being replaced, so it imports.
+        assert_eq!(ask(vec![row("pA", "acctA", true)], false).0, false);
+        // Two real identical charges, one in the books: the caller's count lets the second in (one skip used).
+        let (delivered, copies) = plaid_copies(vec![row("pA", "acctA", true)], &incoming("pB2", "acctB", true), true, "acctB", None, &removed);
+        assert!(!(copies.len() > delivered + 1));
+        assert!(!pending_seen_through_another_link(true, &[]));
+    }
+
+    #[test]
+    fn open_questions_about_a_pending_charge_already_in_the_books_close_and_can_come_back() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r805m_%'", []).unwrap();
+        let held = |tid: &str, pending: bool, matched: &[&str]| {
+            let rawj = json!({"pa": "acctB", "tid": tid, "pnd": pending}).to_string();
+            let d = plaid_decline(&plaid_txn_id(tid), "Sample Card \u{b7}\u{b7}2222", "2026-12-14", 12.5, "out", "SAMPLE SHOP", "", "SAMPLE SHOP",
+                                  &rawj, crate::bank_declined::COPY, matched.iter().map(|m| m.to_string()).collect());
+            crate::bank_declined::record(&c, &d, "t1").unwrap();
+            d
+        };
+        let put = |id: &str, pending: bool| c.execute(
+            "INSERT INTO bank_txn (id, account_id, posted_at, amount, direction, description, category, reviewed, raw_json) \
+             VALUES (?1,'Sample Card \u{b7}\u{b7}2222','2026-12-14',12.5,'out','SAMPLE SHOP','',0,?2)",
+            rusqlite::params![id, json!({"pa": "acctA", "pnd": pending}).to_string()]).unwrap();
+        put("r805m_pending", true);
+        put("r805m_posted", false);
+        let same = held("r805a", true, &["r805m_pending"]);  // pending beside a pending row: closes
+        held("r805b", true, &["r805m_gone"]);                // its matched row is gone: closes
+        held("r805c", true, &["r805m_posted"]);              // beside a posted row: stays a question
+        held("r805d", false, &["r805m_pending"]);            // the bank's row has posted: stays a question
+        assert!(close_pending_copy_questions(&c, "t2") >= 2);
+        let status = |tid: &str| c.query_row("SELECT status FROM bank_declined WHERE txn_id=?1", [plaid_txn_id(tid)], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!([status("r805a"), status("r805b"), status("r805c"), status("r805d")], ["same_pending", "same_pending", "open", "open"]);
+        // The bank offers that id again (the check finds it missing): the question is back, not swallowed.
+        assert!(crate::bank_declined::record(&c, &same, "t3").unwrap());
+        assert_eq!(status("r805a"), "open");
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r805m_%'", []).unwrap();
     }
 
     #[test]

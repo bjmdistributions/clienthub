@@ -242,7 +242,7 @@ export interface BankDeclined {
     fields?: ("date" | "amount" | "direction" | "memo")[];
     ledger?: { posted_at: string; amount: number; direction: string; description: string };
   };
-  status: "open" | "imported" | "copy" | "fixed" | "kept" | "removed";
+  status: "open" | "imported" | "copy" | "fixed" | "kept" | "removed" | "same_pending";
   resolved_by: string;
   resolved_at: string;
   created_at: string;

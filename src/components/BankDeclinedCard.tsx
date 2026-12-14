@@ -288,7 +288,7 @@ export default function BankDeclinedCard({ version, mode, onChanged, onOpenRow, 
                   <span className="tabular-nums text-ink whitespace-nowrap">{signed(r.amount, r.direction)}</span>
                   <span className="text-ink-2 truncate min-w-0 flex-1">{day(r.posted_at)} · {r.description}</span>
                   <span className="text-muted whitespace-nowrap">
-                    {{ imported: "Imported", copy: "Already on the books", fixed: "Matched to the bank", kept: "Kept", removed: "Removed", open: "" }[r.status]}
+                    {{ imported: "Imported", copy: "Already on the books", fixed: "Matched to the bank", kept: "Kept", removed: "Removed", same_pending: "Same pending charge, already in your books", open: "" }[r.status]}
                     {r.resolved_by ? ` by ${r.resolved_by}` : ""}{r.resolved_at ? `, ${when(r.resolved_at)}` : ""}
                   </span>
                   {r.status !== "removed" && (
