@@ -10,11 +10,42 @@
 # core.hooksPath points every worktree of this repo at this folder.
 set -euo pipefail
 
+remote="${1:-origin}"
 zero=0000000000000000000000000000000000000000
 sha=""
+tags=()
 while read -r lref lsha rref rsha; do
   [ "$rref" = "refs/heads/main" ] && [ "$lsha" != "$zero" ] && sha="$lsha"
+  case "$rref" in
+    refs/tags/v*) [ "$lsha" != "$zero" ] && tags+=("${rref#refs/tags/}:$lsha") ;;
+  esac
 done
+
+# Release tag ancestry guard: never push a plain v* release tag (e.g. v0.16.332) that is
+# missing commits from origin/main or from the previous release tag (prevents concurrent
+# sessions from publishing a higher tag that silently drops an earlier release's fixes).
+if [ "${#tags[@]}" -gt 0 ]; then
+  git fetch --quiet "$remote" refs/heads/main --tags
+  remote_main=$(git rev-parse FETCH_HEAD)
+  for entry in "${tags[@]}"; do
+    tag="${entry%%:*}"
+    tsha="${entry#*:}"
+    # Only enforce on plain release tags (v0.16.NNN); allow hyphenated RC tags.
+    case "$tag" in *-*) continue ;; esac
+    if ! git merge-base --is-ancestor "$remote_main" "$tsha"; then
+      echo "pre-push: refusing to push $tag (${tsha:0:8}) — it does not contain $remote/main (${remote_main:0:8})." >&2
+      echo "pre-push: pull/merge $remote/main first so this release cannot drop earlier fixes." >&2
+      exit 1
+    fi
+    prev_tag=$( (git tag -l 'v*'; printf '%s\n' "$tag") | sort -u | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -V | awk -v t="$tag" '$0==t {print p; exit} {p=$0}' )
+    if [ -n "$prev_tag" ] && ! git merge-base --is-ancestor "$prev_tag" "$tsha"; then
+      echo "pre-push: refusing to push $tag (${tsha:0:8}) — previous release $prev_tag is not an ancestor." >&2
+      echo "pre-push: merge $prev_tag into main before tagging so earlier fixes are never dropped." >&2
+      exit 1
+    fi
+  done
+fi
+
 [ -n "$sha" ] || exit 0
 
 main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)

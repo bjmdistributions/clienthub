@@ -192,7 +192,7 @@ export default function CloseoutView() {
             </tbody>
           </table>
           <style>{`
-            @keyframes dfIn { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: translateY(0); } }
+            @keyframes dfIn { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: none; } }
             .df-in { animation: dfIn .18s cubic-bezier(.23,1,.32,1) both; }
             @media (prefers-reduced-motion: reduce) { .df-in { animation: none !important; } }
           `}</style>
