@@ -626,7 +626,7 @@ export default function DealFlowView() {
   return (
     <div>
       <style>{`
-        @keyframes dfIn  { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: translateY(0); } }
+        @keyframes dfIn  { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: none; } }
         @keyframes dfPop { 0% { transform: scale(.55); } 55% { transform: scale(1.2); } 100% { transform: scale(1); } }
         .df-anim { animation: dfIn .18s cubic-bezier(.23,1,.32,1) both; }
         .df-pop  { animation: dfPop .5s cubic-bezier(.2,.7,.3,1.4); }
