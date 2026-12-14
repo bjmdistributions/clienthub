@@ -9,12 +9,14 @@ import { buyLabelOf } from "../lib/buyLoads";
 import { OPEN_CARRIER_KEY, OPEN_LOAD_KEY, canPayCarriers, canSeePayCarriers, parseOpenLoad } from "../lib/logisticsCarriers";
 import {
   BOARD, BOARD_WORD, arrivesToday, boardKey, boardNeeds, boardSort, dueLabel, dueTone, firstName, groupOf, isHot, isLogisticsSide, isNewToday, loadCardPricing, loadHaystack,
-  loadNumber, missingPaperwork, pickupNumberUnconfirmed, rowLane, type BoardKey, type GroupKey, type LoadStep,
+  loadNumber, missingPaperwork, moneyHidden, pickupNumberUnconfirmed, rowLane, type BoardKey, type GroupKey, type LoadStep,
 } from "../lib/logisticsLoad";
+import { isQuoteOnInvoice, quoteNeedsAction } from "../lib/logisticsQuotes";
 import StatusPill from "./StatusPill";
 import LogisticsShipments from "./LogisticsShipments";
 import LogisticsDeliveryChart from "./LogisticsDeliveryChart";
 import LogisticsMap from "./LogisticsMap";
+import LogisticsQuotesTab from "./LogisticsQuotesTab";
 import { Button, PageHeader, Tabs } from "./ui";
 import { YourPayCard } from "./LogisticsPay";
 import { LogisticsWeekView } from "./LogisticsWeek";
@@ -131,6 +133,8 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
       : pricing.delta === "under"
         ? "text-success-ink"
         : "text-ink";
+  const onInv = isQuoteOnInvoice(b);
+  const showInvPill = !done && b.can_see_deal && !b.buy && b.quote_amount != null && !moneyHidden(b);
   return (
     <button type="button" onClick={onOpen} style={{ boxShadow: `inset 4px 0 0 ${edge}, 0 0 0 1px rgb(var(--c-line))` }}
       className="w-full text-left flex flex-col gap-1 min-w-0 bg-surface rounded-xl pl-5 pr-4 py-3.5 transition-[background-color,transform] duration-[130ms] hover:bg-surface-3 hover:-translate-y-px active:translate-y-0">
@@ -143,8 +147,15 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
       {route && <span className="text-[17px] font-medium text-ink leading-snug break-words">{route}</span>}
       {lane && <span className="text-[15px] text-muted break-words">{lane}</span>}
       <span className="text-[15px] text-muted break-words">{when}</span>
-      {(isHot(b) || unconfirmed || due !== null || needs.length > 0 || arriving || fresh) && (
+      {(isHot(b) || unconfirmed || due !== null || needs.length > 0 || arriving || fresh || showInvPill) && (
         <span className="flex flex-wrap gap-1.5 mt-1.5">
+          {showInvPill && (
+            onInv
+              ? <StatusPill tone="success">On invoice</StatusPill>
+              : b.shipping_charge === "own"
+                ? <StatusPill tone="neutral">We pay it</StatusPill>
+                : <StatusPill tone="warning">Not on invoice</StatusPill>
+          )}
           {isHot(b) && <UrgentPill />}
           {unconfirmed && <PickupNumberPill />}
           {due !== null && <StatusPill tone={dueTone(due, today)}>{dueLabel(due, today)}</StatusPill>}
@@ -218,7 +229,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   // R-583: the screen's own tabs. Loads is the board; Week holds the delivery chart and the trucks booked each week;
   // Map (R-485) is the delivered freight on the road, for whoever may see load addresses.
   const canMap = canViewFreightMap(me);
-  const [tab, setTab] = useState<"loads" | "week" | "map" | "carriers" | "pay" | "shipments" | "coldcalls">("loads");
+  const [tab, setTab] = useState<"loads" | "quotes" | "week" | "map" | "carriers" | "pay" | "shipments" | "coldcalls">("loads");
   const [coldCallsEnabled, setColdCallsEnabled] = useState(false);
   const [coldCallsTodo, setColdCallsTodo] = useState(0);
   useEffect(() => {
@@ -319,8 +330,13 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   useNetsyncApplied(() => { load(); if (doneOpen) loadDone(); });
   useEffect(() => { if (doneOpen) loadDone(); }, [doneOpen, loadDone]);
 
+  const quoteActionCount = useMemo(() => (rows ?? []).filter(quoteNeedsAction).length, [rows]);
+  const dealEdit = !logisticsOnly && (isAdmin(me) || can(me, "deal_flow:edit"));
+
   const tabs = [
-    { id: "loads", label: "Loads" }, { id: "week", label: "Week" },
+    { id: "loads", label: "Loads" },
+    { id: "quotes", label: "Quotes", count: quoteActionCount > 0 ? quoteActionCount : undefined },
+    { id: "week", label: "Week" },
     ...(canMap ? [{ id: "map", label: "Map" }] : []),
     { id: "carriers", label: "Carriers" },
     ...(seePay ? [{ id: "pay", label: "Pay carriers" }] : []),
@@ -373,6 +389,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
   }, [rows, canPay]);
 
   const subtitle = tab === "loads" ? undefined
+    : tab === "quotes" ? "Every logistics quote with its load cost, markup, quoted price, and invoice status."
     : logisticsOnly && tab !== "week" ? "Quotes to give, trucks to book, and the paperwork for each load."
     : tab === "shipments" ? "Every deal with a truck sent to logistics: what was charged, what the carrier was paid, what is left."
     : tab === "carriers" ? "The carriers you book, how to reach them and how each one gets paid."
@@ -411,7 +428,16 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
       {header}
 
       <div key={tab} className="animate-page-slide-in space-y-5 min-w-0">
-      {tab === "shipments" && canShipments ? <LogisticsShipments />
+      {tab === "quotes" ? (
+        <LogisticsQuotesTab
+          rows={rows}
+          full={!logisticsOnly}
+          dealEdit={dealEdit}
+          onOpenLoad={(b) => openLoad(b.id, "quote")}
+          onChanged={() => { load(); if (doneOpen) loadDone(); }}
+        />
+      )
+        : tab === "shipments" && canShipments ? <LogisticsShipments />
         : tab === "coldcalls" && coldCallsEnabled ? <LogisticsColdCallsTab />
         : tab === "carriers" ? <CarriersView openId={carrierId} onHostClose={() => setCarrierId(undefined)} onOpenLoad={(id) => { setTab("loads"); openLoad(id); }} />
         : tab === "pay" && seePay ? <PayCarriersView rev={payRev} onOpenLoad={(id, step) => openLoad(id, step)} />

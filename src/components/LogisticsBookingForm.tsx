@@ -19,6 +19,7 @@ import {
   BOOK_ANYWAY, BOOK_ANYWAY_CONFIRM, actualCost, bookGate, firstSection, loadProgress, markupEditable, markupPreview, quoteCostLocked, markupProblem, markupStart,
   markupValue, sectionsFor, withDealFacts, type LoadSection, type ProgressFacts, type StageKey, sectionOfStage,
 } from "../lib/loadProgress";
+import { canPutQuoteOnInvoice, isQuoteOnInvoice, quoteBreakdown } from "../lib/logisticsQuotes";
 import { UNSAVED_LEAVE, setUnsavedWork } from "../lib/unsavedWork";
 import { canChangePaidOn, canEditCarriers, canPayCarriers, canRecordOn, carrierByName, fillOffers, fillPatch, payMethodLabel } from "../lib/logisticsCarriers";
 import { can } from "../lib/permissions";
@@ -534,13 +535,17 @@ function ConfirmCheck({ checked, onChange, hasNumber, stamp }: { checked: boolea
 
 /** R-459: "Put on the invoice". The amount comes from the quote and can be changed here; it becomes the
  *  deal's shipping line. Nothing is sent: the invoice is opened to review and send. */
-function InvoiceLineSheet({ booking, initial, onClose, onDone }: {
-  booking: FreightBooking; initial: string; onClose: () => void; onDone: (r: FreightInvoiceLine) => void;
+export function InvoiceLineSheet({ booking, initial, onClose, onDone }: {
+  booking: FreightBooking; initial?: string; onClose: () => void; onDone: (r: FreightInvoiceLine) => void;
 }) {
-  const [amount, setAmount] = useState(initial);
+  const [amount, setAmount] = useState(initial ?? moneyText(booking.quote_amount));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const problem = moneyProblem(amount, "The amount");
+  const bd = quoteBreakdown(booking);
+  const alreadyOn = isQuoteOnInvoice(booking);
+  const typed = moneyValue(amount);
+  const differsFromQuote = typed != null && bd.quoteAmount != null && Math.abs(typed - bd.quoteAmount) >= 0.005;
   // Esc closes this sheet and never reaches the page under it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
@@ -558,17 +563,66 @@ function InvoiceLineSheet({ booking, initial, onClose, onDone }: {
   };
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 animate-fade-in" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Put on the invoice"
-        className="bg-surface ring-1 ring-line-3 rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden animate-scale-in" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label={alreadyOn ? "Update shipping on invoice" : "Put on the invoice"}
+        className="bg-surface ring-1 ring-line-3 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-scale-in" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between px-5 pt-5 pb-3">
           <div className="min-w-0">
-            <h2 className="m-0 text-[16px] font-medium text-ink">Put on the invoice</h2>
-            <p className="text-[13px] text-muted mt-0.5">{booking.deal?.invoice_number ? `${booking.deal.invoice_number}. ` : ""}It becomes the shipping line. You review and send the invoice yourself.</p>
+            <h2 className="m-0 text-[16px] font-medium text-ink">{alreadyOn ? "Update shipping on invoice" : "Put on the invoice"}</h2>
+            <p className="text-[13px] text-muted mt-0.5">
+              {booking.deal?.invoice_number ? `Invoice ${booking.deal.invoice_number}. ` : ""}
+              Adds or updates the shipping line for {loadNumber(booking)}. You review and send the invoice yourself.
+            </p>
           </div>
           <button onClick={onClose} title="Close" aria-label="Close" className="ui-ib flex-shrink-0"><X size={16} /></button>
         </div>
-        <div className="px-5 py-4 space-y-3">
-          <Field label="Shipping amount" hint={problem ?? (booking.quote_amount != null ? `Logistics quoted ${fmtAmount(booking.quote_amount)}. Change it if the invoice should say something else.` : undefined)}>
+        <div className="px-5 py-4 space-y-3.5">
+          <dl className="grid grid-cols-3 gap-3 rounded-xl bg-surface-2 px-3.5 py-3 m-0" aria-label="Load cost and quoted price">
+            <div className="min-w-0">
+              <dt className="text-[11.5px] text-muted">Load cost</dt>
+              <dd className="m-0 mt-0.5 text-[14px] font-medium text-ink tabular-nums">
+                {bd.loadCost != null ? fmtAmount(bd.loadCost) : "-"}
+              </dd>
+              {bd.carrierRateDiffers && bd.carrierRate != null && (
+                <div className="text-[11px] text-muted mt-0.5 tabular-nums">Rate {fmtAmount(bd.carrierRate)}</div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11.5px] text-muted">Markup</dt>
+              <dd className="m-0 mt-0.5 text-[14px] font-medium text-ink tabular-nums">
+                {bd.markupAmount != null ? fmtAmount(bd.markupAmount) : "-"}
+              </dd>
+              {bd.markupPct != null && (
+                <div className="text-[11px] text-muted mt-0.5 tabular-nums">{bd.markupPct}%</div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11.5px] text-muted">Quoted price</dt>
+              <dd className="m-0 mt-0.5 text-[14px] font-semibold text-ink tabular-nums">
+                {bd.quoteAmount != null ? fmtAmount(bd.quoteAmount) : "-"}
+              </dd>
+            </div>
+          </dl>
+          {bd.missingMarkup && (
+            <div className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-[12.5px] text-warning-ink">
+              No carrier cost or markup is recorded on this quote yet. Check the Quote step so logistics gets their proper markup.
+            </div>
+          )}
+          {booking.shipping_charge === "own" && (
+            <div className="text-[12.5px] text-muted">
+              This load is currently set to &ldquo;we pay it ourselves&rdquo;. Putting it on the invoice switches it to customer-billed.
+            </div>
+          )}
+          <Field
+            label="Amount to bill on invoice"
+            hint={
+              problem
+              ?? (differsFromQuote && bd.quoteAmount != null
+                ? `Quoted price is ${fmtAmount(bd.quoteAmount)} (${typed! > bd.quoteAmount ? `+${fmtAmount(typed! - bd.quoteAmount)}` : `-${fmtAmount(bd.quoteAmount - typed!)}`}).`
+                : bd.quoteAmount != null
+                  ? `Matches the quoted price of ${fmtAmount(bd.quoteAmount)}.`
+                  : undefined)
+            }
+          >
             <NumberInput className={inp} value={amount} placeholder="0.00" onValue={(_n, raw) => setAmount(raw)} />
           </Field>
           {err && <div className="text-[13px] text-danger-ink" role="alert">{err}</div>}
@@ -577,7 +631,7 @@ function InvoiceLineSheet({ booking, initial, onClose, onDone }: {
           <button onClick={onClose} className="ui-btn border-transparent">Cancel</button>
           <button onClick={go} disabled={busy}
             className="ui-btn ui-btn-ink whitespace-nowrap">
-            {busy ? "Putting it on..." : "Put on the invoice"}
+            {busy ? "Putting it on..." : alreadyOn ? "Update invoice line" : "Put on the invoice"}
           </button>
         </div>
       </div>
@@ -1311,23 +1365,41 @@ export default function LogisticsBookingForm({
               </p>
             )}
             {/* R-465: the team always sees what the carrier cost, what was added, what the customer is quoted and what it really cost. */}
-            {full && (
-              <dl className="grid grid-cols-2 min-[976px]:grid-cols-3 gap-x-4 gap-y-3 rounded-xl bg-surface-2 px-4 py-3.5" aria-label="Cost and markup">
-                <Figure label="Carrier cost" value={booking.quote_cost != null ? fmtAmount(booking.quote_cost) : "-"} />
-                <Figure label="Markup" value={booking.markup_amount != null ? fmtAmount(booking.markup_amount) : "-"} sub={booking.markup_pct != null ? `${booking.markup_pct}%` : undefined} />
-                <Figure label="Quote" value={booking.quote_amount != null ? fmtAmount(booking.quote_amount) : "-"} />
-                {booking.quoted_cost != null && <Figure label="Carrier rate" value={fmtAmount(booking.quoted_cost)} />}
-                {booking.paid_amount != null && paidStateOf(booking) === "paid" && <Figure label="Amount paid" value={fmtAmount(booking.paid_amount)} />}
-                {actual && <Figure label="Actual cost" value={fmtAmount(actual.amount)} sub={actual.source === "paid" ? "The amount paid" : "The carrier rate"} />}
-              </dl>
-            )}
+            {full && (() => {
+              const bd = quoteBreakdown(booking);
+              return (
+                <dl className="grid grid-cols-2 min-[976px]:grid-cols-3 gap-x-4 gap-y-3 rounded-xl bg-surface-2 px-4 py-3.5" aria-label="Cost and markup">
+                  <Figure
+                    label="Load cost (in system)"
+                    value={bd.loadCost != null ? fmtAmount(bd.loadCost) : "-"}
+                    sub={bd.loadCostSource === "carrier_rate" ? "Carrier rate" : undefined}
+                  />
+                  <Figure label="Logistics markup" value={bd.markupAmount != null ? fmtAmount(bd.markupAmount) : "-"} sub={bd.markupPct != null ? `${bd.markupPct}%` : undefined} />
+                  <Figure label="Quoted price" value={bd.quoteAmount != null ? fmtAmount(bd.quoteAmount) : "-"} />
+                  {bd.carrierRateDiffers && bd.carrierRate != null && <Figure label="Carrier rate" value={fmtAmount(bd.carrierRate)} />}
+                  {bd.invoicedAmount != null && <Figure label="On invoice" value={fmtAmount(bd.invoicedAmount)} />}
+                  {booking.paid_amount != null && paidStateOf(booking) === "paid" && <Figure label="Amount paid" value={fmtAmount(booking.paid_amount)} />}
+                  {actual && <Figure label="Actual cost" value={fmtAmount(actual.amount)} sub={actual.source === "paid" ? "The amount paid" : "The carrier rate"} />}
+                </dl>
+              );
+            })()}
           </>
         )}
-        {atQuote && (
+        {(atQuote || canPutQuoteOnInvoice(booking, { full, noMoney }) || (canLinkDeal && booking.quote_amount != null)) && (
           <div className="flex items-center gap-2 flex-wrap">
-            {!noMoney && <button type="button" onClick={() => save({ withQuote: true })} disabled={saving} className={btnPrimary}>Submit quote</button>}
+            {atQuote && !noMoney && <button type="button" onClick={() => save({ withQuote: true })} disabled={saving} className={btnPrimary}>Submit quote</button>}
+            {canPutQuoteOnInvoice(booking, { full, noMoney }) && (
+              <button type="button" onClick={() => setInvoiceSheet(true)} className={atQuote && !noMoney ? btnGhost : btnPrimary}>
+                {isQuoteOnInvoice(booking) ? "Update on invoice" : "Put on the invoice"}
+              </button>
+            )}
+            {canLinkDeal && booking.quote_amount != null && (
+              <button type="button" onClick={() => { setDealError(""); setLinkingDeal(true); }} className={btnGhost}>
+                <Link2 size={14} /> Link to a deal
+              </button>
+            )}
             {full && !ownLoad && booking.quote_amount != null && (
-              <button type="button" onClick={() => setStep("invoice")} className="ui-link whitespace-nowrap">Next: the invoice</button>
+              <button type="button" onClick={() => setStep("invoice")} className="ui-link whitespace-nowrap">Open invoice step</button>
             )}
           </div>
         )}
@@ -1378,26 +1450,43 @@ export default function LogisticsBookingForm({
     </div>
   );
 
+  const invBd = quoteBreakdown(booking);
+  const canInvoiceQuote = canPutQuoteOnInvoice(booking, { full, noMoney });
+  const quoteOnInv = isQuoteOnInvoice(booking);
+
   const invoiceStep = (
     <div className="space-y-6">
       <Block title="Shipping on the invoice">
+        {!noMoney && (invBd.loadCost != null || invBd.quoteAmount != null) && (
+          <dl className="grid grid-cols-2 min-[976px]:grid-cols-3 gap-x-4 gap-y-3 rounded-xl bg-surface-2 px-4 py-3.5 m-0" aria-label="Load cost and quoted price">
+            <Figure
+              label="Load cost (in system)"
+              value={invBd.loadCost != null ? fmtAmount(invBd.loadCost) : "-"}
+              sub={invBd.carrierRateDiffers && invBd.carrierRate != null ? `Carrier rate ${fmtAmount(invBd.carrierRate)}` : undefined}
+            />
+            <Figure label="Logistics markup" value={invBd.markupAmount != null ? fmtAmount(invBd.markupAmount) : "-"} sub={invBd.markupPct != null ? `${invBd.markupPct}%` : undefined} />
+            <Figure label="Quoted price" value={invBd.quoteAmount != null ? fmtAmount(invBd.quoteAmount) : "-"} />
+          </dl>
+        )}
         <div className="[&>*:first-child]:!shadow-none">
-          <FlowRow done={booking.shipping_charge === "own" || booking.shipping_charge === "invoice" || !!(booking.quote_invoiced_at ?? "").trim()} title="Who pays for the shipping"
-            actions={atQuote && !noMoney ? (
+          <FlowRow done={booking.shipping_charge === "own" || quoteOnInv} title="Who pays for the shipping"
+            actions={!noMoney && booking.status !== "cancelled" ? (
               <>
-                {booking.quote_amount != null && booking.shipping_charge !== "own" && (
-                  <button type="button" onClick={() => setInvoiceSheet(true)} className={btnPrimary}>Put on the invoice</button>
+                {canInvoiceQuote && (
+                  <button type="button" onClick={() => setInvoiceSheet(true)} className={btnPrimary}>
+                    {quoteOnInv ? "Update on invoice" : "Put on the invoice"}
+                  </button>
                 )}
                 {booking.shipping_charge === "own"
                   ? <button type="button" onClick={() => setCharge("")} disabled={choosing} className={btnGhost}>Charge the customer instead</button>
-                  : booking.shipping_charge !== "invoice" && !(booking.quote_invoiced_at ?? "").trim() && (
+                  : !quoteOnInv && (
                     <button type="button" onClick={() => setCharge("own")} disabled={choosing} className={btnGhost}>We pay this shipping ourselves</button>
                   )}
               </>
             ) : undefined}>
             {booking.shipping_charge === "own"
-              ? "We pay this shipping ourselves. The customer is not charged for it."
-              : booking.shipping_charge === "invoice" || (booking.quote_invoiced_at ?? "").trim()
+              ? "We pay this shipping ourselves. The customer is not charged for it. Put the quote on the invoice to bill the customer instead."
+              : quoteOnInv
                 ? `On the invoice${invoiceNo ? ` ${invoiceNo}` : ""}${booking.quote_invoiced_amount != null ? ` at ${fmtAmount(booking.quote_invoiced_amount)}` : ""}${booking.quote_invoiced_at ? ` since ${fmtDay(booking.quote_invoiced_at)}` : ""}.`
                 : booking.quote_amount == null
                   ? "Waiting for logistics to quote it. Then put the quote on the invoice, or pay the shipping ourselves."
@@ -1405,8 +1494,9 @@ export default function LogisticsBookingForm({
           </FlowRow>
 
           {onInvoice && (
-            <div className="rounded-xl bg-surface-2 px-4 py-3 text-[14px] text-ink animate-page-slide-in" role="status">
-              On invoice {onInvoice.invoice_number}. Review and send it.
+            <div className="rounded-xl bg-surface-2 px-4 py-3 text-[14px] text-ink flex items-center justify-between gap-3 flex-wrap animate-page-slide-in" role="status">
+              <span>On invoice {onInvoice.invoice_number}. Review and send it.</span>
+              <button type="button" onClick={openInvoice} className={`${btnGhost} flex items-center gap-1.5`}><ExternalLink size={12} /> Open the invoice</button>
             </div>
           )}
 

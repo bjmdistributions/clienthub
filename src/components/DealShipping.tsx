@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, type DealFlow, type DealLogisticsPay, type FreightBooking, type FreightDraft, type SupplierPayment } from "../lib/api";
 import { fmtAmount, localDay, parseAmount, shippingChargedOf, shippingEstimateOf } from "../lib/format";
 import { canAttachPayments, canChangePaidOn, canRecordOn } from "../lib/logisticsCarriers";
-import { PAID_BANNER, dealPaid as isDealPaid, isLiveTruck, isQuoteStage, loadNumber, paidStateOf, paidView, pickupNumberUnconfirmed } from "../lib/logisticsLoad";
+import { PAID_BANNER, dealPaid as isDealPaid, isLiveTruck, isQuoteStage, loadNumber, moneyHidden, paidStateOf, paidView, pickupNumberUnconfirmed } from "../lib/logisticsLoad";
+import { canPutQuoteOnInvoice, isQuoteOnInvoice, quoteBreakdown } from "../lib/logisticsQuotes";
 import { invoiceWasSent, loadProgress, withDealFacts } from "../lib/loadProgress";
 import { useSessionMe } from "../lib/useSessionMe";
 import StatusPill from "./StatusPill";
@@ -14,7 +15,7 @@ import NumberInput from "./NumberInput";
 import SendToLogistics from "./SendToLogistics";
 import { toast } from "./Toast";
 import LogisticsBookingForm, {
-  AmountNeededPill, FreightStatusPill, PickupNumberPill, UrgentPill, fmtDay, isHot,
+  AmountNeededPill, FreightStatusPill, InvoiceLineSheet, PickupNumberPill, UrgentPill, fmtDay, isHot,
   needsAmount, timingLine, useNetsyncApplied,
 } from "./LogisticsBookingForm";
 
@@ -157,6 +158,7 @@ export default function DealShipping({ flow, onReload, locked, onAdvance, dealPa
   // R-651: the deal's saved Send to logistics form, when there is one (kept on the server for every device).
   const [draft, setDraft] = useState<FreightDraft | null>(null);
   const [open, setOpen] = useState<FreightBooking | null>(null);
+  const [invoiceTarget, setInvoiceTarget] = useState<FreightBooking | null>(null);
   // R-401: what the invoice charged for shipping, and the logistics pay that comes of it.
   const [charged, setCharged] = useState<{ amount: number; source: "lines" | "field" | "none" }>({ amount: 0, source: "none" });
   const [chargedReady, setChargedReady] = useState(false);
@@ -208,7 +210,18 @@ export default function DealShipping({ flow, onReload, locked, onAdvance, dealPa
   // as a truck (the money rows below come from the deal, which leaves quotes out the same way).
   const withPayment = (b: FreightBooking): FreightBooking => {
     const f = fresh[b.id];
-    return f ? { ...b, paid_state: f.paid_state, bank_linked: f.bank_linked, paid_amount: f.paid_amount, paid_at: f.paid_at, paid_method: f.paid_method, paid_note: f.paid_note, pay_due_date: f.pay_due_date ?? b.pay_due_date } : b;
+    return f ? {
+      ...b,
+      paid_state: f.paid_state, bank_linked: f.bank_linked, paid_amount: f.paid_amount, paid_at: f.paid_at,
+      paid_method: f.paid_method, paid_note: f.paid_note, pay_due_date: f.pay_due_date ?? b.pay_due_date,
+      quote_cost: f.quote_cost ?? b.quote_cost, quoted_cost: f.quoted_cost ?? b.quoted_cost,
+      markup_pct: f.markup_pct ?? b.markup_pct, markup_amount: f.markup_amount ?? b.markup_amount,
+      quote_amount: f.quote_amount ?? b.quote_amount, quote_invoiced_at: f.quote_invoiced_at ?? b.quote_invoiced_at,
+      quote_invoiced_amount: f.quote_invoiced_amount ?? b.quote_invoiced_amount,
+      shipping_charge: f.shipping_charge ?? b.shipping_charge,
+      quoted_at: f.quoted_at ?? b.quoted_at, quoted_by_name: f.quoted_by_name ?? b.quoted_by_name,
+      deal: f.deal ?? b.deal,
+    } : b;
   };
   const shown = bookings.map(withPayment);
   const live = shown.filter(isLiveTruck);
@@ -264,35 +277,77 @@ export default function DealShipping({ flow, onReload, locked, onAdvance, dealPa
     // R-458: the times the team set and the ETA logistics typed, in one line.
     const dates = timingLine(b);
     const nFiles = b.files?.length ?? 0;
+    const noMoney = moneyHidden(b);
+    const bd = !noMoney && (b.quote_amount != null || b.quote_cost != null) ? quoteBreakdown(b) : null;
+    const onInv = isQuoteOnInvoice(b);
+    const canInvoice = canPutQuoteOnInvoice(b, { full: b.can_see_deal !== false, noMoney });
     const money = [
       paidStateOf(b) !== "unpaid" && paidView(b, localDay()).text,
-      paidStateOf(b) === "unpaid" && b.quoted_cost != null && `Carrier rate ${fmtAmount(b.quoted_cost)}`,
-      b.status === "quoted" && b.quote_amount != null && `Quote ${fmtAmount(b.quote_amount)}, ${(b.quote_invoiced_at || "").trim() ? "on the invoice" : "not on the invoice yet"}`,
+      paidStateOf(b) === "unpaid" && !bd && b.quoted_cost != null && `Carrier rate ${fmtAmount(b.quoted_cost)}`,
     ].filter(Boolean).join(", ");
     return (
-      <button
-        key={b.id} type="button" onClick={() => openBooking(b)}
-        className={`w-full text-left py-1 hover:border-line-3 transition-colors duration-150 min-w-0 ${b.status === "cancelled" ? "opacity-60" : ""}`}
+      <div
+        key={b.id}
+        className={`py-1.5 min-w-0 ${b.status === "cancelled" ? "opacity-60" : ""}`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="tabular-nums text-[12px] text-muted">{loadNumber(b)}</span>
-          <FreightStatusPill status={b.status} />
-          {isHot(b) && <UrgentPill />}
-          {pickupNumberUnconfirmed(b, localDay()) && <PickupNumberPill />}
-          {needsAmount(b) && <AmountNeededPill />}
-          {who && <span className="text-[13px] font-medium text-ink truncate min-w-0">{who}</span>}
-          {nFiles > 0 && <span className="ml-auto inline-flex items-center gap-0.5 text-[12px] text-muted"><Paperclip size={11} />{nFiles} {nFiles === 1 ? "file" : "files"}</span>}
-        </div>
-        {b.status !== "cancelled" && (
-          <div className="mt-1.5"><LoadTrackerCompact stages={loadProgress(withDealFacts(b, { invoiceSent, dealPaid }), true)} /></div>
+        <button
+          type="button" onClick={() => openBooking(b)}
+          className="w-full text-left hover:border-line-3 transition-colors duration-150 min-w-0"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <span className="tabular-nums text-[12px] text-muted">{loadNumber(b)}</span>
+            <FreightStatusPill status={b.status} />
+            {isHot(b) && <UrgentPill />}
+            {pickupNumberUnconfirmed(b, localDay()) && <PickupNumberPill />}
+            {needsAmount(b) && <AmountNeededPill />}
+            {who && <span className="text-[13px] font-medium text-ink truncate min-w-0">{who}</span>}
+            {nFiles > 0 && <span className="ml-auto inline-flex items-center gap-0.5 text-[12px] text-muted"><Paperclip size={11} />{nFiles} {nFiles === 1 ? "file" : "files"}</span>}
+          </div>
+          {b.status !== "cancelled" && (
+            <div className="mt-1.5"><LoadTrackerCompact stages={loadProgress(withDealFacts(b, { invoiceSent, dealPaid }), true)} /></div>
+          )}
+          {(refs || dates) && <div className="text-[12px] text-ink-2 mt-1">{[refs, dates].filter(Boolean).join(" · ")}</div>}
+          {b.status === "requested" && !refs && !dates && <div className="text-[12px] text-muted mt-1">Waiting for logistics to book it.</div>}
+          {b.status === "quote" && <div className="text-[12px] text-muted mt-1">Waiting for logistics to quote it.</div>}
+          {quoteStage && isDealPaid(b, dealPaid) && <div className="text-[12px] text-success-ink mt-1">{PAID_BANNER}</div>}
+          {money && <div className="text-[12px] text-ink-2 mt-0.5 tabular-nums">{money}</div>}
+          {b.updated_by_name && <div className="text-[12px] text-muted mt-1">Updated by {b.updated_by_name} {fmtDay(b.updated_at)}</div>}
+        </button>
+        {bd && b.status !== "cancelled" && (
+          <div className="mt-2 rounded-xl bg-surface-2 px-3 py-2 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-[12px] tabular-nums min-w-0">
+              {bd.loadCost != null && (
+                <span className="text-muted">Load cost <strong className="font-medium text-ink">{fmtAmount(bd.loadCost)}</strong></span>
+              )}
+              {bd.markupAmount != null && (
+                <span className="text-muted">
+                  Markup <strong className="font-medium text-ink">{fmtAmount(bd.markupAmount)}</strong>
+                  {bd.markupPct != null ? ` (${bd.markupPct}%)` : ""}
+                </span>
+              )}
+              {bd.quoteAmount != null && (
+                <span className="text-muted">Quoted <strong className="font-semibold text-ink">{fmtAmount(bd.quoteAmount)}</strong></span>
+              )}
+              {bd.quoteAmount != null && (
+                onInv
+                  ? <StatusPill tone="success">On invoice{bd.invoicedAmount != null ? ` ${fmtAmount(bd.invoicedAmount)}` : ""}</StatusPill>
+                  : b.shipping_charge === "own"
+                    ? <StatusPill tone="neutral">We pay it</StatusPill>
+                    : <StatusPill tone="warning">Not on invoice</StatusPill>
+              )}
+            </div>
+            {canInvoice && (
+              <button
+                type="button"
+                onClick={() => setInvoiceTarget(b)}
+                className={onInv ? "ui-btn ui-btn-sm whitespace-nowrap" : "ui-btn ui-btn-sm ui-btn-ink whitespace-nowrap"}
+              >
+                {onInv ? "Update invoice" : "Put on invoice"}
+              </button>
+            )}
+          </div>
         )}
-        {(refs || dates) && <div className="text-[12px] text-ink-2 mt-1">{[refs, dates].filter(Boolean).join(" · ")}</div>}
-        {b.status === "requested" && !refs && !dates && <div className="text-[12px] text-muted mt-1">Waiting for logistics to book it.</div>}
-        {b.status === "quote" && <div className="text-[12px] text-muted mt-1">Waiting for logistics to quote it.</div>}
-        {quoteStage && isDealPaid(b, dealPaid) && <div className="text-[12px] text-success-ink mt-1">{PAID_BANNER}</div>}
-        {money && <div className="text-[12px] text-ink-2 mt-0.5 tabular-nums">{money}</div>}
-        {b.updated_by_name && <div className="text-[12px] text-muted mt-1">Updated by {b.updated_by_name} {fmtDay(b.updated_at)}</div>}
-      </button>
+      </div>
     );
   };
 
@@ -444,6 +499,17 @@ export default function DealShipping({ flow, onReload, locked, onAdvance, dealPa
           onClose={() => setOpen(null)}
           onSaved={(b) => { setOpen(b); refresh(); }}
           onChanged={refresh}
+        />
+      )}
+      {invoiceTarget && (
+        <InvoiceLineSheet
+          booking={invoiceTarget}
+          onClose={() => setInvoiceTarget(null)}
+          onDone={(r) => {
+            setInvoiceTarget(null);
+            toast(`On invoice ${r.invoice_number}`);
+            refresh();
+          }}
         />
       )}
     </div>
