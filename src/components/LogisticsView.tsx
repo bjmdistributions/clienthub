@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Paperclip, Search, Truck } from "lucide-react";
 import { api, type DealFlow, type FreightBooking, type FreightDraftRow, type LogisticsCompletion, type Me } from "../lib/api";
 import { loadTime24 } from "../lib/time24";
-import { localDay } from "../lib/format";
+import { fmtAmount, localDay } from "../lib/format";
 import { can, isAdmin, isLogisticsOnly } from "../lib/permissions";
 import { canViewFreightMap } from "../lib/freightMap";
 import { buyLabelOf } from "../lib/buyLoads";
 import { OPEN_CARRIER_KEY, OPEN_LOAD_KEY, canPayCarriers, canSeePayCarriers, parseOpenLoad } from "../lib/logisticsCarriers";
 import {
-  BOARD, BOARD_WORD, arrivesToday, boardKey, boardNeeds, boardSort, dueLabel, dueTone, firstName, groupOf, isHot, isLogisticsSide, isNewToday, loadHaystack,
+  BOARD, BOARD_WORD, arrivesToday, boardKey, boardNeeds, boardSort, dueLabel, dueTone, firstName, groupOf, isHot, isLogisticsSide, isNewToday, loadCardPricing, loadHaystack,
   loadNumber, missingPaperwork, pickupNumberUnconfirmed, rowLane, type BoardKey, type GroupKey, type LoadStep,
 } from "../lib/logisticsLoad";
 import StatusPill from "./StatusPill";
@@ -92,11 +92,11 @@ export function BookingRow({ b, group, onOpen }: { b: FreightBooking; group: Gro
 // booked (soft while it waits on pickup, solid on the way), green when the carrier is owed, red when it is late, grey
 // for everything else. No dots, no colour legend: the box's key is the words with a count each.
 const BOARD_EDGE: Record<BoardKey, string> = {
-  quote: "rgb(var(--c-faint))", team: "rgb(var(--c-faint))", book: "rgb(var(--c-faint))",
+  quote: "rgb(var(--c-faint))", team: "rgb(var(--c-step-now))", book: "rgb(var(--c-faint))",
   pickup: "rgb(var(--c-chart-2) / 0.5)", moving: "rgb(var(--c-chart-2))", paper: "rgb(var(--c-faint))", pay: "rgb(var(--c-chart-profit))",
 };
 const BOARD_INK: Record<BoardKey, string> = {
-  quote: "text-ink", team: "text-ink", book: "text-ink", pickup: "text-ship-ink", moving: "text-ship-ink", paper: "text-ink", pay: "text-success-ink",
+  quote: "text-ink", team: "text-step-now", book: "text-ink", pickup: "text-ship-ink", moving: "text-ship-ink", paper: "text-ink", pay: "text-success-ink",
 };
 const LATE_EDGE = "rgb(var(--c-chart-loss))";
 /** A booked or moving load whose delivery day has passed (the delivery chart's Late column). */
@@ -109,7 +109,9 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
   const k = done ? null : boardKey(b);
   const today = localDay();
   const late = !done && isLate(b, today);
-  const edge = late ? LATE_EDGE : k ? BOARD_EDGE[k] : "rgb(var(--c-line-3))";
+  const quotedEdge = !late && k === "quote" && b.quote_amount != null;
+  const edge = late ? LATE_EDGE : quotedEdge ? BOARD_EDGE.team : k ? BOARD_EDGE[k] : "rgb(var(--c-line-3))";
+  const statusInk = late ? "text-danger-ink" : quotedEdge ? BOARD_INK.team : k ? BOARD_INK[k] : "";
   const route = routeLabel(b);
   const lane = rowLane(b);
   const when = [timingLine(b) || "No dates yet", b.deal?.client_name || buyLabelOf(b)].filter(Boolean).join(" · ");
@@ -121,13 +123,21 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
   // The website's rule (lgDuePill): only for a load still owed with its paperwork in, and only for whoever pays carriers.
   const due = !done && canPay && groupOf(b) === "topay" ? b.pay_due_date || "" : null;
   const needs = done ? [] : boardNeeds(b);
+  const pricing = loadCardPricing(b);
+  const actualTone = pricing?.actual == null
+    ? "text-faint"
+    : pricing.delta === "over"
+      ? "text-danger-ink"
+      : pricing.delta === "under"
+        ? "text-success-ink"
+        : "text-ink";
   return (
     <button type="button" onClick={onOpen} style={{ boxShadow: `inset 4px 0 0 ${edge}, 0 0 0 1px rgb(var(--c-line))` }}
       className="w-full text-left flex flex-col gap-1 min-w-0 bg-surface rounded-xl pl-5 pr-4 py-3.5 transition-[background-color,transform] duration-[130ms] hover:bg-surface-3 hover:-translate-y-px active:translate-y-0">
       <span className="flex items-center justify-between gap-2 min-w-0 text-[14px]">
         <span className="text-muted tabular-nums">{loadNumber(b)}</span>
         {k ? (
-          <span className={`font-medium whitespace-nowrap ${late ? "text-danger-ink" : BOARD_INK[k]}`}>{BOARD_WORD[k]}</span>
+          <span className={`font-medium whitespace-nowrap ${statusInk}`}>{BOARD_WORD[k]}</span>
         ) : <FreightStatusPill status={b.status} logistics={isLogisticsSide(b)} />}
       </span>
       {route && <span className="text-[17px] font-medium text-ink leading-snug break-words">{route}</span>}
@@ -141,6 +151,22 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
           {needs.length > 0 && <StatusPill tone="neutral">Needs {needs.join(" and ")}</StatusPill>}
           {arriving && <StatusPill tone="shipping">Arriving today</StatusPill>}
           {fresh && <StatusPill tone="neutral">New</StatusPill>}
+        </span>
+      )}
+      {pricing && (
+        <span className="grid grid-cols-2 gap-3 mt-2 pt-2.5 border-t border-line">
+          <span className="min-w-0 flex flex-col gap-0.5">
+            <span className="text-[11px] text-muted leading-none">Quoted</span>
+            <span className={`text-[14px] font-medium tabular-nums truncate ${pricing.quoted != null ? "text-ink" : "text-faint"}`}>
+              {pricing.quoted != null ? fmtAmount(pricing.quoted) : "-"}
+            </span>
+          </span>
+          <span className="min-w-0 flex flex-col gap-0.5 border-l border-line pl-3">
+            <span className="text-[11px] text-muted leading-none">Actual</span>
+            <span className={`text-[14px] font-medium tabular-nums truncate ${actualTone}`}>
+              {pricing.actual != null ? fmtAmount(pricing.actual) : "-"}
+            </span>
+          </span>
         </span>
       )}
     </button>

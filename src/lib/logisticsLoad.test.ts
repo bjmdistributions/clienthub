@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { FreightBooking } from "./api";
 import {
   EQUIPMENT, LOAD_STEPS, arrivesToday, dashboardLoads, deliveryDays, loadCard, QUOTE_WAITING_WARNING, STATUS_ORDER, firstName, isNewToday,
-  BOARD, BOARD_WORD, boardKey, boardNeeds, boardSort, milTime, milWindow,
+  BOARD, BOARD_WORD, boardKey, boardNeeds, boardSort, loadCardPricing, milTime, milWindow,
   dayAndTime, dealPaid, dueLabel, dueTone, equipmentOptions, fileKind, firstStep, fmtDayLabel, groupOf, isHot, isLiveTruck,
   isTime, laneLabel, laneOf, loadHaystack, loadNumber, missingPaperwork, needsAmount, paidMethodWord, paidStateOf, paidView, paperworkOf, pickStatus, statusAllowed, confirmToSend,
   pickupNumberUnconfirmed, quoteWaitingOnInvoice, rateConLine, rateConMissing, rowLane, statusAfterActual, statusWord, stepDone, timeWord,
@@ -731,6 +731,16 @@ describe("R-476: the hello and New today", () => {
     expect(firstName("  Jordan  ")).toBe("Jordan");
     expect(firstName("")).toBe("");
     expect(firstName(undefined)).toBe("");
+  });
+  it("computes quoted and actual pricing for board cards and hides them when money is hidden", () => {
+    expect(loadCardPricing({ can_see_money: false, quote_amount: 1200, quoted_cost: 950 })).toBeNull();
+    expect(loadCardPricing({ quote_amount: null, quoted_cost: null })).toEqual({ quoted: null, actual: null, delta: null });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: null })).toEqual({ quoted: 1200, actual: null, delta: null });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: 950 })).toEqual({ quoted: 1200, actual: 950, delta: "under" });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: 1350 })).toEqual({ quoted: 1200, actual: 1350, delta: "over" });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: 1200 })).toEqual({ quoted: 1200, actual: 1200, delta: "even" });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: 950, paid_amount: 1050, paid_state: "paid" })).toEqual({ quoted: 1200, actual: 1050, delta: "under" });
+    expect(loadCardPricing({ quote_amount: 1200, quoted_cost: 950, paid_amount: 1050, paid_state: "marked" })).toEqual({ quoted: 1200, actual: 950, delta: "under" });
   });
 });
 

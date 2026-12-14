@@ -621,6 +621,35 @@ export function boardSort(a: Groupable & { pickup_date?: string; delivery_date?:
     || boardDay(a).localeCompare(boardDay(b));
 }
 
+export interface LoadCardPricing {
+  quoted: number | null;
+  actual: number | null;
+  delta: "under" | "over" | "even" | null;
+}
+
+/** Quoted and actual freight cost for a logistics card. Returns null when dollar figures are hidden. */
+export function loadCardPricing(b: {
+  can_see_money?: boolean;
+  quote_amount?: number | null;
+  quoted_cost?: number | null;
+  paid_amount?: number | null;
+  paid_state?: string | null;
+  bank_linked?: string | null;
+}): LoadCardPricing | null {
+  if (moneyHidden(b)) return null;
+  const quoted = b.quote_amount != null ? b.quote_amount : null;
+  const actual = b.paid_amount != null && paidStateOf(b) === "paid"
+    ? b.paid_amount
+    : b.quoted_cost != null
+      ? b.quoted_cost
+      : null;
+  let delta: LoadCardPricing["delta"] = null;
+  if (quoted != null && actual != null) {
+    delta = actual > quoted + 0.005 ? "over" : actual < quoted - 0.005 ? "under" : "even";
+  }
+  return { quoted, actual, delta };
+}
+
 /** R-483: the Dashboard's two groups. Waiting on shipping is a booked or picked-up load; waiting to pay the carrier is a
  *  delivered load whose carrier is not paid (not linked, part linked, or only marked). A figure the server withheld
  *  says nothing either way, so that load stays out. */

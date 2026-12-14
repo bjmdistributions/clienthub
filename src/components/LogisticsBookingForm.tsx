@@ -62,7 +62,7 @@ import { toast } from "./Toast";
 // R-507: teal while a load ships, green once delivered; a load waiting on its next step (quote asked, quoted,
 // to book) is the step blue. Orange is not a load state (R-511 LD-12).
 const STATUS_TONE: Record<FreightStatus, "step" | "shipping" | "success" | "neutral"> = {
-  quote: "step", quoted: "step", requested: "step", booked: "shipping", picked_up: "shipping", delivered: "success", cancelled: "neutral",
+  quote: "neutral", quoted: "step", requested: "step", booked: "shipping", picked_up: "shipping", delivered: "success", cancelled: "neutral",
 };
 
 export { STATUS_ORDER, isHot, needsAmount };
