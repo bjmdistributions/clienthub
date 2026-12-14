@@ -1,10 +1,10 @@
 // R-648: Warehouse > Loads, the first thing the Warehouse shows. Every load received (a purchase order, warehouse_buys: R-596),
 // one row each: who from, when it came in, how many units are left of how many, what the goods and the shipping in cost, the
 // average cost a unit (goods and shipping over the units, buy_core.rs) and what its sales made so far. Receive a load asks the
-// questions (PurchaseForm); a load opens on its page (PurchasePanel); Import Whatnot sales books a Whatnot export against loads.
+// questions (PurchaseForm); a load opens on its page (PurchasePanel).
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ChevronRight, FileSpreadsheet, Plus, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus, Search } from "lucide-react";
 import { api, type BuyDetail, type PurchaseRow } from "../lib/api";
 import { fmtAmount } from "../lib/format";
 import { OPEN_BUY_KEY, perUnit } from "../lib/buyLoads";
@@ -18,7 +18,6 @@ import { OrderBoxes } from "./WarehouseDeliveries";
 import type { FloorRequest } from "../lib/floor";
 import { LoadStatus } from "./StatusPill";
 import { toast } from "./Toast";
-import WhatnotImport from "./WhatnotImport";
 import { WH_BTN_PRIMARY, WH_BTN_SECONDARY, WH_CARD, WH_INPUT, WH_INPUT_BG, n0 } from "./warehouseUi";
 
 export default function WarehouseLoads({ onOpenStock, onShowPallets, onSendPallets, onAddManifest, onFloor }: {
@@ -41,7 +40,6 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onSendPalle
   const [boxes, setBoxes] = useState<string | null>(null);
   useEffect(() => { setBoxes(null); }, [open]);
   const [creating, setCreating] = useState(false);
-  const [whatnot, setWhatnot] = useState(false);
   const [q, setQ] = useState("");
   // R-715: a load marked sold out leaves the list; Sold out shows them.
   const [showSold, setShowSold] = useState(false);
@@ -62,9 +60,6 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onSendPalle
     return () => un?.();
   }, [load]);
 
-  if (whatnot) {
-    return <WhatnotImport loads={rows ?? []} onClose={(done) => { setWhatnot(false); if (done) load(); }} />;
-  }
   if (creating) {
     return (
       <div className="space-y-4">
@@ -95,7 +90,6 @@ export default function WarehouseLoads({ onOpenStock, onShowPallets, onSendPalle
   return (
     <div className="space-y-4">
       <PageActions>
-        <button onClick={() => setWhatnot(true)} className={WH_BTN_SECONDARY}><FileSpreadsheet size={13} /> Import Whatnot sales</button>
         <button onClick={() => setCreating(true)} className={WH_BTN_PRIMARY}><Plus size={14} /> Receive a load</button>
       </PageActions>
 

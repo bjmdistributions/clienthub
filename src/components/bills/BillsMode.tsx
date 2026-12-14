@@ -5,7 +5,7 @@ import { Check, HandCoins, Plus, RotateCcw, Truck } from "lucide-react";
 import StatusPill from "../StatusPill";
 import { fmtAmount } from "../../lib/format";
 import type { BillCandidate, BillOut, BillsList, UpcomingDue } from "../../lib/billsApi";
-import { amountText,
+import { amountText, monthlyPayments,
   PERIOD_PILL, STATUS_PILL, billMethodLabel, cadenceLabel, chipState, daysInMonth, dueText, longDay,
   monthTitle, shortDay, type ChipState,
 } from "../../lib/billsFormat";
@@ -28,6 +28,36 @@ interface Props {
   onTrack: (c: BillCandidate) => void;
   onIgnore: (c: BillCandidate) => void;
   onRestore: (b: BillOut) => void;
+}
+
+function BillProgress({ today, upcoming }: Pick<BillsList, "today" | "upcoming">) {
+  const progress = monthlyPayments(today, upcoming);
+  if (!progress) return null;
+  const { paid, due, paidAmount, totalAmount } = progress;
+  const cards = [
+    { label: "Bills paid", value: paid, total: due, color: "rgb(var(--c-chart-profit))", format: String },
+    { label: "Scheduled amount paid", value: paidAmount, total: totalAmount, color: "rgb(var(--c-chart-revenue))", format: fmtAmount },
+  ];
+  return (
+    <div className="grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(100%,300px),1fr))]">
+      {cards.map(({ label, value, total, color, format }) => {
+        const percent = total > 0 ? Math.round(100 * value / total) : null;
+        return (
+          <div key={label} className="flex gap-5 items-center p-5 rounded-2xl border border-line bg-surface">
+            <div className="grid place-items-center rounded-full h-20 w-20 shrink-0"
+              style={{ background: "conic-gradient(" + color + " " + (percent ?? 0) + "%, var(--chart-lo) 0)" }}>
+              <span className="grid place-items-center rounded-full bg-surface w-16 h-16 text-[18px] font-medium tabular-nums">{percent === null ? "—" : percent + "%"}</span>
+            </div>
+            <div className="min-w-0 break-words">
+              <div className="ui-note">{label} · {monthTitle(today)}</div>
+              <div className="text-[17px] font-medium tabular-nums">{format(value)} of {format(total)}</div>
+              <div className="ui-note">{format(total - value)} remaining</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export default function BillsMode({ data, cands, admin, marks, onMark, markOpens, onOpen, onAdd, onTrack, onIgnore, onRestore }: Props) {
@@ -66,6 +96,8 @@ export default function BillsMode({ data, cands, admin, marks, onMark, markOpens
         <Tile label="Paid this month" value={`${s.paid_this_month} of ${s.expected_this_month}`}
           sub={s.expected_this_month === 0 ? "Nothing falls due" : "Due dates matched to a payment"} />
       </div>
+
+      <BillProgress today={data.today} upcoming={data.upcoming} />
 
       {cands.length > 0 && <Found cands={cands} admin={admin} onTrack={onTrack} onIgnore={onIgnore} />}
 

@@ -206,3 +206,11 @@ export function alertRow(a: BillsAlerts | null): { tone: "danger" | "warning"; t
     sub: names + (over > 0 && soon > 0 ? `, and ${soon} due soon` : ""),
   };
 }
+
+export function monthlyPayments(today: string, upcoming: UpcomingDue[]) {
+  const due = upcoming.filter((d) => d.due.slice(0, 7) === today.slice(0, 7));
+  if (!due.length) return null;
+  const paid = due.filter((d) => d.paid);
+  const amount = (rows: UpcomingDue[]) => rows.reduce((sum, d) => sum + Math.round(d.amount * 100), 0) / 100;
+  return { paid: paid.length, due: due.length, paidAmount: amount(paid), totalAmount: amount(due) };
+}
