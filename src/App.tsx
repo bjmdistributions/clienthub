@@ -1169,7 +1169,7 @@ export default function App() {
         {t === "bols"       && <BolsView me={me} />}
         {t === "suppliers"  && <SuppliersView />}
         {t === "inventory"  && <InventoryView />}
-        {t === "draftdeals" && <DraftDealsView canEdit={can(me, "inventory:edit")} />}
+        {t === "draftdeals" && <DraftDealsView canEdit={can(me, "inventory:edit")} isAdmin={isAdmin(me)} />}
         {t === "warehouse"  && <WarehouseView />}
         {t === "renewals"   && <RenewalsView />}
         {t === "coldcalls"  && <ColdCallsView />}
