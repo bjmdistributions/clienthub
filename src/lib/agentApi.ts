@@ -14,6 +14,8 @@ export interface AgentPulse {
   is_admin?: boolean;
   /** R-774: the Ecliptr owner, the only one who sees the AI Keys tab. */
   is_owner?: boolean;
+  monid_ready?: boolean;
+  can_cold_calls?: boolean;
   ai_pool?: {
     total_slots: number;
     healthy_slots: number;
@@ -141,15 +143,62 @@ export interface FollowUpsDue {
 
 /** R-774: a saved AI key as the owner sees it. Never the key itself. */
 export interface SavedAiKey {
-  provider: "groq" | "cloudflare" | "gemini" | "openrouter";
+  provider: "groq" | "cloudflare" | "monid" | "gemini" | "openrouter";
   id: string;
   ending: string;
   used: boolean;
 }
 
+export interface FoundLead {
+  company: string;
+  contact_name: string;
+  title: string;
+  email: string;
+  email_verified: boolean;
+  city: string;
+  state: string;
+  kind: string;
+  website: string;
+  linkedin_url: string;
+  personal_line: string;
+  notes: string;
+}
+
+export interface LeadSearchReport {
+  leads: FoundLead[];
+  raw_candidates: number;
+  duplicates_skipped: number;
+  duplicate_reasons: string[];
+  emails_enriched: number;
+  search_calls_used: number;
+  enrich_calls_used: number;
+  hit_rate_limit: boolean;
+  note: string;
+}
+
+export interface EnrichUpdate {
+  lead_id: string;
+  company: string;
+  contact_name: string;
+  title: string;
+  email: string;
+  email_verified: boolean;
+  linkedin_url: string;
+  personal_line: string;
+}
+
+export interface EnrichBatchReport {
+  updates: EnrichUpdate[];
+  checked: number;
+  not_found: number;
+  hit_rate_limit: boolean;
+  note: string;
+}
+
 export interface ProvidersStatus {
   secret_store_ready: boolean;
   is_superadmin: boolean;
+  monid_ready?: boolean;
   keys?: SavedAiKey[];
   cloudflare_account_id?: string;
   org_counts: {
@@ -158,6 +207,7 @@ export interface ProvidersStatus {
     cloudflare_keys: number;
     cloudflare_account_id: string;
     openrouter_keys: number;
+    monid_keys?: number;
     custom_base_url: string;
     custom_model: string;
     has_custom_key: boolean;
@@ -168,6 +218,7 @@ export interface ProvidersStatus {
     cloudflare_keys: number;
     cloudflare_account_id: string;
     openrouter_keys: number;
+    monid_keys?: number;
   } | null;
   pool: {
     total_slots: number;
@@ -268,6 +319,33 @@ export const agentApi = {
     agentRequest<{ ok: boolean; keys?: SavedAiKey[]; pool: ProvidersStatus["pool"] }>(
       "POST",
       "/api/agent/providers",
+      payload
+    ),
+  findLeads: (payload: {
+    query: string;
+    location?: string;
+    target_count?: number;
+    enrich_emails?: number;
+  }) => agentRequest<{ ok: boolean; report: LeadSearchReport }>("POST", "/api/agent/leads/find", payload),
+  importLeads: (payload: {
+    leads: FoundLead[];
+    list_name?: string;
+    queue_emails?: boolean;
+  }) =>
+    agentRequest<{
+      ok: boolean;
+      added: number;
+      skipped_count: number;
+      list: string;
+      queued: number;
+      need_address: boolean;
+    }>("POST", "/api/agent/leads/import", payload),
+  enrichLeads: (payload: { mode: "noemail" | "bounced"; list?: string; limit?: number }) =>
+    agentRequest<{ ok: boolean; report: EnrichBatchReport }>("POST", "/api/agent/leads/enrich", payload),
+  applyLeadEnrichments: (payload: { updates: EnrichUpdate[]; queue_emails?: boolean }) =>
+    agentRequest<{ ok: boolean; updated: number; skipped: number; queued: number; need_address: boolean }>(
+      "POST",
+      "/api/agent/leads/enrich/apply",
       payload
     ),
 };

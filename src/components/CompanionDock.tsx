@@ -3,13 +3,25 @@ import {
   X,
   ArrowUp,
   Plus,
-  Check,
   Cpu,
   Moon,
   RefreshCw,
   Maximize2,
   Minimize2,
   FileDown,
+  UserPlus,
+  Mail,
+  Package,
+  DollarSign,
+  Activity,
+  BarChart3,
+  MoreHorizontal,
+  BookOpen,
+  Target,
+  Calendar,
+  ChevronDown,
+  MessageSquare,
+  Bell,
 } from "lucide-react";
 import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
 import {
@@ -28,52 +40,88 @@ import { toast } from "./Toast";
 import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
 import { EclipseFollowUps } from "./companion/EclipseFollowUps";
 import { EclipseProposalCard } from "./companion/EclipseProposalCard";
+import { EclipseLeadFinder } from "./companion/EclipseLeadFinder";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
 import { saveEclipseReplyPdf } from "../lib/eclipsePdf";
 import StatusPill from "./StatusPill";
 
-type DrawerTab = "chat" | "followups" | "journal" | "goals" | "calendar" | "providers";
+type DrawerTab = "chat" | "leads" | "followups" | "journal" | "goals" | "calendar" | "providers";
 
 const CORNER_KEY = "ecliptr_companion_corner";
 const SLEEP_KEY = "ecliptr_companion_sleep";
 // R-795: the number on Eclipse he has already looked at. Kept on this computer; the website keeps its own.
 const SEEN_KEY = "ecliptr_eclipse_seen";
 
-const QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
+type QuickActionIcon = "leads" | "enrich" | "inventory" | "invoices" | "radar" | "coldcalls";
+
+const QUICK_PROMPTS: {
+  label: string;
+  hint: string;
+  icon: QuickActionIcon;
+  send?: string;
+  fill?: string;
+  openTab?: DrawerTab;
+}[] = [
   {
-    label: "Live inventory pricing",
-    send: "What pricing do I have on my live inventory?",
+    label: "Pull 200 3PL leads",
+    hint: "Find fulfillment warehouses, zero dupes",
+    icon: "leads",
+    send: "Find 200 leads to import into cold calls for warehouse 3PLs that do fulfillment",
   },
   {
-    label: "Match live inventory to buyers",
+    label: "Enrich No Email leads",
+    hint: "Find verified work emails for Cold Calls",
+    icon: "enrich",
+    send: "Enrich my No Email cold call leads with verified work emails",
+  },
+  {
+    label: "Match live inventory",
+    hint: "Recommend buyers for current stock",
+    icon: "inventory",
     send: "With my live inventory, is there anything someone has bought or similar that I should recommend sending to them?",
   },
   {
-    label: "Customer purchase history",
-    fill: "What has ",
-  },
-  {
-    label: "Who would buy this?",
-    fill: "I have ",
-  },
-  {
-    label: "Invoice balances owed",
+    label: "Open invoice balances",
+    hint: "Remaining owed after linked payments",
+    icon: "invoices",
     send: "How much money is left owed on my open invoices after linked payments?",
   },
   {
-    label: "Deals, AR & freight radar",
+    label: "Deals & freight radar",
+    hint: "Active deals, AR & pickups needing focus",
+    icon: "radar",
     send: "Check deals, invoices, and freight needing attention",
   },
   {
-    label: "Sync inbox contacts",
-    send: "Scan my inbox to update last contact with clients",
+    label: "Cold calls performance",
+    hint: "Replies, bounce audit & conversion",
+    icon: "coldcalls",
+    send: "Give me our Cold Calls analytics, meaningful replies, and bounced leads",
   },
 ];
+
+function QuickIcon({ kind }: { kind: QuickActionIcon }) {
+  switch (kind) {
+    case "leads":
+      return <UserPlus size={14} className="text-accent flex-shrink-0" />;
+    case "enrich":
+      return <Mail size={14} className="text-accent flex-shrink-0" />;
+    case "inventory":
+      return <Package size={14} className="text-muted flex-shrink-0" />;
+    case "invoices":
+      return <DollarSign size={14} className="text-muted flex-shrink-0" />;
+    case "radar":
+      return <Activity size={14} className="text-muted flex-shrink-0" />;
+    case "coldcalls":
+      return <BarChart3 size={14} className="text-muted flex-shrink-0" />;
+  }
+}
 
 export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [open, setOpen] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("chat");
+  const [moreOpen, setMoreOpen] = useState(false);
   const [corner] = useState<"right" | "left">(() =>
     localStorage.getItem(CORNER_KEY) === "left" ? "left" : "right"
   );
@@ -125,6 +173,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
   const [groqInput, setGroqInput] = useState("");
   const [cfAccountInput, setCfAccountInput] = useState("");
   const [cfKeyInput, setCfKeyInput] = useState("");
+  const [monidInput, setMonidInput] = useState("");
   const [savingProv, setSavingProv] = useState(false);
   // R-774: the saved key a Remove press is asking about, by id.
   const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
@@ -527,6 +576,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     const payload: Record<string, unknown> = {};
     if (groqInput.trim()) payload.groq_keys = groqInput.trim();
     if (cfKeyInput.trim()) payload.cloudflare_keys = cfKeyInput.trim();
+    if (monidInput.trim()) payload.monid_keys = monidInput.trim();
     const account = cfAccountInput.trim();
     if (account && account !== (provStatus?.cloudflare_account_id || "")) {
       payload.cloudflare_account_id = account;
@@ -540,6 +590,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
       await agentApi.saveProviders(payload);
       setGroqInput("");
       setCfKeyInput("");
+      setMonidInput("");
       flashMood("celebrate", 2400);
       toast("Saved. Every workspace can use it now.");
       loadProviders();
@@ -572,7 +623,15 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
     localStorage.setItem(SLEEP_KEY, next ? "1" : "0");
   };
 
+  const openColdCalls = () => {
+    setFullScreen(false);
+    setOpen(false);
+    window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "coldcalls" }));
+  };
+
   const posClass = corner === "right" ? "right-5" : "left-5";
+  const isSecondaryTab =
+    tab === "journal" || tab === "goals" || tab === "calendar" || tab === "providers";
 
   return (
     <>
@@ -595,17 +654,18 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               setSleeping(false);
               localStorage.setItem(SLEEP_KEY, "0");
             }
+            setMoreOpen(false);
             setOpen((o) => !o);
           }}
         />
       </div>
 
-      {/* Eclipse Workspace Drawer / Full-Screen Overlay */}
+      {/* Redesigned Eclipse Floating Command Panel / Expanded Workspace Modal */}
       {open && (
         <>
           {fullScreen && (
             <div
-              className="fixed inset-0 z-[82] bg-ink/20 backdrop-blur-[2px]"
+              className="fixed inset-0 z-[82] bg-ink/25 backdrop-blur-[2px]"
               onClick={() => setFullScreen(false)}
               aria-hidden
             />
@@ -613,113 +673,237 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
           <div
             className={
               fullScreen
-                ? "fixed inset-4 z-[85] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in"
-                : `fixed top-0 bottom-0 ${corner === "right" ? "right-0 border-l" : "left-0 border-r"} z-[80] w-[400px] max-w-full bg-surface border-line shadow-xl flex flex-col overflow-hidden`
+                ? "fixed inset-5 z-[85] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in"
+                : `fixed bottom-[86px] ${posClass} z-[80] w-[448px] max-w-[calc(100vw-2rem)] h-[650px] max-h-[calc(100vh-112px)] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in`
             }
           >
-            {/* Header */}
-            <div className="px-4 py-3 border-b border-line bg-side/60 flex items-center gap-3 flex-shrink-0">
-              <CompanionAvatar mood={activeMood} size={40} interactive={false} gaze />
+            {/* Clean Minimal Header */}
+            <div className="px-4 py-3 border-b border-line bg-surface flex items-center gap-3 flex-shrink-0">
+              <CompanionAvatar mood={activeMood} size={36} interactive={false} gaze />
               <div className="min-w-0 flex-1">
-                <div className="text-[16px] font-semibold text-ink truncate">Eclipse</div>
-                <div className="text-[13px] text-muted truncate">
+                <div className="flex items-center gap-2">
+                  <span className="text-[15px] font-semibold text-ink truncate">Eclipse</span>
+                  {pulse?.monid_ready && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                      Leads Ready
+                    </span>
+                  )}
+                </div>
+                <div className="text-[12px] text-muted truncate">
                   {sending
-                    ? "Checking workspace..."
-                    : pulse?.status_label || "Workspace companion"}
+                    ? "Working on your request..."
+                    : pulse?.status_label || "AI assistant & lead finder"}
                 </div>
               </div>
 
-              <button
-                onClick={() => {
-                  setTab("chat");
-                  setActiveThreadId(null);
-                  setMessages([]);
-                  setProposals([]);
-                }}
-                className="ui-ib"
-                title="New chat"
-                aria-label="New chat"
-              >
-                <Plus size={15} />
-              </button>
-              {pulse?.is_owner && (
+              <div className="flex items-center gap-1 flex-shrink-0">
                 <button
-                  onClick={() => setTab(tab === "providers" ? "chat" : "providers")}
-                  className={`ui-ib ${tab === "providers" ? "!bg-accent !text-on-accent" : ""}`}
-                  title="AI Keys (Owner)"
-                  aria-label="AI Keys"
+                  type="button"
+                  onClick={() => {
+                    setTab("chat");
+                    setMoreOpen(false);
+                    setActiveThreadId(null);
+                    setMessages([]);
+                    setProposals([]);
+                    requestAnimationFrame(() => composerRef.current?.focus());
+                  }}
+                  className="ui-ib"
+                  title="New chat"
+                  aria-label="New chat"
                 >
-                  <Cpu size={13} />
+                  <Plus size={15} />
                 </button>
-              )}
-              <button
-                onClick={() => setFullScreen((f) => !f)}
-                className="ui-ib"
-                title={fullScreen ? "Exit full screen" : "Open full screen"}
-                aria-label={fullScreen ? "Exit full screen" : "Open full screen"}
-              >
-                {fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-              </button>
-              <button
-                onClick={() => {
-                  toggleSleep();
-                  if (!sleeping) {
+                <button
+                  type="button"
+                  onClick={() => setFullScreen((f) => !f)}
+                  className="ui-ib"
+                  title={fullScreen ? "Compact view" : "Expand Eclipse"}
+                  aria-label={fullScreen ? "Compact view" : "Expand Eclipse"}
+                >
+                  {fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setFullScreen(false);
+                    setMoreOpen(false);
                     setOpen(false);
-                  }
-                }}
-                className="ui-ib"
-                title={sleeping ? "Wake Eclipse" : "Snooze Eclipse animations"}
-              >
-                <Moon size={13} />
-              </button>
-              <button
-                onClick={() => {
-                  setFullScreen(false);
-                  setOpen(false);
-                }}
-                className="ui-ib"
-                title="Close"
-                aria-label="Close Eclipse"
-              >
-                <X size={15} />
-              </button>
+                  }}
+                  className="ui-ib"
+                  title="Close"
+                  aria-label="Close Eclipse"
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
 
-            {/* Single-Row Navigation Strip */}
-            <div className="px-3 py-2 border-b border-line flex items-center justify-between gap-2 bg-surface flex-shrink-0 overflow-x-auto">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: "chat", label: "Chat" },
-                    { id: "followups", label: pulse?.counts?.due_followups ? `Follow-ups ${pulse.counts.due_followups}` : "Follow-ups" },
-                    { id: "journal", label: "Journal" },
-                    { id: "goals", label: "Goals" },
-                    { id: "calendar", label: "Dates" },
-                  ] as { id: DrawerTab; label: string }[]
-                ).map((item) => {
-                  const active = tab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => setTab(item.id)}
-                      className={`flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
-                        active
-                          ? "bg-accent text-on-accent"
-                          : "text-muted hover:text-ink hover:bg-surface-2"
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
+            {/* Segmented Mode Bar (Chat · Leads · Follow-ups · More) */}
+            <div className="px-3 py-2 border-b border-line bg-side/40 flex items-center justify-between gap-2 flex-shrink-0 relative">
+              <div className="flex items-center gap-1 p-0.5 rounded-xl bg-surface-2/80 border border-line">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("chat");
+                    setMoreOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    tab === "chat"
+                      ? "bg-surface text-ink shadow-sm"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <MessageSquare size={12} />
+                  <span>Chat</span>
+                </button>
+                {pulse?.can_cold_calls !== false && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab("leads");
+                      setMoreOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                      tab === "leads"
+                        ? "bg-surface text-ink shadow-sm"
+                        : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    <UserPlus size={12} />
+                    <span>Leads</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("followups");
+                    setMoreOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap ${
+                    tab === "followups"
+                      ? "bg-surface text-ink shadow-sm"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <Bell size={12} />
+                  <span>Follow-ups</span>
+                  {(pulse?.counts?.due_followups ?? 0) > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-accent text-on-accent text-[10.5px] font-semibold">
+                      {pulse?.counts?.due_followups}
+                    </span>
+                  )}
+                </button>
               </div>
 
+              {/* Overflow Menu for Secondary Tools */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreOpen((m) => !m)}
+                  className={`inline-flex items-center gap-1 px-2.5 h-8 rounded-lg text-[12px] font-medium transition-colors ${
+                    isSecondaryTab || moreOpen
+                      ? "bg-surface text-ink border border-line"
+                      : "text-muted hover:text-ink hover:bg-surface-2"
+                  }`}
+                  aria-label="More Eclipse tools"
+                >
+                  <MoreHorizontal size={14} />
+                  {isSecondaryTab && (
+                    <span className="capitalize">
+                      {tab === "providers" ? "Keys" : tab === "calendar" ? "Dates" : tab}
+                    </span>
+                  )}
+                  <ChevronDown size={11} />
+                </button>
+
+                {moreOpen && (
+                  <div className="absolute right-0 top-9 z-30 w-48 rounded-xl border border-line bg-surface shadow-xl py-1 text-[12.5px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("journal");
+                        setMoreOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-surface-2 ${
+                        tab === "journal" ? "text-ink font-medium" : "text-muted"
+                      }`}
+                    >
+                      <BookOpen size={13} />
+                      <span>Journal & Notes</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("goals");
+                        setMoreOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-surface-2 ${
+                        tab === "goals" ? "text-ink font-medium" : "text-muted"
+                      }`}
+                    >
+                      <Target size={13} />
+                      <span>Goals</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("calendar");
+                        setMoreOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-surface-2 ${
+                        tab === "calendar" ? "text-ink font-medium" : "text-muted"
+                      }`}
+                    >
+                      <Calendar size={13} />
+                      <span>Upcoming Dates</span>
+                    </button>
+                    {pulse?.is_owner && (
+                      <>
+                        <div className="my-1 border-t border-line" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTab("providers");
+                            setMoreOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-surface-2 ${
+                            tab === "providers" ? "text-ink font-medium" : "text-muted"
+                          }`}
+                        >
+                          <Cpu size={13} />
+                          <span>AI & Monid Keys</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="my-1 border-t border-line" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleSleep();
+                        setMoreOpen(false);
+                        if (!sleeping) {
+                          setFullScreen(false);
+                          setOpen(false);
+                        }
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left text-muted hover:text-ink hover:bg-surface-2"
+                    >
+                      <Moon size={13} />
+                      <span>{sleeping ? "Wake Eclipse" : "Snooze Eclipse"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
+
             {shownBadge > 0 && waiting && (
-              <div className="px-4 py-2 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-1.5 flex-shrink-0">
-                <span className="text-[13px] text-muted flex-1 basis-40 min-w-0">The {shownBadge} on Eclipse: {waiting}.</span>
-                <button type="button" onClick={() => keepSeen(rawBadge)} className="ui-link flex-shrink-0">Clear the number</button>
+              <div className="px-4 py-2 border-b border-line bg-surface-2/40 flex flex-wrap items-center gap-x-3 gap-y-1 flex-shrink-0">
+                <span className="text-[12px] text-muted flex-1 basis-40 min-w-0">
+                  {shownBadge} waiting: {waiting}.
+                </span>
+                <button type="button" onClick={() => keepSeen(rawBadge)} className="ui-link text-[12px] flex-shrink-0">
+                  Clear badge
+                </button>
               </div>
             )}
 
@@ -775,7 +959,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
                   {/* Compact Thread Selector (only when not full-screen) */}
                   {!fullScreen && threads.length > 0 && (
-                    <div className="px-3.5 py-1.5 border-b border-line bg-surface-2/40 flex items-center gap-2 text-[11.5px]">
+                    <div className="px-3.5 py-1.5 border-b border-line bg-surface flex items-center gap-2 text-[11.5px]">
                       <select
                         value={activeThreadId || ""}
                         onChange={(e) => {
@@ -795,120 +979,143 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
 
                   {/* Message Feed */}
                   <div ref={scrollRef} className="chat flex-1 overflow-y-auto px-4 py-4">
-                    {/* R-796: reads like the team chat. The conversation rests on the box; an empty one offers things to ask. */}
-                    <div className={`min-h-full flex flex-col ${fullScreen ? "chat-col" : ""}`}><div className="flex-1" /><div className="space-y-3">
-                      {messages.length === 0 && !sending && (
-                        <div className="flex flex-col gap-1.5">
-                          <p className="text-[14px] text-muted m-0 mb-1">Ask anything about your business, or start with one of these.</p>
-                          {QUICK_PROMPTS.map((q) => (
-                            <button
-                              key={q.label}
-                              type="button"
-                              disabled={sending}
-                              onClick={() => {
-                                if (q.send) {
-                                  sendMessage(q.send);
-                                } else if (q.fill) {
-                                  setDraft(q.fill);
-                                  requestAnimationFrame(() => composerRef.current?.focus());
-                                }
-                              }}
-                              className="text-left px-3.5 min-h-[40px] rounded-[10px] border border-line hover:bg-surface-2 text-[14px] text-ink transition-colors disabled:opacity-50"
-                            >
-                              {q.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {messages.map((m, mi) => {
-                        const isUser = m.role === "user";
-                        // R-775: a reply is drawn, not printed raw, and the commands the newest one names are buttons.
-                        const shown = isUser ? null : formatEclipse(m.content);
-                        const msgProposals = proposals.filter((p) => p.message_id === m.id);
-                        return (
-                          <div
-                            key={m.id}
-                            className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}
-                          >
-                            {!isUser && m.tool_traces && m.tool_traces.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
-                                {m.tool_traces.map((tr, idx) => (
-                                  <span
-                                    key={`${m.id}-tr-${idx}`}
-                                    className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 text-muted border border-line"
-                                  >
-                                    {tr.summary}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-
-                            <div
-                              className={`whitespace-pre-wrap break-words text-[15px] leading-[1.45] ${
-                                isUser ? "max-w-[78%] rounded-[18px] px-3.5 py-2" : "max-w-[94%] text-ink"
-                              }`}
-                              style={isUser ? { background: "var(--chat-me)", color: "var(--chat-me-ink)" } : undefined}
-                            >
-                              {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
+                    <div className={`min-h-full flex flex-col ${fullScreen ? "chat-col" : ""}`}>
+                      {messages.length === 0 && !sending ? (
+                        <div className="my-auto space-y-3 py-2">
+                          <div className="space-y-0.5">
+                            <div className="text-[15px] font-semibold text-ink">
+                              What do you want to get done?
                             </div>
-
-                            {shown && mi === messages.length - 1 && (
-                              <EclipseActions actions={shown.actions} disabled={sending} onPick={pickAction} />
-                            )}
-
-                            {!isUser && (
-                              <div className="flex items-center gap-2.5 px-1">
-                                <button
-                                  type="button"
-                                  disabled={exportingPdfId === m.id}
-                                  onClick={async () => {
-                                    setExportingPdfId(m.id);
-                                    try {
-                                      const prevUser = mi > 0 && messages[mi - 1]?.role === "user"
-                                        ? messages[mi - 1].content.slice(0, 60)
-                                        : "Eclipse Report";
-                                      const ok = await saveEclipseReplyPdf(m.content, prevUser);
-                                      if (ok) toast("Saved PDF", "success");
-                                    } catch (e) {
-                                      toast(e instanceof Error ? e.message : "Could not export PDF", "error");
-                                    } finally {
-                                      setExportingPdfId(null);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-muted hover:text-ink transition-colors disabled:opacity-50"
-                                >
-                                  <FileDown size={11} />
-                                  <span>{exportingPdfId === m.id ? "Exporting..." : "Save PDF"}</span>
-                                </button>
-                                {m.provider_used && (
-                                  <span className="text-[10px] text-faint">{m.provider_used}</span>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Inline Sentinel Approval Cards */}
-                            {msgProposals.map((p) => (
-                              <EclipseProposalCard
-                                key={p.id}
-                                proposal={p}
-                                resolving={resolvingId === p.id}
-                                onApprove={(prop) => handleResolveProposal(prop.id, true)}
-                                onDismiss={(prop) => handleResolveProposal(prop.id, false)}
-                                onOpenNewsletter={handleOpenNewsletterProposal}
-                              />
+                            <p className="text-[12.5px] text-muted m-0">
+                              Ask Eclipse to pull Cold Calls leads, enrich missing emails, or check deals and inventory.
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            {QUICK_PROMPTS.map((q) => (
+                              <button
+                                key={q.label}
+                                type="button"
+                                disabled={sending}
+                                onClick={() => {
+                                  if (q.openTab) {
+                                    setTab(q.openTab);
+                                  } else if (q.send) {
+                                    sendMessage(q.send);
+                                  } else if (q.fill) {
+                                    setDraft(q.fill);
+                                    requestAnimationFrame(() => composerRef.current?.focus());
+                                  }
+                                }}
+                                className="text-left p-2.5 rounded-xl border border-line bg-surface hover:bg-surface-2 hover:border-line-3 transition-colors space-y-1 disabled:opacity-50"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <QuickIcon kind={q.icon} />
+                                  <span className="text-[12.5px] font-medium text-ink truncate">
+                                    {q.label}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-muted leading-snug">
+                                  {q.hint}
+                                </div>
+                              </button>
                             ))}
                           </div>
-                        );
-                      })}
-
-                      {sending && (
-                        <div className="flex items-center gap-2 text-[12px] text-muted px-1">
-                          <RefreshCw size={12} className="animate-spin" />
-                          <span>Checking workspace...</span>
                         </div>
+                      ) : (
+                        <>
+                          <div className="flex-1" />
+                          <div className="space-y-3">
+                            {messages.map((m, mi) => {
+                              const isUser = m.role === "user";
+                              const shown = isUser ? null : formatEclipse(m.content);
+                              const msgProposals = proposals.filter((p) => p.message_id === m.id);
+                              return (
+                                <div
+                                  key={m.id}
+                                  className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1.5`}
+                                >
+                                  {!isUser && m.tool_traces && m.tool_traces.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {m.tool_traces.map((tr, idx) => (
+                                        <span
+                                          key={`${m.id}-tr-${idx}`}
+                                          className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 text-muted border border-line"
+                                        >
+                                          {tr.summary}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div
+                                    className={`whitespace-pre-wrap break-words text-[14px] leading-[1.5] ${
+                                      isUser ? "max-w-[82%] rounded-2xl px-3.5 py-2" : "max-w-[96%] text-ink"
+                                    }`}
+                                    style={isUser ? { background: "var(--chat-me)", color: "var(--chat-me-ink)" } : undefined}
+                                  >
+                                    {shown ? <EclipseReply blocks={shown.blocks} /> : m.content}
+                                  </div>
+
+                                  {shown && mi === messages.length - 1 && (
+                                    <EclipseActions actions={shown.actions} disabled={sending} onPick={pickAction} />
+                                  )}
+
+                                  {!isUser && (
+                                    <div className="flex items-center gap-2.5 px-1">
+                                      <button
+                                        type="button"
+                                        disabled={exportingPdfId === m.id}
+                                        onClick={async () => {
+                                          setExportingPdfId(m.id);
+                                          try {
+                                            const prevUser = mi > 0 && messages[mi - 1]?.role === "user"
+                                              ? messages[mi - 1].content.slice(0, 60)
+                                              : "Eclipse Report";
+                                            const ok = await saveEclipseReplyPdf(m.content, prevUser);
+                                            if (ok) toast("Saved PDF", "success");
+                                          } catch (e) {
+                                            toast(e instanceof Error ? e.message : "Could not export PDF", "error");
+                                          } finally {
+                                            setExportingPdfId(null);
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted hover:text-ink transition-colors disabled:opacity-50"
+                                      >
+                                        <FileDown size={11} />
+                                        <span>{exportingPdfId === m.id ? "Exporting..." : "Save PDF"}</span>
+                                      </button>
+                                      {m.provider_used && (
+                                        <span className="text-[10px] text-faint">{m.provider_used}</span>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Inline Sentinel Approval Cards */}
+                                  {msgProposals.map((p) => (
+                                    <EclipseProposalCard
+                                      key={p.id}
+                                      proposal={p}
+                                      resolving={resolvingId === p.id}
+                                      onApprove={(prop) => handleResolveProposal(prop.id, true)}
+                                      onDismiss={(prop) => handleResolveProposal(prop.id, false)}
+                                      onOpenNewsletter={handleOpenNewsletterProposal}
+                                      onOpenColdCalls={openColdCalls}
+                                    />
+                                  ))}
+                                </div>
+                              );
+                            })}
+
+                            {sending && (
+                              <div className="flex items-center gap-2 text-[12px] text-muted px-1">
+                                <RefreshCw size={12} className="animate-spin" />
+                                <span>Working...</span>
+                              </div>
+                            )}
+                          </div>
+                        </>
                       )}
-                    </div></div>
+                    </div>
                   </div>
 
                   {/* Chat Composer */}
@@ -931,9 +1138,9 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                             sendMessage();
                           }
                         }}
-                        placeholder="Ask Eclipse"
+                        placeholder="Ask Eclipse (e.g. Find 200 3PL warehouse leads...)"
                         aria-label="Ask Eclipse"
-                        className="flex-1 resize-none max-h-28 rounded-[21px] bg-surface border border-line px-4 py-[9px] text-[15px] leading-[22px] text-ink placeholder:text-muted outline-none focus:border-accent"
+                        className="flex-1 resize-none max-h-28 rounded-[20px] bg-surface-2/60 border border-line px-3.5 py-[8px] text-[14px] leading-[20px] text-ink placeholder:text-muted outline-none focus:border-accent focus:bg-surface"
                       />
                       <button
                         type="submit"
@@ -948,6 +1155,16 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   </form>
                 </div>
               </div>
+            )}
+
+            {/* TAB 2: LEAD FINDER (MONID FREE PEOPLE API) */}
+            {tab === "leads" && (
+              <EclipseLeadFinder
+                monidReady={Boolean(pulse?.monid_ready)}
+                isOwner={Boolean(pulse?.is_owner)}
+                onOpenKeys={() => setTab("providers")}
+                onOpenColdCalls={openColdCalls}
+              />
             )}
 
           {tab === "followups" && (
@@ -1251,6 +1468,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   const name = {
                     groq: "Groq",
                     cloudflare: "Cloudflare",
+                    monid: "Monid (Free People API)",
                     gemini: "Gemini",
                     openrouter: "OpenRouter",
                   }[k.provider];
@@ -1298,6 +1516,26 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               </div>
 
               <form onSubmit={handleSaveProviders} className="space-y-2.5">
+                <div className="rounded-xl border border-line bg-surface-2/40 p-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11.5px] font-medium text-ink">
+                      Monid API key (Cold Calls Lead Finder)
+                    </label>
+                    <StatusPill tone={provStatus?.monid_ready ? "success" : "neutral"}>
+                      {provStatus?.monid_ready ? "Ready" : "Not set"}
+                    </StatusPill>
+                  </div>
+                  <input
+                    type="password"
+                    value={monidInput}
+                    onChange={(e) => setMonidInput(e.target.value)}
+                    placeholder="monid_live_..."
+                    className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
+                  />
+                  <div className="text-[10.5px] text-muted leading-snug">
+                    Free key from app.monid.ai (no card required). Eclipse only calls the $0 free endpoints (30 calls/day each).
+                  </div>
+                </div>
                 <div>
                   <label className="block text-[11px] font-medium text-muted mb-1">Add a Groq key</label>
                   <input

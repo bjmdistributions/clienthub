@@ -15,12 +15,12 @@ import { EclipseProposalCard } from "./EclipseProposalCard";
 import { EclipseActions, EclipseReply } from "./EclipseReply";
 
 const CHAT_QUICK_PROMPTS: { label: string; send?: string; fill?: string }[] = [
+  { label: "Pull 200 3PL fulfillment warehouse leads", send: "Find 200 leads to import into cold calls for warehouse 3PLs that do fulfillment" },
+  { label: "Enrich No Email cold call leads", send: "Enrich my No Email cold call leads with verified work emails" },
   { label: "Invoice balances owed", send: "How much money is left owed on my open invoices after linked payments?" },
   { label: "Message a team member", fill: "Send a message to " },
-  { label: "Message everyone on the team", fill: "Message everyone on the team: " },
   { label: "Live inventory pricing", send: "What pricing do I have on my live inventory?" },
   { label: "Deals, AR & freight radar", send: "Check deals, invoices, and freight needing attention" },
-  { label: "Sync inbox contacts", send: "Scan my inbox to update last contact with clients" },
 ];
 
 export interface EclipseChatPaneProps {
@@ -404,6 +404,9 @@ export function EclipseChatPane({
                   onApprove={(prop) => handleResolveProposal(prop, true)}
                   onDismiss={(prop) => handleResolveProposal(prop, false)}
                   onOpenNewsletter={handleOpenNewsletterProposal}
+                  onOpenColdCalls={() =>
+                    window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "coldcalls" }))
+                  }
                 />
               ))}
             </div>
