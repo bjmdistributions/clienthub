@@ -13497,8 +13497,8 @@ fn default_wa_price_type() -> String {
 }
 
 /// Shared WhatsApp message builder used by both `generate_whatsapp_message` (live lots) and
-/// `generate_whatsapp_message_for_drafts` (drafts). Leaves out any lot with `no_blast` set and
-/// names skipped lots in the answer.
+/// `generate_whatsapp_message_for_drafts` (drafts). Leaves out any lot with `no_blast` set, without
+/// a word about it in the message. Only when every lot is private is the answer an error naming them.
 pub(crate) fn format_whatsapp_lots(conn: &rusqlite::Connection, lots: &[WhatsappLotInput]) -> Result<String, String> {
     // Business name always comes from company_info — never hardcoded.
     let company_name: String = conn.query_row(
@@ -13582,15 +13582,14 @@ pub(crate) fn format_whatsapp_lots(conn: &rusqlite::Connection, lots: &[Whatsapp
     let lot_list = lot_list.trim_end().to_string();
 
     let desc_block = if description.is_empty() { String::new() } else { format!("{}\n\n", description) };
-    let mut msg = template
+    let msg = template
         .replace("{description}", &desc_block)
         .replace("{business_name}", &business_name)
         .replace("{lot_list}", &lot_list)
         .replace("{footer}", &footer)
         .replace("{phone}", &phone);
-    if !skipped.is_empty() {
-        msg.push_str(&format!("\n\nSkipped (Not for blast): {}", skipped.join(", ")));
-    }
+    // A skipped lot is never named in the message: this text is pasted to buyers, and the name and
+    // the reason of a private deal are exactly what must not reach them. The screen says what it left out.
     Ok(msg)
 }
 
