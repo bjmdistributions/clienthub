@@ -3,7 +3,8 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { COPY_FAILED, copyText } from "../lib/clipboard";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { writeFile } from "@tauri-apps/plugin-fs";
 import { api, type DraftDeal, type DraftFeedSettings, type Supplier } from "../lib/api";
 import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw } from "lucide-react";
 import { Button, PageActions, Tabs } from "./ui";
@@ -525,14 +526,11 @@ function UploadKey({ onClose }: { onClose: () => void }) {
     try {
       if (action === "template") {
         const csv = await api.draftFeedTemplate();
-        const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "draft-deals.csv";
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        // The installed app has no browser download: ask where to save, as every other export does.
+        const path = await saveDialog({ defaultPath: "draft-deals.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+        if (!path) return;
+        await writeFile(path, new TextEncoder().encode(csv));
+        toast("Template saved");
         return;
       }
       const result = action === "key" ? await api.draftFeedKey()
