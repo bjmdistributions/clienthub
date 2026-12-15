@@ -683,7 +683,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="text-[15px] font-semibold text-ink truncate">Eclipse</span>
-                  {pulse?.monid_ready && (
+                  {pulse?.directory_ready && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
                       Leads Ready
                     </span>
@@ -1157,14 +1157,9 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
               </div>
             )}
 
-            {/* TAB 2: LEAD FINDER (MONID FREE PEOPLE API) */}
+            {/* TAB 2: LEAD FINDER (company directory, R-812) */}
             {tab === "leads" && (
-              <EclipseLeadFinder
-                monidReady={Boolean(pulse?.monid_ready)}
-                isOwner={Boolean(pulse?.is_owner)}
-                onOpenKeys={() => setTab("providers")}
-                onOpenColdCalls={openColdCalls}
-              />
+              <EclipseLeadFinder onOpenColdCalls={openColdCalls} />
             )}
 
           {tab === "followups" && (
@@ -1519,7 +1514,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                 <div className="rounded-xl border border-line bg-surface-2/40 p-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-[11.5px] font-medium text-ink">
-                      Monid API key (Cold Calls Lead Finder)
+                      Monid API key (optional)
                     </label>
                     <StatusPill tone={provStatus?.monid_ready ? "success" : "neutral"}>
                       {provStatus?.monid_ready ? "Ready" : "Not set"}
@@ -1533,7 +1528,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                     className="w-full bg-surface rounded-lg border border-line px-2.5 h-8 text-[12px] text-ink outline-none"
                   />
                   <div className="text-[10.5px] text-muted leading-snug">
-                    Free key from app.monid.ai (no card required). Eclipse only calls the $0 free endpoints (30 calls/day each).
+Lead Finder works without this. With a free key from app.monid.ai, Eclipse also asks Monid for a named contact on up to three leads at a time.
                   </div>
                 </div>
                 <div>

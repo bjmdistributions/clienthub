@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   Check,
   ExternalLink,
-  KeyRound,
   Mail,
   RefreshCw,
   Search,
@@ -30,22 +29,16 @@ const PRESETS: { label: string; query: string; list: string }[] = [
   },
   {
     label: "Overstock / Closeout Warehouses",
-    query: "overstock closeout surplus warehouse managers",
+    query: "overstock closeout surplus warehouses",
     list: "Overstock Warehouses",
   },
 ];
 
 export interface EclipseLeadFinderProps {
-  monidReady: boolean;
-  isOwner: boolean;
-  onOpenKeys: () => void;
   onOpenColdCalls: () => void;
 }
 
 export function EclipseLeadFinder({
-  monidReady,
-  isOwner,
-  onOpenKeys,
   onOpenColdCalls,
 }: EclipseLeadFinderProps) {
   const [mode, setMode] = useState<"find" | "enrich">("find");
@@ -54,7 +47,7 @@ export function EclipseLeadFinder({
   const [query, setQuery] = useState("");
   const [location, setLocation] = useState("");
   const [targetCount, setTargetCount] = useState<number>(50);
-  const [enrichEmails, setEnrichEmails] = useState<number>(20);
+  const [enrichEmails, setEnrichEmails] = useState<number>(200);
   const [listName, setListName] = useState("");
   const [queueEmails, setQueueEmails] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -70,7 +63,7 @@ export function EclipseLeadFinder({
 
   // Enrich Existing state
   const [enrichMode, setEnrichMode] = useState<"noemail" | "bounced">("noemail");
-  const [enrichLimit, setEnrichLimit] = useState<number>(15);
+  const [enrichLimit, setEnrichLimit] = useState<number>(50);
   const [enriching, setEnriching] = useState(false);
   const [applyingEnrich, setApplyingEnrich] = useState(false);
   const [enrichReport, setEnrichReport] = useState<EnrichBatchReport | null>(null);
@@ -95,7 +88,7 @@ export function EclipseLeadFinder({
         setListName(`Eclipse · ${q.slice(0, 42)}`);
       }
       if (res.report.leads.length === 0) {
-        toast("No net-new leads matched (all found were already in Ecliptr)");
+        toast(res.report.note || "Every company found is already in Ecliptr");
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : "Lead search failed", "error");
@@ -180,29 +173,6 @@ export function EclipseLeadFinder({
 
   return (
     <div className="flex-1 overflow-y-auto p-4 space-y-4">
-      {!monidReady && (
-        <div className="rounded-xl border border-line bg-surface-2 p-3.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-ink">
-              <KeyRound size={14} className="text-accent" />
-              <span>Connect Monid Free People API</span>
-            </div>
-            {isOwner && (
-              <button
-                type="button"
-                onClick={onOpenKeys}
-                className="px-2.5 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium"
-              >
-                Add free key
-              </button>
-            )}
-          </div>
-          <p className="text-[12px] text-muted leading-relaxed m-0">
-            Grab a free key at app.monid.ai (no credit card required). Eclipse uses only the $0 free endpoints (30 calls/day per endpoint) and deduplicates against Cold Calls, Suppliers, and Clients automatically.
-          </p>
-        </div>
-      )}
-
       {/* Mode Switch */}
       <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-surface-2 border border-line">
         <button
@@ -262,12 +232,12 @@ export function EclipseLeadFinder({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] font-medium text-muted mb-1">
-                  Region / State (optional)
+                  State, or city and state (optional)
                 </label>
                 <input
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
-                  placeholder="US, Texas, Midwest..."
+                  placeholder="New Jersey, or Dallas, TX"
                   className="w-full h-8 rounded-lg bg-surface border border-line px-2.5 text-[12.5px] text-ink placeholder:text-muted outline-none focus:border-accent"
                 />
               </div>
@@ -296,16 +266,16 @@ export function EclipseLeadFinder({
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted">
               <label className="flex items-center gap-1.5">
-                <span>Verify emails for top</span>
+                <span>Read websites for emails</span>
                 <select
                   value={enrichEmails}
                   onChange={(e) => setEnrichEmails(Number(e.target.value))}
                   className="bg-surface border border-line rounded-md px-1.5 h-6 text-[11.5px] text-ink"
                 >
-                  <option value={0}>0 (fast)</option>
-                  <option value={10}>10</option>
-                  <option value={20}>20</option>
-                  <option value={28}>28 (daily cap)</option>
+                  <option value={0}>None (fast)</option>
+                  <option value={50}>First 50</option>
+                  <option value={100}>First 100</option>
+                  <option value={200}>All</option>
                 </select>
               </label>
               <button
@@ -316,7 +286,7 @@ export function EclipseLeadFinder({
                 {searching ? (
                   <>
                     <RefreshCw size={13} className="animate-spin" />
-                    <span>Searching & deduping...</span>
+                    <span>Searching and reading websites...</span>
                   </>
                 ) : (
                   <>
@@ -389,8 +359,7 @@ export function EclipseLeadFinder({
                               )}
                             </div>
                             <div className="text-[11.5px] text-muted truncate">
-                              {l.contact_name}
-                              {l.title ? ` · ${l.title}` : ""}
+                              {[l.contact_name, l.title, l.phone].filter(Boolean).join(" · ")}
                             </div>
                             {l.email && (
                               <div className="text-[11px] text-accent truncate">{l.email}</div>
@@ -450,7 +419,7 @@ export function EclipseLeadFinder({
         <div className="space-y-3.5">
           <div className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-2.5">
             <div className="text-[12px] text-muted leading-relaxed">
-              Find decision-maker names and verified work emails for warehouses already in Cold Calls. Updates existing rows only — zero duplicates.
+              Find a contact email for companies already in Cold Calls by reading each company's own website. Updates existing rows only, never adds a duplicate.
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -480,9 +449,9 @@ export function EclipseLeadFinder({
                 onChange={(e) => setEnrichLimit(Number(e.target.value))}
                 className="bg-surface border border-line rounded-lg px-2 h-7 text-[12px] text-ink"
               >
-                <option value={10}>Check 10</option>
-                <option value={15}>Check 15</option>
-                <option value={20}>Check 20</option>
+                <option value={25}>Check 25</option>
+                <option value={50}>Check 50</option>
+                <option value={100}>Check 100</option>
               </select>
             </div>
             <button
@@ -494,7 +463,7 @@ export function EclipseLeadFinder({
               {enriching ? (
                 <>
                   <RefreshCw size={13} className="animate-spin" />
-                  <span>Finding verified work emails...</span>
+                  <span>Reading websites...</span>
                 </>
               ) : (
                 <>

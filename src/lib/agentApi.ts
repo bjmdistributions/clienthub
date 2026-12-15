@@ -15,6 +15,7 @@ export interface AgentPulse {
   /** R-774: the Ecliptr owner, the only one who sees the AI Keys tab. */
   is_owner?: boolean;
   monid_ready?: boolean;
+  directory_ready?: boolean;
   can_cold_calls?: boolean;
   ai_pool?: {
     total_slots: number;
@@ -155,6 +156,7 @@ export interface FoundLead {
   title: string;
   email: string;
   email_verified: boolean;
+  phone?: string;
   city: string;
   state: string;
   kind: string;
