@@ -1327,13 +1327,21 @@ function BlastLoadModal({ lot, onClose, onSent }: { lot: Lot; onClose: () => voi
   const topBuyers = [...eligible].sort((a, b) => (b.total_revenue || 0) - (a.total_revenue || 0)).slice(0, 3);
 
   const send = async () => {
+    const details: Record<string, unknown> = (() => { try { return JSON.parse(lot.details_json || "{}") ?? {}; } catch { return {}; } })();
+    if (details.no_blast === 1 || details.no_blast === true) {
+      const reason = typeof details.no_blast_reason === "string" && details.no_blast_reason.trim()
+        ? details.no_blast_reason.trim()
+        : "marked Not for blast";
+      toast(`Cannot blast this load: ${reason}`, "error");
+      return;
+    }
     if (!recipients.length) { toast("No matching buyers to send to.", "error"); return; }
     if (!subject.trim() || !body.trim()) { toast("Subject and message are required.", "error"); return; }
     if (!confirm(`Send this load to ${recipients.length} buyer${recipients.length === 1 ? "" : "s"}? Each gets an individual email.`)) return;
     setSending(true);
     try {
       const nl = await api.saveNewsletter(null, subject.trim(), body);
-      await api.sendNewsletter(nl.id, recipients.map((c) => c.id), subject.trim(), body, null, sendFrom);
+      await api.sendNewsletter(nl.id, recipients.map((c) => c.id), subject.trim(), body, null, sendFrom, lot.id);
       toast(`Blasting to ${recipients.length} buyers…`);
       onSent();
     } catch (e: any) { toast(String(e), "error"); setSending(false); }

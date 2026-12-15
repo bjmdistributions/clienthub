@@ -249,11 +249,51 @@ pub fn fb_select_page(page_id: String) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+fn extract_lot_id_from_rels(photo_rels: &[String]) -> Option<String> {
+    for rel in photo_rels {
+        let norm = rel.replace('\\', "/");
+        if let Some(rest) = norm.strip_prefix("media/inventory/") {
+            if let Some(id) = rest.split('/').next().filter(|s| !s.is_empty()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn check_lot_not_no_blast(conn: &rusqlite::Connection, lot_id: &str) -> Result<(), String> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT name, details_json FROM inventory WHERE id=?1",
+            [lot_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    if let Some((name, details)) = row {
+        if let Some(reason) = crate::commands::details_no_blast_reason(details.as_deref()) {
+            let msg = if reason.is_empty() {
+                format!("Cannot post \"{name}\" to Facebook: marked Not for blast.")
+            } else {
+                format!("Cannot post \"{name}\" to Facebook: {reason}")
+            };
+            return Err(msg);
+        }
+    }
+    Ok(())
+}
+
 /// Post a lot to the connected Page: uploads its photos and creates a feed post with the
 /// caption. `photo_rels` are photos_json entries ("media/inventory/<lot>/photos/x.jpg").
 /// Returns the new post id. Facebook allows at most 10 attached photos per post.
 #[tauri::command]
-pub async fn fb_post_lot(message: String, photo_rels: Vec<String>) -> Result<String, String> {
+pub async fn fb_post_lot(message: String, photo_rels: Vec<String>, lot_id: Option<String>) -> Result<String, String> {
+    let check_id = lot_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| extract_lot_id_from_rels(&photo_rels));
+    if let Some(ref lid) = check_id {
+        let conn = crate::db::pool().get().map_err(|e| e.to_string())?;
+        check_lot_not_no_blast(&conn, lid)?;
+    }
     let page_id = secret(K_PAGE_ID).ok_or("Connect a Facebook Page first.")?;
     let token = secret(K_PAGE_TOKEN).ok_or("Connect a Facebook Page first.")?;
     let c = client();
@@ -404,3 +444,84 @@ fn urldecode(s: &str) -> String {
     }
     String::from_utf8_lossy(&o).to_string()
 }
+
+#[cfg(test)]
+mod r810_tests {
+    use super::*;
+    use crate::commands::{format_whatsapp_lots, WhatsappLotInput};
+
+    fn mem_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE inventory (id TEXT PRIMARY KEY, name TEXT, details_json TEXT);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn fb_refuses_no_blast_lot_by_id_or_photo_rel() {
+        let conn = mem_db();
+        conn.execute(
+            "INSERT INTO inventory (id, name, details_json) VALUES ('lot_priv', 'Private Brand', '{\"no_blast\":1,\"off_site\":1,\"no_blast_reason\":\"supplier NDA\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO inventory (id, name, details_json) VALUES ('lot_ok', 'Normal Lot', '{}')",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            extract_lot_id_from_rels(&["media/inventory/lot_priv/photos/a.jpg".into()]).as_deref(),
+            Some("lot_priv")
+        );
+        let err = check_lot_not_no_blast(&conn, "lot_priv").unwrap_err();
+        assert!(err.contains("supplier NDA"), "expected reason in error: {err}");
+        assert!(check_lot_not_no_blast(&conn, "lot_ok").is_ok());
+    }
+
+    #[test]
+    fn whatsapp_formatter_keeps_normal_output_and_skips_no_blast_lots() {
+        let conn = mem_db();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('company_info', '{\"name\":\"BJM Test\"}')",
+            [],
+        )
+        .unwrap();
+
+        let normal = WhatsappLotInput {
+            name: "Nike Shoes".into(),
+            quantity: 1200,
+            asking_price: 5.0,
+            category: Some("Footwear".into()),
+            price_type: "per_unit".into(),
+            details_json: None,
+        };
+        let msg = format_whatsapp_lots(&conn, &[normal.clone()]).unwrap();
+        assert!(msg.contains("*BJM Test*"));
+        assert!(msg.contains("*Nike Shoes*"));
+        assert!(msg.contains("1200 units"));
+        assert!(!msg.contains("Skipped"));
+
+        let private_lot = WhatsappLotInput {
+            name: "Secret Brand".into(),
+            quantity: 500,
+            asking_price: 10.0,
+            category: Some("Apparel".into()),
+            price_type: "per_unit".into(),
+            details_json: Some("{\"no_blast\":1,\"no_blast_reason\":\"keep private\"}".into()),
+        };
+        let mixed = format_whatsapp_lots(&conn, &[normal, private_lot.clone()]).unwrap();
+        assert!(mixed.contains("*Nike Shoes*"));
+        assert!(!mixed.contains("*Secret Brand*"));
+        assert!(mixed.contains("Skipped (Not for blast): Secret Brand (keep private)"));
+
+        let only_private = format_whatsapp_lots(&conn, &[private_lot]).unwrap_err();
+        assert!(only_private.contains("Secret Brand"));
+        assert!(only_private.contains("keep private"));
+    }
+}
+

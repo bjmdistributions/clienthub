@@ -139,9 +139,13 @@ impl BulkEdit {
         if let Some(c) = sent(&self.condition) {
             d.insert("condition".into(), json!(c));
         }
-        let held = d.get("off_site").and_then(|v| v.as_bool()).unwrap_or(false);
+        let held = d.get("off_site").and_then(|v| v.as_bool()).unwrap_or(false)
+            || d.get("off_site").and_then(|v| v.as_i64()) == Some(1);
+        let no_blast = d.get("no_blast").and_then(|v| v.as_i64()) == Some(1)
+            || d.get("no_blast").and_then(|v| v.as_bool()) == Some(true);
         match self.on_site {
-            Some(true) if held => {
+            // R-810: a Not for blast lot stays off the storefront while no_blast is set.
+            Some(true) if held && !no_blast => {
                 d.remove("off_site");
                 out.renews = true;
             }
@@ -260,5 +264,12 @@ mod tests {
         assert!(!c.renews);
         assert_eq!(blob(&c), json!({"off_site": true}));
         assert!(hold.apply(&lot("{\"off_site\":true}")).is_empty());
+    }
+
+    #[test]
+    fn no_blast_lot_never_clears_off_site() {
+        let send = BulkEdit { on_site: Some(true), ..Default::default() };
+        assert!(send.apply(&lot("{\"off_site\":1,\"no_blast\":1,\"no_blast_reason\":\"private\"}")).is_empty());
+        assert!(send.apply(&lot("{\"off_site\":true,\"no_blast\":true}")).is_empty());
     }
 }
