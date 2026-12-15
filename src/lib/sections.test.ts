@@ -8,7 +8,7 @@ describe("sections", () => {
   it("places every screen in exactly one section", () => {
     const ids = ALL_TABS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(39);
+    expect(ids.length).toBe(40);
   });
 
   it("maps the screens the way the mockups group them", () => {

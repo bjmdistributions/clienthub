@@ -8,7 +8,7 @@
 
 export type TabId =
   | "dashboard" | "calendar" | "clients" | "tiers" | "completed" | "dealflow" | "suppliers" | "coldcalls" | "inventory"
-  | "warehouse" | "renewals" | "lotengine" | "showpacking" | "manifest" | "invoices"
+  | "draftdeals" | "warehouse" | "renewals" | "lotengine" | "showpacking" | "manifest" | "invoices"
   | "quotes" | "releaseletter" | "clientreceipt" | "purchaseorder" | "newsletter" | "analytics"
   | "brief" | "automation" | "globe" | "notes" | "documents" | "approvals" | "portals" | "checkup"
   | "archive" | "sheetcopy" | "financials" | "bills" | "logistics" | "bols" | "platform" | "datasafety"
@@ -51,7 +51,8 @@ export const SECTIONS: SectionDef[] = [
     { id: "approvals", label: "Needs you" },
   ] },
   { id: "inventory", label: "Inventory", tabs: [
-    { id: "inventory", label: "Inventory" },
+    { id: "inventory", label: "Live inventory" },
+    { id: "draftdeals", label: "Draft deals" },
     { id: "warehouse", label: "Warehouse" },
     { id: "suppliers", label: "Suppliers" },
     { id: "coldcalls", label: "Cold calls" },

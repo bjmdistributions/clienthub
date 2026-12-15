@@ -171,6 +171,15 @@ function InWarehouse() {
   );
 }
 
+type DraftDetails = LotDetails & {
+  no_blast?: number;
+  no_blast_reason?: string;
+  source?: { draft_id?: string; contact_name?: string; contact_phone?: string; contact_email?: string; contact_role?: string };
+};
+function draftDetails(lot: Lot): DraftDetails {
+  try { return JSON.parse(lot.details_json || "{}") ?? {}; } catch { return {}; }
+}
+
 export default function InventoryView() {
   const [lots, setLots] = useState<Lot[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
@@ -216,6 +225,9 @@ export default function InventoryView() {
   const [storefront, setStorefront] = useState<StorefrontConfig | null>(null);
   const [mediaIssues, setMediaIssues] = useState<Record<string, MediaIssue>>({});
   const [attentionOnly, setAttentionOnly] = useState(false);
+  // R-810: lots that may not be blasted have their own tab and are left out of the others.
+  const [noBlastOnly, setNoBlastOnly] = useState(false);
+  const isNoBlast = (l: Lot) => !!draftDetails(l).no_blast;
   const [fbLot, setFbLot] = useState<Lot | null>(null); // lot whose "Post to Facebook" compose is open
   const [locFixOpen, setLocFixOpen] = useState(false);
   const [locFixCount, setLocFixCount] = useState(0);
@@ -508,26 +520,31 @@ export default function InventoryView() {
   // "All" hides sold/archived unless the include-toggle is on, so its count must
   // match what's actually visible — otherwise it shows e.g. "2" with an empty list.
   const includeDone = showSold && showArchived; // single "include sold & archived" toggle drives both
-  const visibleUnderAll = lots.filter(l => (l.status === "sold" || l.status === "archived") ? includeDone : true).length;
-  const counts = { all: visibleUnderAll, available: lots.filter(l => l.status === "available").length, reserved: lots.filter(l => l.status === "reserved").length, sold: lots.filter(l => l.status === "sold").length, archived: lots.filter(l => l.status === "archived").length };
-  const totalUnits = lots.reduce((sum, l) => sum + (l.quantity || 0), 0);
+  const publicLots = lots.filter(l => !isNoBlast(l));
+  const visibleStatus = (l: Lot) => includeDone || (l.status !== "sold" && l.status !== "archived");
+  const visibleUnderAll = publicLots.filter(visibleStatus).length;
+  const counts = { all: visibleUnderAll, available: publicLots.filter(l => l.status === "available").length, reserved: publicLots.filter(l => l.status === "reserved").length, sold: publicLots.filter(l => l.status === "sold").length, archived: publicLots.filter(l => l.status === "archived").length };
+  const privateLots = lots.filter(l => isNoBlast(l) && visibleStatus(l));
+  const summaryLots = noBlastOnly ? privateLots : publicLots.filter(visibleStatus);
+  const totalUnits = summaryLots.reduce((sum, l) => sum + (l.quantity || 0), 0);
   const newOffers = offers.filter((o) => o.status === "new");
   const newOfferByLot = newOffers.reduce((m, o) => { m[o.lot_id] = (m[o.lot_id] || 0) + 1; return m; }, {} as Record<string, number>);
-  const totalValue = lots.reduce((sum, l) => sum + totalAsk(l), 0); // Σ total ask across all lots
-  const staleCount = lots.filter(isStale).length;
+  const totalValue = summaryLots.reduce((sum, l) => sum + totalAsk(l), 0); // Σ total ask across all lots
+  const staleCount = publicLots.filter(isStale).length;
 
   const matchesSearch = (l: Lot) => {
     if (!debounced) return true;
-    return [l.name, lotSku(l.details_json), l.supplier, l.category, l.location, l.notes, ...lotTags(l.details_json)]
+    return [l.name, lotSku(l.details_json), l.supplier, draftDetails(l).source?.contact_name, l.category, l.location, l.notes, ...lotTags(l.details_json)]
       .some((f) => (f || "").toLowerCase().includes(debounced));
   };
   // Lots with a "needs attention" flag (missing info or unsynced media) — powers the banner + filter.
   // R-567: sold lots are done too, and the count and "Show these" use this one test, so the banner
   // never counts a lot the list then hides (a sold lot was counted but hidden under All).
   const needsAttention = (l: Lot) => l.status !== "sold" && l.status !== "archived" && lotWarnings(l, mediaIssues[l.id]).length > 0;
-  const attentionCount = lots.filter(needsAttention).length;
+  const attentionCount = publicLots.filter(needsAttention).length;
   const filtered = lots
     .filter(l => {
+      if (noBlastOnly !== isNoBlast(l)) return false;
       if (filter !== "all" && l.status !== filter) return false;
       if (filter === "all" && (l.status === "sold" || l.status === "archived") && !includeDone) return false;
       if (renewOnly && !isStale(l)) return false;
@@ -561,7 +578,7 @@ export default function InventoryView() {
   // R-702: per category, how many lots it has and which available ones have not been emailed yet ("to send").
   // Counted over every lot, not the filtered list, so a category's number is the same under any tab.
   const needsEmail = (l: Lot) => l.status === "available" && !l.sent_email;
-  const catLots = (c: string) => lots.filter((l) => lotCategories(l.details_json, l.category).includes(c));
+  const catLots = (c: string) => publicLots.filter((l) => lotCategories(l.details_json, l.category).includes(c));
   const categoryChips = categoryOptions
     .map((c) => ({ name: c, total: catLots(c).length, toSend: catLots(c).filter(needsEmail).length }))
     .filter((c) => c.total > 0 || c.name === categoryFilter);
@@ -569,10 +586,11 @@ export default function InventoryView() {
   // The ticked lots that are in the list as it is filtered now. Every bulk action works on these.
   const picked = filtered.filter((l) => selected.has(l.id));
   // The tab bar is one choice over three older switches: a status, "need renewing", or "to fix".
-  const view = attentionOnly ? "fix" : renewOnly ? "renew" : filter;
+  const view = noBlastOnly ? "noblast" : attentionOnly ? "fix" : renewOnly ? "renew" : filter;
   const pickView = (id: string) => {
-    setAttentionOnly(id === "fix"); setRenewOnly(id === "renew");
-    setFilter(id === "fix" || id === "renew" ? "all" : (id as StatusFilter));
+    if (noBlastOnly !== (id === "noblast")) { setCategoryFilter("all"); setSentFilter("any"); exitSelect(); }
+    setAttentionOnly(id === "fix"); setRenewOnly(id === "renew"); setNoBlastOnly(id === "noblast");
+    setFilter(id === "fix" || id === "renew" || id === "noblast" ? "all" : (id as StatusFilter));
   };
   const clearFilters = () => { setSearch(""); setFilter("all"); setRenewOnly(false); setAttentionOnly(false); setCategoryFilter("all"); setTagFilter("all"); setSentFilter("any"); };
 
@@ -601,7 +619,7 @@ export default function InventoryView() {
             </div>
       </PageActions>
       <p className="text-[13px] text-muted mb-4 flex items-center gap-1.5 flex-wrap">
-        <span className="text-ink-2 tabular-nums">{counts.all}</span> lots
+        <span className="text-ink-2 tabular-nums">{summaryLots.length}</span> lots
         <span className="text-faint">·</span>
         <span className="text-ink-2 tabular-nums">{totalUnits.toLocaleString()}</span> units
         <span className="text-faint">·</span>
@@ -673,11 +691,12 @@ export default function InventoryView() {
         { id: "archived", label: "Unavailable", count: counts.archived },
         { id: "renew", label: "Need renewing", count: staleCount, countTone: "draft", title: `Available lots not re-shared in over ${STALE_DAYS} days` },
         { id: "fix", label: "To fix", count: attentionCount, countTone: "draft", title: "Missing photos, price, category, or media that hasn’t synced across devices" },
+        { id: "noblast", label: "Not for blast", countTone: "urgent", count: privateLots.length, title: "Deals a supplier asked you to keep private. Never on the storefront, WhatsApp, the newsletter or Facebook." },
       ]} />
 
       {/* R-702: categories are buttons, not a dropdown. Each says how many of its available lots have not been
           emailed yet. Pressing one shows that category, and one more press sends those lots to the newsletter. */}
-      {categoryChips.length > 0 && (
+      {!noBlastOnly && categoryChips.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mb-3">
           <button className={`ui-opt ${categoryFilter === "all" ? "on" : ""}`} onClick={() => setCategoryFilter("all")}>All categories</button>
           {categoryChips.map((c) => (
@@ -689,7 +708,7 @@ export default function InventoryView() {
           ))}
         </div>
       )}
-      {categoryFilter !== "all" && (
+      {!noBlastOnly && categoryFilter !== "all" && (
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <Button variant="ink" icon={<Mail size={14} />} disabled={!catToSend.length} onClick={() => sendToNewsletter(catToSend)}>
             {catToSend.length ? `Send ${catToSend.length} to newsletter` : "Nothing to send"}
@@ -706,7 +725,7 @@ export default function InventoryView() {
         {/* Search */}
         <label className="ui-search flex-1 min-w-[200px]">
           <Search size={14} />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, SKU, supplier, category, location" aria-label="Search lots" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, SKU, supplier, contact, category, location" aria-label="Search lots" />
           {search && (
             <button onClick={() => setSearch("")} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>
           )}
@@ -762,7 +781,7 @@ export default function InventoryView() {
       <div className="min-w-0 rounded-xl border border-line">
         {/* Ticked lots: what can be done to them takes the place of the column headings, and stays in
             view while the list scrolls. Outside the sideways-scrolling box so it can stick. */}
-        {picked.length > 0 && (
+        {!noBlastOnly && picked.length > 0 && (
           <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-t-xl bg-surface-2 border-b border-line">
             <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked aria-label="Untick every lot"
               ref={(el) => { if (el) el.indeterminate = picked.length < filtered.length; }} onChange={exitSelect} />
@@ -788,7 +807,26 @@ export default function InventoryView() {
           </div>
         )}
 
-        {filtered.length > 0 && (
+        {noBlastOnly && filtered.map(lot => {
+          const { source, no_blast_reason } = draftDetails(lot);
+          const first = (() => { try { return JSON.parse(lot.photos_json || "[]")?.[0]; } catch { return null; } })();
+          return (
+            <button key={lot.id} onClick={() => setDetailId(lot.id)}
+              className="flex w-full flex-wrap items-center gap-3 px-3.5 py-3 text-left border-b border-line last:border-0 hover:bg-surface-2">
+              {first && <img className="w-11 h-11 rounded-lg object-cover" src={photoSrc(first, mediaBase)} alt="" />}
+              <span className="flex-1 basis-48 min-w-0 break-words">
+                <strong className="text-sm font-semibold">{lot.name}</strong>
+                <span className="block text-xs text-muted">{[lot.supplier, source?.contact_name, source?.contact_phone || source?.contact_email].filter(Boolean).join(" · ")}</span>
+              </span>
+              <span className="text-[13px] tabular-nums">{unitsLabel(lot, draftDetails(lot))} · {fmtAmount(totalAsk(lot))} total</span>
+              <span className="basis-52 grow min-w-0 break-words">
+                <StatusPill className="border-transparent text-danger-ink bg-danger-bg">Not for blast</StatusPill>
+                <span className="block text-xs text-muted pl-[9px] mt-1">{no_blast_reason || "Off the storefront"}</span>
+              </span>
+            </button>
+          );
+        })}
+        {!noBlastOnly && filtered.length > 0 && (
           <div className="overflow-x-auto">
             <div className="min-w-[1090px]">
               {picked.length === 0 && (
@@ -1000,7 +1038,8 @@ function LotRow({
   // R-311: one block — per-unit headline, minimum order, whole-lot total, pallet price.
   const price = lotPriceBlock(lot, det);
   // Brand / style tags (R-310) close the line under the name, as words: pills beside the name squeezed it out.
-  const meta = [det.sku ? `SKU ${det.sku}` : "", lot.category, lot.supplier, lot.location, lotTags(lot.details_json).join(", ")].filter(Boolean).join(" · ");
+  const src = (det as { source?: { contact_name?: string; contact_phone?: string } }).source; // R-810: who sent the deal
+  const meta = [det.sku ? `SKU ${det.sku}` : "", lot.category, lot.supplier, src ? [src.contact_name, src.contact_phone].filter(Boolean).join(" ") : "", lot.location, lotTags(lot.details_json).join(", ")].filter(Boolean).join(" · ");
   const units = unitsLabel(lot, det);
   const priceUnder = [price.moq, price.total, price.pallet].filter(Boolean).join(" · ");
 
@@ -1628,7 +1667,7 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
     try { return JSON.parse((initial?.details_json ?? (prefill as any)?.details_json) || "{}") ?? {}; }
     catch { return {}; }
   };
-  const [details0] = useState<LotDetails>(seedDetails);
+  const [details0] = useState<DraftDetails>(seedDetails);
   // R-569: a lot made from a delivery. Its quantity is the delivery's live count, kept by the server.
   const fromDelivery = details0.load_id || "";
   const [showBrands, setShowBrands] = useState(!!details0.show_brands);
@@ -1890,7 +1929,7 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
       const cleanTierRows = tiers.filter((t) => t && t.min_qty > 0).sort((a, b) => a.min_qty - b.min_qty);
       const moqOut = cleanTierRows.length ? cleanTierRows[0].min_qty : 0;
       const cleanTiers: LotPriceTier[] = cleanTierRows.filter((t) => t.price > 0).map((t) => ({ min_qty: t.min_qty, price: t.price }));
-      const detailsObj: LotDetails = { pallets: pallets || null, msrp: msrp || null, avg_msrp: avgMsrp, moq: moqOut || null, size_run: cleanRun };
+      const detailsObj: DraftDetails = { pallets: pallets || null, msrp: msrp || null, avg_msrp: avgMsrp, moq: moqOut || null, size_run: cleanRun };
       if (cleanTiers.length) detailsObj.price_tiers = cleanTiers;
       // A floor, not a count. `quantity` still holds the figure typed — this only says
       // how to read it, so nothing that sums stock moves.
@@ -1941,10 +1980,16 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
       // R-714: kept through an edit. off_site holds a lot made from a count off the storefront; from_counts is what
       // each load's count put in, so bringing that load in again replaces it instead of adding it twice.
       if (details0.off_site) detailsObj.off_site = true;
+      if (details0.source?.draft_id) detailsObj.source = details0.source;
+      if (details0.no_blast) {
+        detailsObj.no_blast = 1;
+        detailsObj.no_blast_reason = details0.no_blast_reason;
+        detailsObj.off_site = true;
+      }
       if (details0.from_counts) detailsObj.from_counts = details0.from_counts;
       const skuClean = sku.trim().slice(0, 64);
       if (skuClean) detailsObj.sku = skuClean;
-      const hasDetails = !!skuClean || !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
+      const hasDetails = !!detailsObj.source || !!detailsObj.no_blast || !!skuClean || !!details0.off_site || !!details0.from_counts || !!fromDelivery || !!pallets || !!msrp || !!moqOut || cleanTiers.length > 0 || qtyApprox || avgMsrp != null || cleanRun.length > 0 || !!priceTextClean || hasVariants || openToOffers || !!details0.manifest || cleanCats.length > 0 || cleanTags.length > 0 || !!conditionClean || showPrev || perPalletPriced || expireDays > 0 || !!details0.expire_days;
       const detailsJson = hasDetails ? JSON.stringify(detailsObj) : undefined;
       // Canonicalise on the way out. LocationField already emits the right shape,
       // but a PREFILLED lot (paste-a-load) can reach save without the field ever
@@ -2512,7 +2557,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
   const totalCostAll = lot.price_type === "per_unit" ? lot.total_cost * lot.quantity : lot.total_cost;
   // Custom-priced lots show a free-text price verbatim (no per-unit / profit math).
   const isCustom = lot.price_type === "custom";
-  const det: LotDetails = (() => { try { return (JSON.parse(lot.details_json || "{}") as LotDetails) ?? {}; } catch { return {} as LotDetails; } })();
+  const det = draftDetails(lot);
   // R-311: the per-unit headline, the minimum order, the whole-lot total, the pallet price.
   const price = lotPriceBlock(lot, det);
   // All categories (multi) + condition + variant breakdown for display.
@@ -2598,6 +2643,12 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           )}
 
           {/* Sent indicators — quiet flags, click to toggle (same language as the card) */}
+          {det.no_blast ? (
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
+              <StatusPill className="border-transparent text-danger-ink bg-danger-bg">Not for blast</StatusPill>
+              {det.no_blast_reason || "Off the storefront"}
+            </div>
+          ) : (
           <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => onToggleSent("whatsapp")} title={lot.sent_whatsapp ? "Sent on WhatsApp, click to unmark" : "Not sent on WhatsApp, click to mark sent"}
               className={`flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1.5 rounded-full border transition-colors ${lot.sent_whatsapp ? "bg-success-bg text-success-ink border-success" : "bg-surface-2 text-muted border-line hover:bg-surface-3"}`}>
@@ -2612,6 +2663,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
               <Facebook size={12} /> Facebook {lot.sent_facebook && <Check size={11} />}
             </button>
           </div>
+          )}
 
           {/* Financials (R-311) — one hierarchy, the same on the storefront and the BJM
               site: the per-unit price is the headline, the minimum order sits under it,
@@ -2647,6 +2699,11 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
             <Row label="Minimum order" value={(det.moq ?? 0) > 0 ? `${(det.moq as number).toLocaleString()} units` : "-"} />
             {det.sku && <Row label="SKU" value={det.sku} />}
             <Row label="Supplier" value={lot.supplier || "-"} />
+            {(det.source?.draft_id || det.no_blast) && det.source && <>
+              <Row label="Supplier contact" value={[det.source.contact_name, det.source.contact_role].filter(Boolean).join(" · ") || "-"} />
+              {det.source.contact_phone && <Row label="Phone" value={det.source.contact_phone} />}
+              {det.source.contact_email && <Row label="Email" value={det.source.contact_email} />}
+            </>}
             <Row label="Location" value={lot.location || "-"} />
             <Row label="Notes" value={lot.notes || "-"} />
           </div>
@@ -2783,16 +2840,16 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
             reads as edit · storefront · link · status · delete, not a flat wall. */}
         <div className="flex items-center gap-2 flex-wrap p-5 border-t border-line">
           <button onClick={onEdit} className="bg-accent hover:bg-accent-hover text-on-accent px-4 h-9 rounded-lg text-[13px] font-medium">Edit</button>
-          {storeUrl && lot.status !== "archived" && (
+          {!det.no_blast && storeUrl && lot.status !== "archived" && (
             <div className="flex items-center gap-2">
               <button onClick={onOpenStoreLink} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><ExternalLink size={13} /> Open listing</button>
               <button onClick={onCopyStoreLink} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><Link2 size={13} /> Copy product link</button>
             </div>
           )}
-          {lot.status !== "archived" && (
+          {!det.no_blast && lot.status !== "archived" && (
             <button onClick={() => window.dispatchEvent(new CustomEvent("share-whatsapp", { detail: [lot.id] }))} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><MessageCircle size={13} /> Send to WhatsApp</button>
           )}
-          {lot.status !== "archived" && (
+          {!det.no_blast && lot.status !== "archived" && (
             <button onClick={() => setFbOpen(true)} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><Facebook size={13} /> Post to Facebook</button>
           )}
           {lot.status !== "sold" && lot.status !== "archived" && (

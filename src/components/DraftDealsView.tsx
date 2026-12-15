@@ -1,0 +1,571 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { api, type DraftDeal, type Supplier } from "../lib/api";
+import { Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw } from "lucide-react";
+import { Button, PageActions, Tabs } from "./ui";
+import StatusPill from "./StatusPill";
+import { toast } from "./Toast";
+
+type Draft = {
+  id: string; state: "open" | "dropped"; supplier_id: string;
+  name: string; description: string; category: string; location: string; quantity: number;
+  supplier_total: number; markup_kind: "per_unit" | "percent"; markup_value: number;
+  can_blast: boolean; no_blast_reason: string;
+  supplier_name: string; contact_name: string; contact_phone: string; contact_email: string; contact_role: string;
+  photos: string[]; files: string[]; notes: string; created: string;
+};
+
+type Row = Draft & { record: DraftDeal };
+const filename = (path: string) => path.split(/[\\/]/).pop() || path;
+const gapLabel = { price: "price", photos: "pictures", supplier_contact: "supplier contact" };
+
+function formDraft(d?: DraftDeal, server = ""): Draft {
+  const base = (d?.server || server).replace(/\/$/, "");
+  return {
+    id: d?.id ?? "", state: d?.state === "dropped" ? "dropped" : "open",
+    name: d?.name ?? "", category: d?.category ?? "", description: d?.description ?? "",
+    location: d?.location ?? "", notes: d?.notes ?? "", quantity: d?.quantity ?? 0,
+    supplier_total: d?.supplier_total ?? 0, markup_kind: d?.markup_kind ?? "per_unit", markup_value: d?.markup_value ?? 0,
+    can_blast: d ? Boolean(d.can_blast) : true, no_blast_reason: d?.no_blast_reason ?? "",
+    supplier_id: d?.supplier_id ?? "", supplier_name: d?.supplier_name ?? "", contact_name: d?.contact_name ?? "",
+    contact_phone: d?.contact_phone ?? "", contact_email: d?.contact_email ?? "", contact_role: d?.contact_role ?? "",
+    photos: (d?.photos ?? []).map(path => base + "/" + path.replace(/^\/+/, "")),
+    files: (d?.files ?? []).map(filename), created: d ? new Date(d.created_at).toLocaleDateString() : "",
+  };
+}
+
+const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+const unitCost = (d: Draft) => (d.quantity > 0 && d.supplier_total > 0 ? d.supplier_total / d.quantity : 0);
+const ask = (d: Draft | Row) => {
+  if ("record" in d) return d.record.asking_price ?? 0;
+  const c = unitCost(d);
+  if (!c) return 0;
+  return Math.round((c + (d.markup_kind === "percent" ? (c * d.markup_value) / 100 : d.markup_value)) * 100) / 100;
+};
+const missing = (d: Draft | Row) => {
+  if ("record" in d) return d.record.missing.map(key => gapLabel[key]);
+  const m: string[] = [];
+  if (!ask(d)) m.push("price");
+  if (!d.photos.length) m.push("pictures");
+  if (!d.supplier_name || !(d.contact_phone || d.contact_email)) m.push("supplier contact");
+  return m;
+};
+const ready = (d: Row) => d.state === "open" && d.can_blast && d.record.stage === "ready" && !d.record.missing.length;
+const COLS = "draft-line grid items-center gap-x-3 px-3.5";
+function DraftStatus({ draft }: { draft: Draft }) {
+  if (!draft.can_blast) return <StatusPill className="border-transparent bg-danger-bg text-danger-ink" title={draft.no_blast_reason}>Not for blast</StatusPill>;
+  if (draft.state === "dropped") return <StatusPill>Dropped</StatusPill>;
+  if (missing(draft).length) return <StatusPill>Missing information</StatusPill>;
+  return <StatusPill className="border-transparent bg-success-bg text-success-ink">Ready to send</StatusPill>;
+}
+const inp = "border border-line px-3 h-9 rounded-lg text-[13px] w-full focus:outline-none focus:border-ink transition-colors";
+const lbl = "block text-[12.5px] font-medium text-ink-2 mb-1";
+
+export default function DraftDealsView({ canEdit }: { canEdit: boolean }) {
+  const [drafts, setDrafts] = useState<Row[]>([]);
+  const [view, setView] = useState("all");
+  const [search, setSearch] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Row | "new" | null>(null);
+  const [lastBatch, setLastBatch] = useState<Row[]>([]);
+  const [sending, setSending] = useState<Row[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [report, setReport] = useState("");
+  const request = useRef(0);
+
+  const load = async () => {
+    const current = ++request.current;
+    setLoading(true);
+    setError("");
+    try {
+      const lists = await Promise.all([api.listDraftDeals("open"), api.listDraftDeals("dropped")]);
+      if (request.current !== current) return;
+      setDrafts(lists.flatMap(list => list.drafts.map(record => ({ ...formDraft(record, list.server), record }))));
+      setPicked(new Set());
+    } catch (e) {
+      if (request.current === current) setError(String(e));
+    } finally {
+      if (request.current === current) setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const open = drafts.filter((d) => d.state === "open");
+  const counts = { all: open.length, ready: open.filter(ready).length, missing: open.filter((d) => missing(d).length > 0).length, dropped: drafts.filter((d) => d.state === "dropped").length };
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return drafts.filter((d) => {
+      if (view === "dropped" ? d.state !== "dropped" : d.state !== "open") return false;
+      if (view === "ready" && !ready(d)) return false;
+      if (view === "missing" && missing(d).length === 0) return false;
+      return !q || [d.name, d.category, d.supplier_name, d.contact_name, d.contact_phone, d.contact_email].some((f) => f.toLowerCase().includes(q));
+    });
+  }, [drafts, view, search]);
+  const pickedRows = shown.filter((d) => picked.has(d.id) && ready(d));
+  const sendable = shown.filter(ready);
+  const toggle = (id: string) => { const n = new Set(picked); if (n.has(id)) n.delete(id); else n.add(id); setPicked(n); };
+
+  const batch = async (rows: Row[], undo: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const ids = rows.map(row => row.id);
+      const { results } = undo ? await api.undoDraftDealsSent(ids) : await api.markDraftDealsSent(ids);
+      const succeeded = new Set(results.filter(r => r.ok).map(r => r.id));
+      setLastBatch(undo ? rows.filter(row => !succeeded.has(row.id)) : rows.filter(row => succeeded.has(row.id)));
+      setReport(results.filter(r => !r.ok).map(r =>
+        (rows.find(row => row.id === r.id)?.name || r.id) + ": " + (r.error || "Could not update draft")
+      ).join("\n"));
+      setSending(null);
+      if (undo) { setView("all"); setSearch(""); }
+      await load();
+    } catch (e) { toast(String(e), "error"); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div>
+      <PageActions>
+        <Button disabled={loading || busy} onClick={load}>Refresh</Button>
+        {canEdit && <Button variant="ink" icon={<Plus size={14} />} onClick={() => setEditing("new")}>New draft</Button>}
+      </PageActions>
+      {error && <p role="alert" className="text-danger-ink mb-3">Could not load drafts. {error}</p>}
+      {report && <p role="alert" className="text-danger-ink whitespace-pre-wrap mb-3">{report}</p>}
+
+      <p className="text-[13px] text-muted mb-4">Drafts stay here until you mark them sent on WhatsApp or move them to Not for blast.</p>
+      <div className="flex flex-wrap gap-3 items-center justify-between mb-4">
+
+      <Tabs label="Drafts" value={view} onChange={(id) => { setView(id); setPicked(new Set()); }} tabs={[
+        { id: "all", label: "All drafts", count: counts.all },
+        { id: "ready", label: "Ready to send", count: counts.ready },
+        { id: "missing", label: "Missing information", count: counts.missing },
+        { id: "dropped", label: "Dropped", count: counts.dropped },
+      ]} />
+
+        <label className="ui-search flex-1 min-w-0 basis-[265px] max-w-[360px]">
+          <Search size={14} />
+          <input value={search} onChange={(e) => { setSearch(e.target.value); setPicked(new Set()); }} placeholder="Search product, supplier or contact" aria-label="Search drafts" />
+          {search && <button onClick={() => { setSearch(""); setPicked(new Set()); }} className="text-faint hover:text-ink-2 transition-colors" title="Clear search"><X size={14} /></button>}
+        </label>
+      </div>
+
+      {lastBatch.length > 0 && (
+        <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-ink mb-3">
+          {lastBatch.length === 1 ? "1 deal" : lastBatch.length + " deals"} moved to Live inventory.
+          <button className="ui-link" disabled={busy} onClick={() => batch(lastBatch, true)}><RotateCcw size={13} /> Undo</button>
+        </div>
+      )}
+      <div className="min-w-0 border-y border-line" style={{ containerType: "inline-size" }}>
+        <style>{`
+          .draft-line { grid-template-columns: 18px minmax(220px,1.8fr) 154px 64px 112px 118px minmax(145px,1fr) 14px; }
+          .draft-line > * { min-width: 0; }
+          .draft-line > :is(:nth-child(4),:nth-child(5),:nth-child(6)) { text-align: right; }
+          .draft-line > :nth-child(7) { padding-left: 8px; }
+          .draft-line .draft-units, .draft-line .draft-label { display:none; }
+          .draft-line:not(.draft-head) > :nth-child(3):has(> :nth-child(2)) { margin-top:-4px; }
+          @container (max-width: 995px) {
+            .draft-line { grid-template-columns: 18px minmax(195px,1.6fr) 145px 105px 108px minmax(132px,1fr) 14px; }
+            .draft-line > :nth-child(4) { display:none; }
+            .draft-line .draft-units { display:inline; }
+          }
+          @container (max-width: 845px) {
+            .draft-line { grid-template-columns: 18px 1fr 145px 100px 108px 14px; row-gap: 6px; }
+            .draft-line > :nth-child(7) { grid-column: 2 / -1; grid-row: 2; padding-left:56px; }
+            .draft-line > :nth-child(7) div { display:inline; white-space:normal; overflow-wrap:anywhere; }
+            .draft-line > :nth-child(7) div + div::before { content:" · "; }
+            .draft-head > :nth-child(7) { display:none; }
+          }
+          @container (max-width: 660px) {
+            .draft-line { grid-template-columns: 17px 1fr 1fr; padding:14px 6px; gap:10px; }
+            .draft-line > :nth-child(2), .draft-line > :nth-child(3), .draft-line > :nth-child(7) { grid-column:2 / -1; padding:0; }
+            .draft-line > :nth-child(3) { margin-left:-9px; }
+            .draft-line > :nth-child(7) { grid-row:4; }
+            .draft-line > :nth-child(5) { grid-column:2; }
+            .draft-line > :is(:nth-child(5),:nth-child(6)) { text-align:left; }
+            .draft-line .draft-label { display:block; }
+            .draft-line .truncate { white-space:normal; overflow-wrap:anywhere; }
+            .draft-line > :last-child, .draft-head > :nth-child(n+3) { display:none; }
+          }
+          @container (max-width: 320px) {
+            .draft-line:not(.draft-head) > :nth-child(2) { flex-wrap:wrap; gap:6px; }
+            .draft-line > :nth-child(5), .draft-line > :nth-child(6) { grid-column:2 / -1; }
+            .draft-line > :nth-child(7) { grid-row:5; }
+          }
+        `}</style>
+        {pickedRows.length > 0 && (
+          <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-t-xl bg-surface-2 border-b border-line">
+            <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked aria-label="Untick every draft" onChange={() => setPicked(new Set())} />
+            <span className="text-[14px] font-medium text-ink ml-1.5 tabular-nums">{pickedRows.length} selected</span>
+            {pickedRows.length < sendable.length && <button onClick={() => setPicked(new Set(sendable.map((d) => d.id)))} className="ui-link ml-1">Select all {sendable.length} ready</button>}
+            <div className="flex-1" />
+            <button disabled={busy || loading || !!error} onClick={() => setSending(pickedRows)} className="ui-btn ui-btn-sm ui-btn-ink"><MessageCircle size={12} /> Send to WhatsApp</button>
+          </div>
+        )}
+        {shown.length > 0 && (
+          <div>
+              {pickedRows.length === 0 && (
+                <div className={`${COLS} draft-head h-11 rounded-t-xl bg-surface-2 border-b border-line text-[12.5px] font-medium text-muted`}>
+                  <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={false} disabled={!canEdit || !sendable.length} aria-label="Tick every ready draft" onChange={() => setPicked(new Set(sendable.map((d) => d.id)))} />
+                  <span>Deal</span><span className="pl-[9px]">Status</span><span>Units</span><span>Supplier cost</span><span>Your price</span><span>Supplier contact</span><span />
+                </div>
+              )}
+              {shown.map((d) => {
+                const gaps = missing(d);
+                const meta = [d.category, d.location || d.created].filter(Boolean).join(" · ");
+                return (
+                  <div key={d.id} onClick={() => setEditing(d)} title="Open draft"
+                    className={`${COLS} min-h-[74px] py-3 border-b border-line last:border-b-0 last:rounded-b-xl cursor-pointer transition-colors duration-[130ms] ${picked.has(d.id) ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+                    <label onClick={(e) => e.stopPropagation()} className="-m-2.5 p-2.5 grid place-items-center cursor-pointer"
+                      title={ready(d) ? "Select" : d.state === "dropped" ? "Dropped" : gaps.length ? "Fill in what is missing first" : "Not for blast, so it is not sent on WhatsApp"}>
+                      <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer disabled:cursor-not-allowed" disabled={!canEdit || !ready(d)} checked={picked.has(d.id) && ready(d)} onChange={() => toggle(d.id)} aria-label={`Select ${d.name}`} />
+                    </label>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-lg bg-surface-3 flex items-center justify-center overflow-hidden flex-shrink-0">
+                        {d.photos[0] ? <img src={d.photos[0]} alt="" className="w-full h-full object-cover" /> : <Package size={18} className="text-faint" />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-nowrap overflow-hidden">
+                          <span className="text-[14px] font-semibold truncate text-ink">{d.name}</span>
+                          {d.files.length > 0 && <span title="Manifest attached" className="flex-shrink-0 text-muted"><FileText size={12} /></span>}
+                        </div>
+                        <p className="text-[12px] text-muted truncate" title={meta}><span className="draft-units">{d.quantity ? d.quantity.toLocaleString("en-US") + " units · " : ""}</span>{meta}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-start gap-0.5 min-w-0">
+                      <DraftStatus draft={d} />
+                      {d.state === "open" && gaps.length > 0 && <span className="text-[12px] text-muted pl-[9px]">Needs {gaps.join(", ")}</span>}
+                      {d.state === "open" && !gaps.length && !d.can_blast && <span className="text-[12px] text-muted pl-[9px]">Move to Not for blast</span>}
+                    </div>
+                    <div className="text-[13px] text-ink tabular-nums truncate">{d.quantity ? d.quantity.toLocaleString("en-US") : <span className="text-muted">Not given</span>}</div>
+                    <div className="min-w-0">
+                      <span className="draft-label text-xs text-muted">Supplier cost</span>{unitCost(d) ? <>
+                        <div className="text-[13px] text-ink tabular-nums truncate">{money(unitCost(d))} <span className="text-[11px] text-muted">/unit</span></div>
+                        <div className="text-[12px] text-muted tabular-nums truncate">{money(d.supplier_total)} total</div>
+                      </> : <span className="text-[13px] text-muted">Not given</span>}
+                    </div>
+                    <div className="min-w-0">
+                      <span className="draft-label text-xs text-muted">Your price</span>{ask(d) ? <>
+                        <div className="text-[14px] font-semibold text-ink tabular-nums truncate">{money(ask(d))} <span className="text-[11px] font-normal text-muted">/unit</span></div>
+                        <div className="text-[12px] text-muted tabular-nums truncate">{d.markup_kind === "percent" ? `${d.markup_value}% on cost` : `${money(d.markup_value)} per unit`}</div>
+                      </> : <span className="text-[13px] text-muted">Not priced</span>}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13px] text-ink truncate">{d.supplier_name || <span className="text-muted">No supplier</span>}</div>
+                      <div className="text-[12px] text-muted truncate" title={[d.contact_name, d.contact_role, d.contact_phone, d.contact_email].filter(Boolean).join(" · ")}>{d.contact_name || d.contact_phone || d.contact_email || "No contact yet"}</div>
+                    </div>
+                    <ChevronRight size={14} className="text-faint" />
+                  </div>
+                );
+              })}
+          </div>
+        )}
+        {loading && <p className="py-5 text-sm text-muted">Loading drafts…</p>}
+        {!loading && !error && shown.length === 0 && (
+          <div className="flex flex-col items-center text-center py-16">
+            <Package size={20} className="text-muted mb-3" />
+            <p className="text-[15px] font-medium text-ink mb-1">{open.length ? "No drafts match" : "No drafts waiting"}</p>
+            <p className="text-[13px] text-muted max-w-xs">{open.length ? "Try a different tab or clear your search." : "A deal that comes in by upload lands here. You can also add one yourself."}</p>
+            {canEdit && !open.length && <Button className="mt-4" variant="ink" icon={<Plus size={14} />} onClick={() => setEditing("new")}>New draft</Button>}
+          </div>
+        )}
+      </div>
+
+      {editing && <DraftForm initial={editing === "new" ? null : editing} canEdit={canEdit}
+        onClose={() => setEditing(null)}
+        onDone={() => { setEditing(null); setView("all"); setSearch(""); setReport(""); void load(); }} />}
+      {sending && <SendView rows={sending} busy={busy} onClose={() => setSending(null)} onSent={() => batch(sending, false)} />}
+    </div>
+  );
+}
+
+function DraftForm({ initial, canEdit, onClose, onDone }: {
+  initial: Row | null; canEdit: boolean; onClose: () => void; onDone: () => void;
+}) {
+  const [d, setD] = useState<Draft>(() => {
+    if (!initial) return formDraft();
+    const { record, ...fields } = initial;
+    return fields;
+  });
+  const [over, setOver] = useState(false);
+  const close = () => { if (savedFields.current !== initial) onDone(); else onClose(); };
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [pending, setPending] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const savedFields = useRef<Draft | null>(initial);
+  const editable = canEdit && d.state === "open" && !busy;
+  useEffect(() => {
+    if (canEdit) api.listSuppliers().then(rows => setSuppliers(rows.filter(s => !s.archived)))
+      .catch(() => toast("Could not load suppliers. You can still enter a contact.", "error"));
+  }, [canEdit]);
+  const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
+  const num = (v: string) => (v === "" ? 0 : Math.max(0, Number(v) || 0));
+  const photo = (path: string) => /\.(jpe?g|png|webp)$/i.test(path);
+  const queuedPhotos = pending.filter(photo);
+  const queuedFiles = pending.filter(path => !photo(path));
+  const display = { ...d, photos: [...d.photos, ...queuedPhotos.map(path => convertFileSrc(path))] };
+  const gaps = missing(display);
+  const attach = (paths: string[]) => setPending(prev => [...new Set([...prev, ...paths])]);
+  useEffect(() => {
+    if (!editable) return;
+    let cancelled = false;
+    const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (cancelled) return;
+      setOver(payload.type === "enter" || payload.type === "over");
+      if (payload.type === "drop") attach(payload.paths);
+    });
+    return () => { cancelled = true; void listener.then(stop => stop()); };
+  }, [editable]);
+
+  const browse = async () => {
+    try {
+      const paths = await openDialog({ multiple: true, filters: [
+        { name: "Pictures and documents", extensions: ["jpg", "jpeg", "png", "webp", "csv", "pdf", "xls", "xlsx", "xlsm", "tsv", "txt"] },
+      ] });
+      if (paths) attach(paths);
+    } catch (e) { setError(String(e)); }
+  };
+  const removePending = (path: string) => setPending(prev => prev.filter(p => p !== path));
+  const match = (name: string) => suppliers.find(s => s.name.toLowerCase() === name.trim().toLowerCase());
+  const known = match(d.supplier_name);
+  const pickSupplier = (name: string) => {
+    const next = match(name);
+    const fill = (value: string, before?: string | null, after?: string | null) =>
+      value && value !== before ? value : after || "";
+    set({ supplier_name: next?.name || name, supplier_id: next?.id || "",
+      contact_name: fill(d.contact_name, known?.contact_name, next?.contact_name),
+      contact_phone: fill(d.contact_phone, known?.phone, next?.phone),
+      contact_email: fill(d.contact_email, known?.email, next?.email) });
+  };
+
+  const submit = async (action: "save" | "private" | "drop" | "reopen") => {
+    if (busy || !canEdit) return;
+    setBusy(true);
+    setError("");
+    let saved = false;
+    try {
+      if (action === "drop") await api.dropDraftDeal(d.id);
+      else if (action === "reopen") await api.reopenDraftDeal(d.id);
+      else {
+        if (!Number.isSafeInteger(d.quantity)) throw new Error("Enter a whole number of units.");
+        const { id, state: _state, photos: _photos, files: _files, created: _created, ...fields } = d;
+        fields.name = fields.name.trim();
+        const values = { ...fields, supplier_id: fields.supplier_id || known?.id || "" };
+        // A colleague may have filled in another field while this draft was open.
+        const previous = savedFields.current;
+        const body = previous ? Object.fromEntries(Object.entries(values).filter(([key, value]) =>
+          previous[key as keyof typeof values] !== value)) : values;
+        let draftId = id;
+        if (!id) draftId = (await api.createDraftDeal(body)).id;
+        else if (Object.keys(body).length) await api.updateDraftDeal(id, body);
+        saved = true;
+        // Keep the allocated ID and consume each successful upload before a retry.
+        savedFields.current = { ...d, ...values, id: draftId };
+        set({ id: draftId });
+        for (const path of pending) {
+          const image = photo(path);
+          await api.draftUpload(draftId, image ? "photo" : "file", path);
+          setD(prev => image ? { ...prev, photos: [...prev.photos, convertFileSrc(path)] }
+            : { ...prev, files: [...prev.files, filename(path)] });
+          removePending(path);
+        }
+        if (action === "private") await api.moveDraftDealPrivate(draftId);
+      }
+      toast({ save: "Draft saved", private: "Moved to Not for blast", drop: "Moved to Dropped", reopen: "Draft reopened" }[action]);
+      onDone();
+    } catch (e) {
+      setError((saved ? "Draft saved. " : "") + String(e));
+    } finally { setBusy(false); }
+  };
+  const head = "text-[12px] font-semibold text-ink";
+
+  return (
+    <div className="fixed inset-0 z-50 bg-surface flex flex-col inv-form-in">
+      <div className="border-b border-line flex-shrink-0">
+        <div className="max-w-[860px] mx-auto w-full flex justify-between items-center gap-3 px-6 py-3.5">
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2 flex-wrap">
+              <h3 className="text-[15px] font-semibold text-ink">{initial ? "Draft deal" : "New draft"}</h3>
+              <DraftStatus draft={display} />
+            </div>
+            <p className="text-[11.5px] text-muted mt-0.5">
+              {gaps.length ? `Only a name is needed to save. Still needed: ${gaps.join(", ")}.` : d.can_blast ? "It has what it needs. Tick it in the list and send it to WhatsApp." : "It has what it needs. Move it to Not for blast when you are done."}
+            </p>
+          </div>
+          <button disabled={busy} onClick={close} className="w-8 h-8 flex items-center justify-center rounded-lg text-muted hover:text-ink-2 hover:bg-surface-2 transition-colors flex-shrink-0"><X size={16} /></button>
+        </div>
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        <fieldset disabled={!editable} className="max-w-[860px] min-w-0 mx-auto px-6 py-6 space-y-6">
+          <div className="space-y-3">
+            <div><label className={lbl}>Name</label><input className={inp} value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Insulated water bottles, 24 oz" autoFocus={!initial} /></div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div><label className={lbl}>Category</label><input className={inp} value={d.category} onChange={(e) => set({ category: e.target.value })} /></div>
+              <div><label className={lbl}>Units</label><input className={inp} type="number" min={0} value={d.quantity || ""} onChange={(e) => set({ quantity: num(e.target.value) })} /></div>
+              <div><label className={lbl}>Location</label><input className={inp} value={d.location} onChange={(e) => set({ location: e.target.value })} placeholder="City, state" /></div>
+            </div>
+            <div><label className={lbl}>Description <span className="font-normal text-muted">(optional)</span></label><input className={inp} value={d.description} onChange={(e) => set({ description: e.target.value })} /></div>
+          </div>
+
+          <div className="pt-5 border-t border-line-2 space-y-3">
+            <div className={head}>Pictures and manifest</div>
+            {editable && <button type="button" onClick={browse}
+              className={`w-full flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line-3 py-6 transition-colors ${over ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+              <Upload size={16} className="text-muted" />
+              <span className="text-[13px] text-ink-2">Drop pictures or files here, or browse</span>
+            </button>}
+            {(pending.length > 0 || d.photos.length > 0 || d.files.length > 0) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {display.photos.map((p, i) => (
+                  <div key={i} className="relative w-16 h-16 rounded-lg overflow-hidden bg-surface-3">
+                    <img src={p} alt="" className="w-full h-full object-cover" />
+                    {i >= d.photos.length && <button onClick={() => removePending(queuedPhotos[i - d.photos.length])} title="Remove picture" className="absolute top-1 right-1 rounded bg-surface p-1"><X size={12} /></button>}
+                  </div>
+                ))}
+                {queuedFiles.map(path => <button key={path} className="ui-btn ui-btn-sm break-all" onClick={() => removePending(path)}>{filename(path)} <X size={12} /></button>)}
+                {d.files.map((f, i) => <span key={i} className="inline-flex max-w-full break-all items-center gap-1.5 min-h-8 px-2.5 rounded-lg border border-line text-[12.5px] text-ink-2"><FileText size={12} /> {f}</span>)}
+              </div>
+            )}
+          </div>
+
+          <div className="pt-5 border-t border-line-2 space-y-3">
+            <div className={head}>Price</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div><label className={lbl}>Supplier total</label><input className={inp} type="number" min={0} step="0.01" value={d.supplier_total || ""} onChange={(e) => set({ supplier_total: num(e.target.value) })} placeholder="$" /></div>
+              <div>
+                <label className={lbl}>Your markup</label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button className={`ui-opt ${d.markup_kind === "per_unit" ? "on" : ""}`} onClick={() => set({ markup_kind: "per_unit" })}>Dollars a unit</button>
+                  <button className={`ui-opt ${d.markup_kind === "percent" ? "on" : ""}`} onClick={() => set({ markup_kind: "percent" })}>Percent</button>
+                </div>
+              </div>
+              <div><label className={lbl}>{d.markup_kind === "percent" ? "Percent on cost" : "Added to each unit"}</label><input className={inp} type="number" min={0} step="0.01" value={d.markup_value || ""} onChange={(e) => set({ markup_value: num(e.target.value) })} placeholder={d.markup_kind === "percent" ? "%" : "$"} /></div>
+            </div>
+            <div className="flex flex-wrap gap-x-8 gap-y-1 text-[13px] tabular-nums">
+              <span className="text-muted">Cost a unit <span className="text-ink">{unitCost(d) ? money(unitCost(d)) : "not known yet"}</span></span>
+              <span className="text-muted">Your price a unit <span className="text-ink font-semibold">{ask(d) ? money(ask(d)) : "not known yet"}</span></span>
+              {ask(d) > 0 && <span className="text-muted">You make <span className="text-ink">{money((ask(d) - unitCost(d)) * d.quantity)}</span> if it all sells</span>}
+            </div>
+          </div>
+
+          <div className="pt-5 border-t border-line-2 space-y-3">
+            <div className={head}>Supplier and who to call</div>
+            <div>
+              <label className={lbl}>Supplier</label>
+              <input className={inp} list="r810-suppliers" value={d.supplier_name} onChange={(e) => pickSupplier(e.target.value)} placeholder="Select a supplier or enter a name" />
+              <datalist id="r810-suppliers">{suppliers.map((s) => <option key={s.id} value={s.name} />)}</datalist>
+              {d.supplier_name.trim() && !known && <p className="text-[11.5px] text-muted mt-1">Not in Suppliers yet. It is added by itself when this deal moves to inventory.</p>}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label className={lbl}>Contact name</label><input className={inp} value={d.contact_name} onChange={(e) => set({ contact_name: e.target.value })} /></div>
+              <div><label className={lbl}>Role <span className="font-normal text-muted">(3PL, broker, owner)</span></label><input className={inp} value={d.contact_role} onChange={(e) => set({ contact_role: e.target.value })} /></div>
+              <div><label className={lbl}>Phone</label><input className={inp} value={d.contact_phone} onChange={(e) => set({ contact_phone: e.target.value })} /></div>
+              <div><label className={lbl}>Email</label><input className={inp} value={d.contact_email} onChange={(e) => set({ contact_email: e.target.value })} /></div>
+            </div>
+          </div>
+
+          <div className="pt-5 border-t border-line-2 space-y-3">
+            <div className={head}>Can it be blasted?</div>
+            <div className="flex flex-wrap gap-1.5">
+              <button className={`ui-opt ${d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: true })}>Yes, send it out</button>
+              <button className={`ui-opt ${!d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: false })}>No, keep it private</button>
+            </div>
+            {!d.can_blast && (
+              <div>
+                <label className={lbl}>Why</label>
+                <input className={inp} value={d.no_blast_reason} onChange={(e) => set({ no_blast_reason: e.target.value })} placeholder="e.g. Supplier asked us not to post it" />
+                <p className="text-[11.5px] text-muted mt-1">It will not go on WhatsApp, the newsletter, Facebook or the storefront. It is kept under Not for blast in Live inventory.</p>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-5 border-t border-line-2 space-y-3">
+            <div className={head}>Notes <span className="font-normal text-muted">(only your team sees these)</span></div>
+            <textarea className="w-full border border-line px-3 py-2.5 rounded-lg text-[13px] focus:outline-none focus:border-ink transition-colors resize-none" rows={3} value={d.notes} onChange={(e) => set({ notes: e.target.value })} />
+          </div>
+        </fieldset>
+      </div>
+      <div className="border-t border-line flex-shrink-0">
+        <div className="max-w-[860px] mx-auto w-full flex flex-wrap justify-end items-center gap-2 px-6 py-3.5">
+          {error && <p role="alert" className="w-full break-words text-sm text-danger-ink">{error}</p>}
+          {canEdit && d.id && d.state === "open" && <button disabled={busy} onClick={() => submit("drop")} className="ui-link muted mr-auto">Drop this draft</button>}
+          {canEdit && d.state === "dropped" && <button disabled={busy} onClick={() => submit("reopen")} className="ui-link mr-auto"><RotateCcw size={13} /> Reopen</button>}
+          <button disabled={busy} onClick={close} className="ui-btn">Close</button>
+          {canEdit && d.state === "open" && <>
+            {!d.can_blast && !gaps.length && <button disabled={busy || !d.name.trim()} onClick={() => submit("private")} className="ui-btn">Move to Not for blast</button>}
+            <button onClick={() => submit("save")} disabled={busy || !d.name.trim()} className="ui-btn ui-btn-ink">Save draft</button>
+          </>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SendView({ rows, busy, onClose, onSent }: {
+  rows: Row[]; busy: boolean; onClose: () => void; onSent: () => void;
+}) {
+  const [messages, setMessages] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    Promise.all(rows.map(row => api.generateWhatsappMessageForDrafts([row.record.lot])))
+      .then(texts => {
+        if (!active) return;
+        if (texts.some(text => !text.trim())) setError("One or more drafts have no message. Refresh the list and check them again.");
+        else setMessages(texts);
+      })
+      .catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [rows]);
+  const [copied, setCopied] = useState<Set<string>>(new Set());
+  const copy = async (d: Row, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(prev => new Set(prev).add(d.id));
+    } catch { toast("Select the message and copy it manually.", "error"); }
+  };
+  return (
+    <div className="fixed inset-0 z-50 bg-surface flex flex-col inv-form-in">
+      <div className="border-b border-line flex-shrink-0">
+        <div className="max-w-[860px] mx-auto w-full flex justify-between items-center gap-3 px-6 py-3.5">
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold text-ink">Send {rows.length} deal{rows.length === 1 ? "" : "s"} to WhatsApp</h3>
+            <p className="text-[11.5px] text-muted mt-0.5">Share each picture and message in WhatsApp. Mark sent only after sending the entire batch.</p>
+          </div>
+          <button disabled={busy} onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-lg text-muted hover:text-ink-2 hover:bg-surface-2 transition-colors flex-shrink-0"><X size={16} /></button>
+        </div>
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-[860px] mx-auto px-6 py-2">
+          {error && <p className="text-danger-ink py-3" role="alert">{error}</p>}
+          {!error && !messages.length && <p className="py-3 text-muted">Preparing messages…</p>}
+          {rows.map((d, i) => (
+            <div key={d.id} className="py-5 border-b border-line-2 last:border-b-0">
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <span className="text-[13px] text-muted tabular-nums">{i + 1} of {rows.length}</span>
+                <span className="text-[14px] font-semibold text-ink min-w-0 basis-40 flex-1">{d.name}</span>
+                {copied.has(d.id) && <StatusPill tone="success">Text copied</StatusPill>}
+                <button disabled={!messages[i]} onClick={() => copy(d, messages[i])} className="ui-btn ui-btn-sm">{copied.has(d.id) ? <Check size={12} /> : <Copy size={12} />} Copy text</button>
+              </div>
+              <div className="flex flex-wrap gap-2 mb-3">
+                {d.photos.map((p, j) => <img key={j} src={p} alt="" className="w-24 h-24 rounded-lg object-cover bg-surface-3" />)}
+              </div>
+              <pre className="whitespace-pre-wrap font-[inherit] text-[13px] leading-relaxed text-ink bg-surface-2 rounded-lg px-3.5 py-3">{messages[i]}</pre>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="border-t border-line flex-shrink-0">
+        <div className="max-w-[860px] mx-auto w-full flex flex-wrap justify-end items-center gap-2 px-6 py-3.5">
+          <span className="text-[12.5px] text-muted mr-auto min-w-0 basis-40 flex-1">Mark sent moves {rows.length === 1 ? "this deal" : `these ${rows.length} deals`} to Live inventory, ticked as sent on WhatsApp.</span>
+          <button disabled={busy} onClick={onClose} className="px-4 h-9 text-[13px] text-ink-2 border border-line rounded-lg hover:bg-surface-2 transition-colors">Not yet</button>
+          <button disabled={busy || !messages.length} onClick={onSent} className="bg-accent hover:bg-accent-hover text-on-accent px-5 h-9 rounded-lg text-[13px] font-medium transition-colors">Mark sent</button>
+        </div>
+      </div>
+    </div>
+  );
+}

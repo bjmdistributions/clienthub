@@ -16,6 +16,7 @@ import EmailView from "./components/EmailView";
 import DealFlowView from "./components/DealFlowView";
 import SuppliersView from "./components/SuppliersView";
 import InventoryView from "./components/InventoryView";
+import DraftDealsView from "./components/DraftDealsView";
 import ManifestView from "./components/ManifestView";
 import LotEngineView from "./components/LotEngineView";
 import ShowPackingView from "./components/ShowPackingView";
@@ -936,6 +937,7 @@ export default function App() {
     : id === "portals" ? canViewTab(me, "clients" as any) // R-290: rides client access, like Tiers
     : id === "manifest" ? canViewTab(me, "inventory" as any) // analyzer rides inventory access
     : id === "lotengine" ? canViewTab(me, "inventory" as any) // so does the lot engine
+    : id === "draftdeals" ? canViewTab(me, "inventory" as any) // R-810: draft deals ride inventory access
     : id === "warehouse" ? canViewTab(me, "inventory" as any) // and the warehouse (R-326)
     : id === "coldcalls" ? canViewTab(me, "suppliers" as any) // R-546: sourcing suppliers, the bar /api/outreach asks for
     : id === "renewals" ? isAdmin(me) // R-466: the stale-listing requests are read for admins only, here and on the bell
@@ -1167,6 +1169,7 @@ export default function App() {
         {t === "bols"       && <BolsView me={me} />}
         {t === "suppliers"  && <SuppliersView />}
         {t === "inventory"  && <InventoryView />}
+        {t === "draftdeals" && <DraftDealsView canEdit={can(me, "inventory:edit")} />}
         {t === "warehouse"  && <WarehouseView />}
         {t === "renewals"   && <RenewalsView />}
         {t === "coldcalls"  && <ColdCallsView />}
