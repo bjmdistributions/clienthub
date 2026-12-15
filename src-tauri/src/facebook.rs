@@ -517,7 +517,7 @@ mod r810_tests {
         let mixed = format_whatsapp_lots(&conn, &[normal, private_lot.clone()]).unwrap();
         assert!(mixed.contains("*Nike Shoes*"));
         assert!(!mixed.contains("*Secret Brand*"));
-        assert!(mixed.contains("Skipped (Not for blast): Secret Brand (keep private)"));
+        assert!(!mixed.contains("Skipped") && !mixed.contains("keep private"), "a private lot is never named in text sent to buyers: {mixed}");
 
         let only_private = format_whatsapp_lots(&conn, &[private_lot]).unwrap_err();
         assert!(only_private.contains("Secret Brand"));
