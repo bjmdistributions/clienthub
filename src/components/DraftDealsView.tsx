@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
+import { COPY_FAILED, copyText } from "../lib/clipboard";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, type DraftDeal, type Supplier } from "../lib/api";
-import { Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw } from "lucide-react";
+import { api, type DraftDeal, type DraftFeedSettings, type Supplier } from "../lib/api";
+import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw } from "lucide-react";
 import { Button, PageActions, Tabs } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
@@ -63,7 +65,8 @@ function DraftStatus({ draft }: { draft: Draft }) {
 const inp = "border border-line px-3 h-9 rounded-lg text-[13px] w-full focus:outline-none focus:border-ink transition-colors";
 const lbl = "block text-[12.5px] font-medium text-ink-2 mb-1";
 
-export default function DraftDealsView({ canEdit }: { canEdit: boolean }) {
+export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean; isAdmin: boolean }) {
+  const [uploadKey, setUploadKey] = useState(false);
   const [drafts, setDrafts] = useState<Row[]>([]);
   const [view, setView] = useState("all");
   const [search, setSearch] = useState("");
@@ -131,6 +134,7 @@ export default function DraftDealsView({ canEdit }: { canEdit: boolean }) {
     <div>
       <PageActions>
         <Button disabled={loading || busy} onClick={load}>Refresh</Button>
+        {isAdmin && <Button icon={<KeyRound size={14} />} onClick={() => setUploadKey(true)}>Upload key</Button>}
         {canEdit && <Button variant="ink" icon={<Plus size={14} />} onClick={() => setEditing("new")}>New draft</Button>}
       </PageActions>
       {error && <p role="alert" className="text-danger-ink mb-3">Could not load drafts. {error}</p>}
@@ -274,6 +278,7 @@ export default function DraftDealsView({ canEdit }: { canEdit: boolean }) {
         )}
       </div>
 
+      {isAdmin && uploadKey && <UploadKey onClose={() => setUploadKey(false)} />}
       {editing && <DraftForm initial={editing === "new" ? null : editing} canEdit={canEdit}
         onClose={() => setEditing(null)}
         onDone={() => { setEditing(null); setView("all"); setSearch(""); setReport(""); void load(); }} />}
@@ -505,6 +510,171 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
   );
 }
 
+function UploadKey({ onClose }: { onClose: () => void }) {
+  const [settings, setSettings] = useState<Pick<DraftFeedSettings, "address" | "on"> | null>(null);
+  const [fresh, setFresh] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const run = async (action: "load" | "key" | "off" | "template") => {
+    if (busy) return;
+    if (action === "key" && settings?.on && !confirm("Replace the upload key? The current key will stop working immediately.")) return;
+    if (action === "off" && !confirm("Turn off draft uploads? Uploads will be refused until you make a new key.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (action === "template") {
+        const csv = await api.draftFeedTemplate();
+        const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "draft-deals.csv";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+      const result = action === "key" ? await api.draftFeedKey()
+        : action === "off" ? await api.draftFeedOff() : await api.draftFeedSettings();
+      setSettings({ address: result.address || settings?.address, on: result.on });
+      setFresh(action === "key" ? result.key || "" : "");
+      if (action === "key" && !result.key) setError("No key was returned. Make a new key to try again.");
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => { void run("load"); }, []);
+
+  const copy = async (text: string, label: string) => {
+    if (await copyText(text)) toast(label + " copied");
+    else toast(COPY_FAILED, "error");
+  };
+  return (
+    <div className="fixed inset-0 z-50 bg-surface overflow-y-auto">
+      <div className="max-w-[680px] mx-auto px-5 py-6">
+        <button className="flex items-center gap-2 text-[13px] text-muted hover:text-ink" disabled={busy} onClick={onClose}>
+          <ArrowLeft size={15} /> Back to Draft deals
+        </button>
+        <div className="flex items-center gap-3 mt-6 mb-2">
+          <h2 className="text-xl font-semibold">Upload key</h2>
+          {settings && <StatusPill tone={settings.on ? "success" : "neutral"}>{settings.on ? "On" : "Off"}</StatusPill>}
+        </div>
+        <p className="text-[13px] text-muted mb-5">Use this address and key to upload a filled CSV to Draft deals. Uploaded deals stay off the storefront.</p>
+        {error && <p role="alert" className="text-[13px] text-danger-ink py-3 break-words">{error}</p>}
+        {!settings && (busy ? <p className="text-sm text-muted">Loading upload settings…</p>
+          : <button className="ui-btn" onClick={() => run("load")}>Retry</button>)}
+        {settings && <>
+          <section className="border-t border-line py-5">
+            <h3 className="text-sm font-semibold">Upload address</h3>
+            <div className="flex flex-wrap items-center gap-3 mt-2">
+              <code className="select-all text-[13px] break-all basis-60 flex-1">{settings.address}</code>
+              <button className="ui-btn ui-btn-sm" disabled={!settings.address} onClick={() => copy(settings.address!, "Address")}><Copy size={13} /> Copy address</button>
+            </div>
+          </section>
+          <section className="border-t border-line py-5">
+            {fresh ? <>
+              <h3 className="text-sm font-semibold">Save your new key now</h3>
+              <p className="text-[13px] text-muted mt-1">You won’t see it again after you hide it or leave this screen.</p>
+              <code className="block select-all break-all text-[13px] mt-3">{fresh}</code>
+              <div className="flex flex-wrap gap-2 mt-4">
+                <button className="ui-btn ui-btn-ink" onClick={() => copy(fresh, "Key")}><Copy size={13} /> Copy key</button>
+                <button className="ui-btn" onClick={() => setFresh("")}>Hide key</button>
+              </div>
+            </> : <>
+              <h3 className="text-sm font-semibold">{settings.on ? "Replace or disable the key" : "Enable draft uploads"}</h3>
+              <p className="text-[13px] text-muted mt-1">{settings.on ? "Making a new key immediately invalidates the current one." : "Make a key to accept uploads at this address."}</p>
+              <div className="flex flex-wrap gap-2 mt-4">
+                <button className="ui-btn ui-btn-ink" disabled={busy} onClick={() => run("key")}><KeyRound size={14} /> Make a new key</button>
+                {settings.on && <button className="ui-btn ui-btn-danger" disabled={busy} onClick={() => run("off")}>Turn off</button>}
+              </div>
+            </>}
+          </section>
+          <section className="border-t border-line py-5">
+            <h3 className="text-sm font-semibold">Draft deals template</h3>
+            <p className="text-[13px] text-muted mt-1 mb-3">Use one row per deal. Only the name is required.</p>
+            <button disabled={busy} className="ui-btn" onClick={() => run("template")}><Download size={14} /> Download template</button>
+          </section>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+function WhatsAppPane() {
+  const pane = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    const el = pane.current!;
+    let active = true;
+    const show = () => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      if (!active || !width || !height) return;
+      api.whatsappEmbedShow(left, top, width, height).catch(() => {
+        if (active) setOffline(true);
+      });
+    };
+    const observer = new ResizeObserver(show);
+    api.whatsappWebReachable().then(ok => {
+      if (!active) return;
+      if (!ok) { setOffline(true); return; }
+      observer.observe(el);
+      window.addEventListener("resize", show);
+    }).catch(() => { if (active) setOffline(true); });
+    return () => {
+      active = false;
+      observer.disconnect();
+      window.removeEventListener("resize", show);
+      void api.whatsappEmbedClose().catch(() => {});
+    };
+  }, [attempt]);
+
+  return (
+    <div ref={pane} className="flex-1 min-h-0 min-w-0 bg-surface-2 grid place-items-center text-center text-[13px] text-muted">
+      {offline ? <div className="p-4">
+        <p className="mb-3">Could not open WhatsApp Web.</p>
+        <button className="ui-btn" onClick={() => { setOffline(false); setAttempt(n => n + 1); }}>Retry</button>
+      </div> : <span>Opening WhatsApp Web…</span>}
+    </div>
+  );
+}
+
+function DraftPictures({ draft }: { draft: Row }) {
+  const [paths, setPaths] = useState<string[]>([]);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    // The connector returns names and paths, and two drafts may have the same name.
+    api.draftMediaFiles([draft.id]).then(({ photos }) => {
+      if (!active) return;
+      setPaths(photos.map(photo => photo.path));
+      if (!photos.length || photos.length < draft.photos.length) setError("Some pictures could not be downloaded.");
+    }).catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [draft.id, draft.photos.length, attempt]);
+
+  const drag = async (event: React.DragEvent, path: string) => {
+    event.preventDefault();
+    try { await startDrag({ item: [path], icon: path }); }
+    catch { toast("Could not start dragging this picture.", "error"); }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 mb-3">
+      {!paths.length && !error && <span className="text-xs text-muted">Preparing pictures…</span>}
+      {paths.map((path, i) => (
+        <img key={path} src={convertFileSrc(path)} draggable onDragStart={event => drag(event, path)}
+          alt={draft.name + ", picture " + (i + 1)} title="Drag into the WhatsApp chat"
+          className="w-20 h-20 rounded-lg object-cover bg-surface-3 cursor-grab active:cursor-grabbing" />
+      ))}
+      {error && <div role="alert" className="basis-full text-xs text-danger-ink break-words">
+        {error} <button className="ui-link" onClick={() => { setError(""); setAttempt(n => n + 1); }}>Retry</button>
+      </div>}
+    </div>
+  );
+}
+
 function SendView({ rows, busy, onClose, onSent }: {
   rows: Row[]; busy: boolean; onClose: () => void; onSent: () => void;
 }) {
@@ -523,49 +693,46 @@ function SendView({ rows, busy, onClose, onSent }: {
   }, [rows]);
   const [copied, setCopied] = useState<Set<string>>(new Set());
   const copy = async (d: Row, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(prev => new Set(prev).add(d.id));
-    } catch { toast("Select the message and copy it manually.", "error"); }
+    if (await copyText(text)) setCopied(prev => new Set(prev).add(d.id));
+    else toast(COPY_FAILED, "error");
   };
   return (
-    <div className="fixed inset-0 z-50 bg-surface flex flex-col inv-form-in">
-      <div className="border-b border-line flex-shrink-0">
-        <div className="max-w-[860px] mx-auto w-full flex justify-between items-center gap-3 px-6 py-3.5">
-          <div className="min-w-0">
-            <h3 className="text-[15px] font-semibold text-ink">Send {rows.length} deal{rows.length === 1 ? "" : "s"} to WhatsApp</h3>
-            <p className="text-[11.5px] text-muted mt-0.5">Share each picture and message in WhatsApp. Mark sent only after sending the entire batch.</p>
-          </div>
-          <button disabled={busy} onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-lg text-muted hover:text-ink-2 hover:bg-surface-2 transition-colors flex-shrink-0"><X size={16} /></button>
-        </div>
-      </div>
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-[860px] mx-auto px-6 py-2">
+    <div className="fixed inset-0 z-50 bg-surface flex flex-col">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-line">
+        <button disabled={busy} onClick={onClose} className="flex items-center gap-2 text-[13px] text-muted hover:text-ink">
+          <ArrowLeft size={15} /> Back to Draft deals
+        </button>
+        <h3 className="text-sm font-semibold">Send to WhatsApp</h3>
+        <span className="text-[13px] text-muted">{rows.length} {rows.length === 1 ? "deal" : "deals"}</span>
+      </header>
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        <div className="min-h-0 min-w-0 basis-1/2 md:basis-[min(440px,42%)] overflow-y-auto border-b md:border-b-0 md:border-r border-line px-5">
+          <p className="text-[13px] text-muted pt-4">Drag each picture into the chat, then copy and paste the message.</p>
           {error && <p className="text-danger-ink py-3" role="alert">{error}</p>}
           {!error && !messages.length && <p className="py-3 text-muted">Preparing messages…</p>}
           {rows.map((d, i) => (
-            <div key={d.id} className="py-5 border-b border-line-2 last:border-b-0">
-              <div className="flex flex-wrap items-center gap-2 mb-3">
+            <section key={d.id} className="py-5 border-b border-line last:border-b-0">
+              <div className="flex flex-wrap items-baseline gap-2 mb-3">
                 <span className="text-[13px] text-muted tabular-nums">{i + 1} of {rows.length}</span>
-                <span className="text-[14px] font-semibold text-ink min-w-0 basis-40 flex-1">{d.name}</span>
-                {copied.has(d.id) && <StatusPill tone="success">Text copied</StatusPill>}
-                <button disabled={!messages[i]} onClick={() => copy(d, messages[i])} className="ui-btn ui-btn-sm">{copied.has(d.id) ? <Check size={12} /> : <Copy size={12} />} Copy text</button>
+                <h4 className="text-sm font-semibold text-ink break-words min-w-0 flex-1">{d.name}</h4>
               </div>
-              <div className="flex flex-wrap gap-2 mb-3">
-                {d.photos.map((p, j) => <img key={j} src={p} alt="" className="w-24 h-24 rounded-lg object-cover bg-surface-3" />)}
-              </div>
-              <pre className="whitespace-pre-wrap font-[inherit] text-[13px] leading-relaxed text-ink bg-surface-2 rounded-lg px-3.5 py-3">{messages[i]}</pre>
-            </div>
+              <DraftPictures draft={d} />
+              {messages[i] && <>
+                <pre className="whitespace-pre-wrap break-words font-[inherit] text-[13px] leading-relaxed text-ink select-text">{messages[i]}</pre>
+                <button onClick={() => copy(d, messages[i])} className="ui-btn ui-btn-sm mt-3">
+                  {copied.has(d.id) ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy text</>}
+                </button>
+              </>}
+            </section>
           ))}
         </div>
+        <WhatsAppPane />
       </div>
-      <div className="border-t border-line flex-shrink-0">
-        <div className="max-w-[860px] mx-auto w-full flex flex-wrap justify-end items-center gap-2 px-6 py-3.5">
-          <span className="text-[12.5px] text-muted mr-auto min-w-0 basis-40 flex-1">Mark sent moves {rows.length === 1 ? "this deal" : `these ${rows.length} deals`} to Live inventory, ticked as sent on WhatsApp.</span>
-          <button disabled={busy} onClick={onClose} className="px-4 h-9 text-[13px] text-ink-2 border border-line rounded-lg hover:bg-surface-2 transition-colors">Not yet</button>
-          <button disabled={busy || !messages.length} onClick={onSent} className="bg-accent hover:bg-accent-hover text-on-accent px-5 h-9 rounded-lg text-[13px] font-medium transition-colors">Mark sent</button>
-        </div>
-      </div>
+      <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-line px-4 py-3">
+        <span className="text-[13px] text-muted mr-auto min-w-0 basis-40 flex-1">After sending every deal in WhatsApp, mark the batch sent to move it to Live inventory.</span>
+        <button disabled={busy} onClick={onClose} className="ui-btn">Not yet</button>
+        <button disabled={busy || !messages.length} onClick={onSent} className="ui-btn ui-btn-ink">{busy ? "Saving…" : "Mark sent"}</button>
+      </footer>
     </div>
   );
 }
