@@ -24063,6 +24063,8 @@ async fn resolve_bank_declined_inner(id: String, action: String, by: String) -> 
 /// R-590: a ledger row that already is this bank payment, when the ledger holds at least as many payments of the
 /// same amount and direction on the account (by its last four digits) within 3 days as the bank does
 /// (`bank_same`, 1 unless the check counted more). Withdrawn rows do not count: the bank took them back.
+/// R-813: nor do pending rows. The bank's list is of posted transactions, and a pending row another computer's link
+/// brought in held the posted charge out and made it a question at every takeover.
 fn already_on_books(conn: &rusqlite::Connection, bank: &Map<String, Value>) -> Option<Value> {
     let g = |k: &str| bank.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let amount = bank.get("amount").and_then(|v| v.as_f64())?;
@@ -24072,8 +24074,8 @@ fn already_on_books(conn: &rusqlite::Connection, bank: &Map<String, Value>) -> O
     let sql = format!(
         "SELECT b.id, COALESCE(b.account_id,''), COALESCE(b.posted_at,''), COALESCE(b.description,'') FROM bank_txn b \
           WHERE b.direction=?1 AND ABS(b.amount-?2)<0.005 \
-            AND ABS(julianday(substr(b.posted_at,1,10)) - julianday(substr(?3,1,10))) <= 3 AND NOT ({})",
-        crate::bank_flags::retracted("b"));
+            AND ABS(julianday(substr(b.posted_at,1,10)) - julianday(substr(?3,1,10))) <= 3 AND NOT ({}) AND NOT ({})",
+        crate::bank_flags::retracted("b"), crate::bank_flags::pending("b"));
     let twins: Vec<(String, String, String, String)> = conn.prepare(&sql)
         .and_then(|mut st| st.query_map(rusqlite::params![g("direction"), amount, g("posted_at")],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map(|it| it.filter_map(|x| x.ok()).collect()))
@@ -31592,6 +31594,31 @@ mod r590_tests {
         bank.remove("bank_same");
         assert!(already_on_books(&c, &bank).is_none(), "another account is not a twin");
         c.execute("DELETE FROM bank_txn WHERE id='btpl_r590_mac'", []).unwrap();
+    }
+
+    // R-813 (Jack, 2026-12-15: "bank post are still coming in as two and i always have to tell teh system its the
+    // samwe charge"). The other computer brought the charge in while it was pending. This computer takes the account
+    // over and its check finds the posted charge missing. The pending row is not that payment on the books: the
+    // posted charge comes in, and is not asked about.
+    #[test]
+    fn a_pending_row_never_stands_in_for_the_posted_charge_the_bank_lists() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        let acct = "Sample Card \u{00b7}\u{00b7}8888";
+        let put = |id: &str, day: &str, raw: &str| c.execute(
+            "INSERT INTO bank_txn (id, account_id, posted_at, amount, direction, description, raw_json) VALUES (?1,?2,?3,42.17,'out','SAMPLE SHOP',?4)",
+            rusqlite::params![id, acct, day, raw]).unwrap();
+        put("btpl_r813_pending", "2026-12-13", r#"{"pa":"acctA","pnd":true}"#);
+        let mut bank = Map::new();
+        for (k, v) in [("account_id", json!(acct)), ("posted_at", json!("2026-12-14")),
+                       ("amount", json!(42.17)), ("direction", json!("out")), ("description", json!("SAMPLE SHOP"))] {
+            bank.insert(k.into(), v);
+        }
+        assert!(already_on_books(&c, &bank).is_none(), "only a pending row is like it: the posted charge imports");
+        // A posted row from the other computer's link is still that payment: nothing comes in twice.
+        put("btpl_r813_posted", "2026-12-14", r#"{"pa":"acctA"}"#);
+        assert_eq!(already_on_books(&c, &bank).expect("the posted row is this payment")["id"], "btpl_r813_posted");
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'btpl_r813_%'", []).unwrap();
     }
 
     // Two devices creating the flow for one invoice write the same row; asking again returns it, named.
