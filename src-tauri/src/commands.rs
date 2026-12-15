@@ -11334,11 +11334,30 @@ fn safe_draft_segment(s: &str) -> bool {
 
 /// R-810 Step 3b: proxy for the server's Draft deals routes (`/api/drafts/*`), shaped like `lot_feed`.
 /// Actions: `list`, `get`, `create`, `update`, `photos_order`, `sent`, `undo`, `private`,
-/// `drop`, `reopen`, `feed_settings`, `feed_key`, `feed_off`.
+/// `drop`, `reopen`, `feed_settings`, `feed_key`, `feed_off`, `feed_template`.
 #[tauri::command]
 pub async fn draft_deals(action: String, id: Option<String>, body: Option<Value>) -> Result<Value, String> {
     let (base, token) = inbox_server()?;
     let http = inbox_http()?;
+    if action == "feed_template" {
+        let resp = http
+            .get(format!("{base}/api/drafts/feed/template"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                    return Err(err.to_string());
+                }
+            }
+            return Err(format!("The server answered {status}."));
+        }
+        return Ok(Value::String(text));
+    }
     let need_id = || -> Result<String, String> {
         let s = id.as_deref().unwrap_or("").trim();
         if !safe_draft_segment(s) {
@@ -11438,6 +11457,128 @@ pub async fn draft_upload(id: String, kind: String, path: String) -> Result<Valu
         return Err(format!("The server answered {status}."));
     }
     Ok(v)
+}
+
+/// R-810: download each draft's pictures (and manifest files) from the server into a local cache
+/// folder under `app_data_dir()/draft_media/<id>/` and return the local paths in the exact same
+/// `LotMediaFiles` shape as `get_lot_media_files`, so they can be dragged out with `startDrag`.
+#[tauri::command]
+pub async fn draft_media_files(ids: Vec<String>) -> Result<LotMediaFiles, String> {
+    let (base, token) = inbox_server()?;
+    let http = inbox_http()?;
+    let cache_root = crate::db::app_data_dir().join("draft_media");
+    let mut photos = Vec::new();
+    let mut manifests = Vec::new();
+
+    for raw_id in &ids {
+        let id = raw_id.trim();
+        if !safe_draft_segment(id) {
+            return Err("Unknown draft".into());
+        }
+        let resp = http
+            .get(format!("{base}/api/drafts/{id}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status();
+        let v: Value = resp
+            .json()
+            .await
+            .map_err(|_| format!("The server answered {status}. It may need updating."))?;
+        if !status.is_success() {
+            if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                return Err(err.to_string());
+            }
+            return Err(format!("The server answered {status}."));
+        }
+
+        let name = v
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("Draft")
+            .to_string();
+
+        let photo_rels: Vec<String> = v
+            .get("photos")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if !photo_rels.is_empty() {
+            let dir = cache_root.join(id).join("photos");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare media folder: {e}"))?;
+            for rel in &photo_rels {
+                let norm = rel.replace('\\', "/");
+                let Some(fname) = norm.rsplit('/').next().filter(|s| safe_draft_segment(s)) else {
+                    continue;
+                };
+                let dest = dir.join(fname);
+                let cached = std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false);
+                if !cached {
+                    let dl = http
+                        .get(format!("{base}/api/drafts/{id}/media/photos/{fname}"))
+                        .bearer_auth(&token)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !dl.status().is_success() {
+                        continue;
+                    }
+                    let bytes = dl.bytes().await.map_err(|e| e.to_string())?;
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    std::fs::write(&dest, &bytes)
+                        .map_err(|e| format!("Could not save photo: {e}"))?;
+                }
+                photos.push(LotMediaFile {
+                    path: dest.to_string_lossy().to_string(),
+                    lot_name: name.clone(),
+                });
+            }
+        }
+
+        let file_rels: Vec<String> = v
+            .get("files")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if !file_rels.is_empty() {
+            let dir = cache_root.join(id).join("files");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare media folder: {e}"))?;
+            for rel in &file_rels {
+                let norm = rel.replace('\\', "/");
+                let Some(fname) = norm.rsplit('/').next().filter(|s| safe_draft_segment(s)) else {
+                    continue;
+                };
+                let dest = dir.join(fname);
+                let cached = std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false);
+                if !cached {
+                    let dl = http
+                        .get(format!("{base}/api/drafts/{id}/media/files/{fname}"))
+                        .bearer_auth(&token)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if !dl.status().is_success() {
+                        continue;
+                    }
+                    let bytes = dl.bytes().await.map_err(|e| e.to_string())?;
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    std::fs::write(&dest, &bytes)
+                        .map_err(|e| format!("Could not save file: {e}"))?;
+                }
+                manifests.push(LotMediaFile {
+                    path: dest.to_string_lossy().to_string(),
+                    lot_name: name.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(LotMediaFiles { photos, manifests })
 }
 
 /// R-562: the Google calendar, kept on the server (clienthub-api routes/calendar.rs) and

@@ -5842,8 +5842,12 @@ export const api = {
     invoke<DraftFeedSettings>("draft_deals", { action: "feed_key", id: null, body: null }),
   draftFeedOff: () =>
     invoke<DraftFeedSettings>("draft_deals", { action: "feed_off", id: null, body: null }),
+  draftFeedTemplate: () =>
+    invoke<string>("draft_deals", { action: "feed_template", id: null, body: null }),
   draftUpload: (id: string, kind: "photo" | "file", path: string) =>
     invoke<{ ok: boolean; path: string; photos?: string[]; files?: string[] }>("draft_upload", { id, kind, path }),
+  draftMediaFiles: (ids: string[]) =>
+    invoke<LotMediaFiles>("draft_media_files", { ids }),
   listInboundLoads: () => invoke<InboundLoad[]>("list_inbound_loads"),
   approveInboundLoad: (id: string, lots: ApproveLotInput[]) => invoke<string[]>("approve_inbound_load", { id, lots }),
   rejectInboundLoad: (id: string) => invoke<void>("reject_inbound_load", { id }),
