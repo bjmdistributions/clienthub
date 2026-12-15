@@ -1192,6 +1192,7 @@ fn main() {
             lot_feed,
             draft_deals,
             draft_upload,
+            draft_media_files,
             google_calendar,
             list_inbound_loads,
             approve_inbound_load,
