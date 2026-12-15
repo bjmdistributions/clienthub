@@ -11325,6 +11325,121 @@ pub async fn lot_feed(action: String, body: Option<Value>) -> Result<Value, Stri
     Ok(v)
 }
 
+fn safe_draft_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// R-810 Step 3b: proxy for the server's Draft deals routes (`/api/drafts/*`), shaped like `lot_feed`.
+/// Actions: `list`, `get`, `create`, `update`, `photos_order`, `sent`, `undo`, `private`,
+/// `drop`, `reopen`, `feed_settings`, `feed_key`, `feed_off`.
+#[tauri::command]
+pub async fn draft_deals(action: String, id: Option<String>, body: Option<Value>) -> Result<Value, String> {
+    let (base, token) = inbox_server()?;
+    let http = inbox_http()?;
+    let need_id = || -> Result<String, String> {
+        let s = id.as_deref().unwrap_or("").trim();
+        if !safe_draft_segment(s) {
+            return Err("Unknown draft".into());
+        }
+        Ok(s.to_string())
+    };
+    let req = match action.as_str() {
+        "list" => {
+            let show = body.as_ref().and_then(|b| b.get("show")).and_then(|v| v.as_str());
+            match show {
+                Some("dropped") => http.get(format!("{base}/api/drafts?show=dropped")),
+                Some("all") => http.get(format!("{base}/api/drafts?show=all")),
+                _ => http.get(format!("{base}/api/drafts")),
+            }
+        }
+        "get" => http.get(format!("{base}/api/drafts/{}", need_id()?)),
+        "create" => http.post(format!("{base}/api/drafts")).json(&body.unwrap_or_else(|| json!({}))),
+        "update" => http.put(format!("{base}/api/drafts/{}", need_id()?)).json(&body.unwrap_or_else(|| json!({}))),
+        "photos_order" => http.post(format!("{base}/api/drafts/{}/photos/order", need_id()?)).json(&body.unwrap_or_else(|| json!({ "photos": [] }))),
+        "sent" => http.post(format!("{base}/api/drafts/sent")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
+        "undo" => http.post(format!("{base}/api/drafts/sent/undo")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
+        "private" => http.post(format!("{base}/api/drafts/{}/private", need_id()?)).json(&json!({})),
+        "drop" => http.post(format!("{base}/api/drafts/{}/drop", need_id()?)).json(&json!({})),
+        "reopen" => http.post(format!("{base}/api/drafts/{}/reopen", need_id()?)).json(&json!({})),
+        "feed_settings" => http.get(format!("{base}/api/drafts/feed/settings")),
+        "feed_key" => http.post(format!("{base}/api/drafts/feed/key")).json(&json!({})),
+        "feed_off" => http.post(format!("{base}/api/drafts/feed/off")).json(&json!({})),
+        _ => return Err("Unknown action".into()),
+    };
+    let resp = req.bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let mut v: Value = resp.json().await.map_err(|_| format!("The server answered {status}. It may need updating."))?;
+    if !status.is_success() {
+        if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+            return Err(err.to_string());
+        }
+        return Err(format!("The server answered {status}."));
+    }
+    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(err.to_string());
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert("server".into(), json!(base));
+        if matches!(action.as_str(), "feed_settings" | "feed_key" | "feed_off") {
+            o.insert("address".into(), json!(format!("{base}/api/drafts/feed")));
+        }
+    }
+    Ok(v)
+}
+
+/// R-810 Step 3b: read a dropped photo or manifest file from its local path and POST raw bytes
+/// to `/api/drafts/:id/photo/:name` or `/api/drafts/:id/file/:name`.
+#[tauri::command]
+pub async fn draft_upload(id: String, kind: String, path: String) -> Result<Value, String> {
+    if !safe_draft_segment(&id) {
+        return Err("Unknown draft".into());
+    }
+    let endpoint_kind = match kind.as_str() {
+        "photo" | "photos" => "photo",
+        "file" | "files" => "file",
+        _ => return Err("Upload kind must be photo or file".into()),
+    };
+    let src = std::path::Path::new(&path);
+    let raw_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid file path".to_string())?;
+    let clean_name: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .take(120)
+        .collect();
+    if !safe_draft_segment(&clean_name) {
+        return Err("Invalid file name".into());
+    }
+    let bytes = std::fs::read(src).map_err(|e| format!("Could not read file: {e}"))?;
+    if bytes.is_empty() {
+        return Err("File is empty".into());
+    }
+    let (base, token) = inbox_server()?;
+    let http = inbox_http()?;
+    let url = format!("{base}/api/drafts/{id}/{endpoint_kind}/{clean_name}");
+    let resp = http
+        .post(&url)
+        .bearer_auth(&token)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let v: Value = resp.json().await.map_err(|_| format!("The server answered {status}. It may need updating."))?;
+    if !status.is_success() {
+        if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+            return Err(err.to_string());
+        }
+        return Err(format!("The server answered {status}."));
+    }
+    Ok(v)
+}
+
 /// R-562: the Google calendar, kept on the server (clienthub-api routes/calendar.rs) and
 /// changed only by an admin. R-573: one Google app for all of Ecliptr, so Connect needs nothing
 /// from this computer; the server names the one address Google sends the browser back to.
@@ -13342,10 +13457,49 @@ pub struct LotMediaFiles {
     pub manifests: Vec<LotMediaFile>,
 }
 
-#[tauri::command]
-pub async fn generate_whatsapp_message(lot_ids: Vec<String>) -> Result<String, String> {
-    let conn = pool().get().map_err(|e| e.to_string())?;
+/// R-810 Step 5: returns `Some(reason)` when `details_json` marks a lot as `no_blast` (1 or true).
+pub(crate) fn details_no_blast_reason(details_json: Option<&str>) -> Option<String> {
+    let raw = details_json?;
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let nb = val.get("no_blast")?;
+    let flagged = nb.as_i64() == Some(1) || nb.as_bool() == Some(true);
+    if !flagged {
+        return None;
+    }
+    let reason = val
+        .get("no_blast_reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(reason)
+}
 
+/// R-810 Step 3b: fields needed to format a lot or draft's `lot` object into the WhatsApp message.
+/// Matches the JSON shape returned by `GET /api/inventory` and `draft.lot` from `GET /api/drafts`.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct WhatsappLotInput {
+    pub name: String,
+    #[serde(default)]
+    pub quantity: i64,
+    #[serde(default)]
+    pub asking_price: f64,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default = "default_wa_price_type")]
+    pub price_type: String,
+    #[serde(default)]
+    pub details_json: Option<String>,
+}
+
+fn default_wa_price_type() -> String {
+    "per_unit".to_string()
+}
+
+/// Shared WhatsApp message builder used by both `generate_whatsapp_message` (live lots) and
+/// `generate_whatsapp_message_for_drafts` (drafts). Leaves out any lot with `no_blast` set and
+/// names skipped lots in the answer.
+pub(crate) fn format_whatsapp_lots(conn: &rusqlite::Connection, lots: &[WhatsappLotInput]) -> Result<String, String> {
     // Business name always comes from company_info — never hardcoded.
     let company_name: String = conn.query_row(
         "SELECT COALESCE(json_extract(value, '$.name'), '') FROM settings WHERE key='company_info'",
@@ -13353,27 +13507,35 @@ pub async fn generate_whatsapp_message(lot_ids: Vec<String>) -> Result<String, S
     ).unwrap_or_default();
     let business_name = if company_name.trim().is_empty() { "Available Inventory".to_string() } else { company_name };
 
-    let template   = wa_setting(&conn, "whatsapp_message_template", DEFAULT_WA_TEMPLATE);
-    let lot_format = wa_setting(&conn, "whatsapp_lot_format",       DEFAULT_WA_LOT_FORMAT);
-    let footer     = wa_setting(&conn, "whatsapp_footer",           DEFAULT_WA_FOOTER);
-    let phone      = wa_setting(&conn, "whatsapp_phone",            "");
-    let description = wa_setting(&conn, "whatsapp_description",     "");
+    let template   = wa_setting(conn, "whatsapp_message_template", DEFAULT_WA_TEMPLATE);
+    let lot_format = wa_setting(conn, "whatsapp_lot_format",       DEFAULT_WA_LOT_FORMAT);
+    let footer     = wa_setting(conn, "whatsapp_footer",           DEFAULT_WA_FOOTER);
+    let phone      = wa_setting(conn, "whatsapp_phone",            "");
+    let description = wa_setting(conn, "whatsapp_description",     "");
 
-    // Build the lot list by substituting each lot into the lot-format template.
     let mut lot_list = String::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut idx = 1;
-    for lid in &lot_ids {
-        let (name, qty, ask, cat, price_type, details): (String, i64, f64, Option<String>, String, Option<String>) = conn.query_row(
-            "SELECT name, quantity, asking_price, category, COALESCE(price_type,'per_unit'), details_json FROM inventory WHERE id=?1",
-            [lid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
-        .map_err(|e| e.to_string())?;
+    for lot in lots {
+        if let Some(reason) = details_no_blast_reason(lot.details_json.as_deref()) {
+            let label = if reason.is_empty() {
+                lot.name.clone()
+            } else {
+                format!("{} ({})", lot.name, reason)
+            };
+            skipped.push(label);
+            continue;
+        }
+        let qty = lot.quantity;
+        let ask = lot.asking_price;
+        let price_type = if lot.price_type.is_empty() { "per_unit" } else { lot.price_type.as_str() };
         // Per-unit vs full-lot price, derived from how the lot is priced.
         let per_unit = if price_type == "total" && qty > 0 { ask / qty as f64 } else { ask };
         let total    = if price_type == "per_unit" { ask * qty as f64 } else { ask };
         // Extras from details_json: pallets, the free-text price for "custom" lots, and
         // the per-pallet quote (see LotDetails.price_basis — a per-pallet lot stores the
         // multiplied-out total in asking_price, so the quoted figure lives here).
-        let dv = details.as_deref().and_then(|d| serde_json::from_str::<Value>(d).ok());
+        let dv = lot.details_json.as_deref().and_then(|d| serde_json::from_str::<Value>(d).ok());
         let num = |k: &str| dv.as_ref().and_then(|v| v.get(k)).and_then(|x| x.as_f64()).filter(|n| *n > 0.0);
         let pallets_n = num("pallets").map(|n| n as i64).unwrap_or(0);
         let pallets = if pallets_n > 0 { pallets_n.to_string() } else { String::new() };
@@ -13400,7 +13562,7 @@ pub async fn generate_whatsapp_message(lot_ids: Vec<String>) -> Result<String, S
         let per_pallet_s = match (is_custom, per_pallet) { (false, Some(pp)) => fmt_money(pp), _ => String::new() };
         let entry = lot_format
             .replace("{number}", &idx.to_string())
-            .replace("{lot_name}", &name)
+            .replace("{lot_name}", &lot.name)
             .replace("{quantity}", &units_s)
             .replace("{units}", &units_s)
             .replace("{pallets}", &pallets)
@@ -13409,21 +13571,56 @@ pub async fn generate_whatsapp_message(lot_ids: Vec<String>) -> Result<String, S
             .replace("{price_per_unit}", &per_unit_s)
             .replace("{total_price}", &total_s)
             .replace("{price_text}", &price_text)
-            .replace("{category}", cat.as_deref().unwrap_or(""));
+            .replace("{category}", lot.category.as_deref().unwrap_or(""));
         lot_list.push_str(&entry);
         lot_list.push('\n');
         idx += 1;
     }
+    if idx == 1 && !skipped.is_empty() {
+        return Err(format!("Cannot generate WhatsApp message; marked Not for blast: {}", skipped.join(", ")));
+    }
     let lot_list = lot_list.trim_end().to_string();
 
     let desc_block = if description.is_empty() { String::new() } else { format!("{}\n\n", description) };
-    let msg = template
+    let mut msg = template
         .replace("{description}", &desc_block)
         .replace("{business_name}", &business_name)
         .replace("{lot_list}", &lot_list)
         .replace("{footer}", &footer)
         .replace("{phone}", &phone);
+    if !skipped.is_empty() {
+        msg.push_str(&format!("\n\nSkipped (Not for blast): {}", skipped.join(", ")));
+    }
     Ok(msg)
+}
+
+#[tauri::command]
+pub async fn generate_whatsapp_message(lot_ids: Vec<String>) -> Result<String, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    let mut lots = Vec::with_capacity(lot_ids.len());
+    for lid in &lot_ids {
+        let (name, qty, ask, cat, price_type, details): (String, i64, f64, Option<String>, String, Option<String>) = conn.query_row(
+            "SELECT name, quantity, asking_price, category, COALESCE(price_type,'per_unit'), details_json FROM inventory WHERE id=?1",
+            [lid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+        .map_err(|e| e.to_string())?;
+        lots.push(WhatsappLotInput {
+            name,
+            quantity: qty,
+            asking_price: ask,
+            category: cat,
+            price_type,
+            details_json: details,
+        });
+    }
+    format_whatsapp_lots(&conn, &lots)
+}
+
+/// R-810 Step 3b: format one or more draft `lot` objects using the exact same WhatsApp template
+/// and settings as `generate_whatsapp_message`.
+#[tauri::command]
+pub async fn generate_whatsapp_message_for_drafts(lots: Vec<WhatsappLotInput>) -> Result<String, String> {
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    format_whatsapp_lots(&conn, &lots)
 }
 
 const DEFAULT_WA_TEMPLATE: &str = "{description}*{business_name}*\n\n{lot_list}\n{footer}";
@@ -27895,8 +28092,27 @@ pub async fn send_newsletter(
     body_template: String,
     attachment_path: Option<String>,
     from: Option<String>,
+    lot_id: Option<String>,
 ) -> Result<NewsletterSendResult, String> {
     use tauri::Emitter;
+    if let Some(ref lid) = lot_id {
+        if !lid.trim().is_empty() {
+            let conn = pool().get().map_err(|e| e.to_string())?;
+            let row: Option<(String, Option<String>)> = conn
+                .query_row("SELECT name, details_json FROM inventory WHERE id=?1", [lid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok();
+            if let Some((name, details)) = row {
+                if let Some(reason) = details_no_blast_reason(details.as_deref()) {
+                    let msg = if reason.is_empty() {
+                        format!("Cannot blast \"{name}\": marked Not for blast.")
+                    } else {
+                        format!("Cannot blast \"{name}\": {reason}")
+                    };
+                    return Err(msg);
+                }
+            }
+        }
+    }
     crate::email::test_smtp().await.map_err(|e| format!("SMTP connection failed: {}", e))?;
 
     if let Some(ref path) = attachment_path {

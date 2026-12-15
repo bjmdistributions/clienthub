@@ -2970,6 +2970,82 @@ export interface ParsedLoad {
 /// A forwarded supplier post waiting to be turned into inventory. Lives on the
 /// server (it can arrive while this computer is asleep); nothing exists as a lot
 /// until it's approved. `photos` are server-relative `media/inbound/...` paths.
+// R-810: Draft deals types (clienthub-api routes/draft_deals.rs).
+export interface WhatsappLotInput {
+  name: string;
+  quantity?: number;
+  asking_price?: number;
+  category?: string | null;
+  price_type?: string;
+  details_json?: string | null;
+}
+
+export interface DraftDeal {
+  id: string;
+  org_id: string;
+  source: string;
+  state: "open" | "sent" | "private" | "dropped";
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  location?: string | null;
+  notes?: string | null;
+  quantity?: number | null;
+  price_type: string;
+  details_json?: string | null;
+  details?: Record<string, unknown>;
+  supplier_total?: number | null;
+  markup_kind: "per_unit" | "percent";
+  markup_value?: number | null;
+  asking_price?: number | null;
+  can_blast: boolean;
+  no_blast_reason?: string | null;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  contact_role?: string | null;
+  photos_json: string;
+  photos: string[];
+  files_json: string;
+  files: string[];
+  fingerprint?: string | null;
+  lot_id?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  sent_by?: string | null;
+  sent_at?: string | null;
+  dropped_by?: string | null;
+  dropped_at?: string | null;
+  missing: ("price" | "photos" | "supplier_contact")[];
+  stage: "missing_info" | "ready" | null;
+  lot: WhatsappLotInput & Record<string, unknown>;
+  server?: string;
+}
+
+export interface DraftListResponse {
+  drafts: DraftDeal[];
+  counts: {
+    missing_info: number;
+    ready: number;
+    open: number;
+    dropped: number;
+  };
+  server?: string;
+}
+
+export interface DraftFeedSettings {
+  on: boolean;
+  made_at?: string | null;
+  last_upload_at?: string | null;
+  last_result?: Record<string, unknown> | null;
+  key?: string;
+  address?: string;
+  server?: string;
+}
+
 // R-559: the Muse upload address, as the server answers it (clienthub-api routes/lot_feed.rs).
 export interface LotFeedSettings {
   on: boolean;
@@ -5737,6 +5813,37 @@ export const api = {
   // R-679: every waiting upload at once, and an edit saved to one before it is added.
   lotFeedAll: () => invoke<{ lots: LotFeedWaiting[]; server: string }>("lot_feed", { action: "all" }),
   lotFeedDraft: (approvalId: string, input: LotFeedDraftInput) => invoke<LotFeedHeld>("lot_feed", { action: "draft", body: { approval_id: approvalId, ...input } }),
+  // R-810 Step 3b: Draft deals server proxy & local-path upload wrappers.
+  draftDeals: <T = Record<string, unknown>>(action: string, id?: string | null, body?: Record<string, unknown> | null) =>
+    invoke<T>("draft_deals", { action, id: id ?? null, body: body ?? null }),
+  listDraftDeals: (show?: "open" | "dropped" | "all") =>
+    invoke<DraftListResponse>("draft_deals", { action: "list", id: null, body: show ? { show } : null }),
+  getDraftDeal: (id: string) =>
+    invoke<DraftDeal>("draft_deals", { action: "get", id, body: null }),
+  createDraftDeal: (body: Record<string, unknown>) =>
+    invoke<DraftDeal>("draft_deals", { action: "create", id: null, body }),
+  updateDraftDeal: (id: string, body: Record<string, unknown>) =>
+    invoke<DraftDeal>("draft_deals", { action: "update", id, body }),
+  reorderDraftDealPhotos: (id: string, photos: string[]) =>
+    invoke<{ ok: boolean; photos: string[] }>("draft_deals", { action: "photos_order", id, body: { photos } }),
+  markDraftDealsSent: (ids: string[]) =>
+    invoke<{ results: Array<{ id: string; ok: boolean; lot?: Record<string, unknown>; error?: string; missing?: string[] }> }>("draft_deals", { action: "sent", id: null, body: { ids } }),
+  undoDraftDealsSent: (ids: string[]) =>
+    invoke<{ results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "undo", id: null, body: { ids } }),
+  moveDraftDealPrivate: (id: string) =>
+    invoke<{ ok: boolean; lot: Record<string, unknown> }>("draft_deals", { action: "private", id, body: null }),
+  dropDraftDeal: (id: string) =>
+    invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "drop", id, body: null }),
+  reopenDraftDeal: (id: string) =>
+    invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "reopen", id, body: null }),
+  draftFeedSettings: () =>
+    invoke<DraftFeedSettings>("draft_deals", { action: "feed_settings", id: null, body: null }),
+  draftFeedKey: () =>
+    invoke<DraftFeedSettings>("draft_deals", { action: "feed_key", id: null, body: null }),
+  draftFeedOff: () =>
+    invoke<DraftFeedSettings>("draft_deals", { action: "feed_off", id: null, body: null }),
+  draftUpload: (id: string, kind: "photo" | "file", path: string) =>
+    invoke<{ ok: boolean; path: string; photos?: string[]; files?: string[] }>("draft_upload", { id, kind, path }),
   listInboundLoads: () => invoke<InboundLoad[]>("list_inbound_loads"),
   approveInboundLoad: (id: string, lots: ApproveLotInput[]) => invoke<string[]>("approve_inbound_load", { id, lots }),
   rejectInboundLoad: (id: string) => invoke<void>("reject_inbound_load", { id }),
@@ -6136,9 +6243,9 @@ export const api = {
   saveNewsletter: (id: string | null, subject: string, body: string) =>
     invoke<Newsletter>("save_newsletter", { id, subject, body }),
   deleteNewsletter: (id: string) => invoke<void>("delete_newsletter", { id }),
-  sendNewsletter: (newsletterId: string, clientIds: string[], subjectTemplate: string, bodyTemplate: string, attachmentPath?: string | null, from?: string) =>
+  sendNewsletter: (newsletterId: string, clientIds: string[], subjectTemplate: string, bodyTemplate: string, attachmentPath?: string | null, from?: string, lotId?: string | null) =>
     invoke<NewsletterSendResult>("send_newsletter", {
-      newsletterId, clientIds, subjectTemplate, bodyTemplate, attachmentPath, from,
+      newsletterId, clientIds, subjectTemplate, bodyTemplate, attachmentPath, from, lotId: lotId ?? null,
     }),
   aiDraftNewsletter: (prompt: string, tone: string) =>
     invoke<string>("ai_draft_newsletter", { prompt, tone }),
@@ -6280,6 +6387,8 @@ export const api = {
   removeLotManifest: (lotId: string) => invoke<void>("remove_lot_manifest", { lotId }),
   mediaBaseDir: () => invoke<string>("media_base_dir"),
   generateWhatsappMessage: (lotIds: string[]) => invoke<string>("generate_whatsapp_message", { lotIds }),
+  generateWhatsappMessageForDrafts: (lots: WhatsappLotInput[]) =>
+    invoke<string>("generate_whatsapp_message_for_drafts", { lots }),
   getLotMediaFiles: (lotIds: string[]) => invoke<LotMediaFiles>("get_lot_media_files", { lotIds }),
   saveWhatsappFooter: (footer: string) => invoke<void>("save_whatsapp_footer", { footer }),
   getWhatsappFooter: () => invoke<string>("get_whatsapp_footer"),
