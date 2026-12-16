@@ -15,7 +15,7 @@ test("unlinked receipts overlap deposits and an unlinked invoice stays due", () 
 });
 test("no drafts, archives, voids, completed deals or overpayment offsets", () => {
   const skipped = [{status:"draft"},{archived:true},{voided:true},{is_complete:true}].map(x=>({...inv,...x}));
-  expect(buyerBalances([...skipped,{...inv,id:"b",total:1.23}],[flow],[link]).total).toBe(1.23);
+  expect(buyerBalances([...skipped,{...inv,id:"b",status:"sent",total:1.23}],[flow],[link]).total).toBe(1.23);
   expect(buyerBalances([inv],[{...flow,stage:"complete"}],[link]).bills).toHaveLength(0);
   expect(buyerBalances([inv],[flow],[{...link,buyer_paired:4900}]).total).toBe(0);
 });
@@ -29,4 +29,12 @@ test("editing a note preserves the stored line amount, tax fraction and return p
   expect(update().line_items[0].amount).toBe(15);
   form.set("qty0","0");
   expect(update).toThrow();
+});
+
+test("a paid marker settles the invoice only when no amount was recorded", () => {
+  const empty = {...flow, payment_received_amount:0, deposit_amount:0};
+  expect(buyerBalances([inv],[],[])).toEqual({bills:[],total:0});
+  expect(buyerBalances([inv],[empty],[{...link,buyer_paired:0}]).bills).toHaveLength(0);
+  expect(buyerBalances([inv],[empty],[link]).total).toBe(3860);
+  expect(buyerBalances([{...inv,status:"sent"}],[empty],[]).total).toBe(4860);
 });

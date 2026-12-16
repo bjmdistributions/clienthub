@@ -21,6 +21,7 @@ export function buyerBalances(invoices: (Invoice & { archived?: boolean })[], fl
     const linked = paired.get(f?.id || invoice.deal_flow_id || "") || 0;
     const received = linked > 0 ? linked : Math.max(f?.payment_received_amount || 0, f?.deposit_amount || 0);
     const paid = Math.round(received * 100);
+    if (paid === 0 && invoice.status === "paid") continue;
     const due = Math.round(invoice.total * 100) - paid;
     if (due <= 0) continue;
     cents += due;
