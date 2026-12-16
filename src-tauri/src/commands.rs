@@ -11369,6 +11369,7 @@ pub async fn draft_deals(action: String, id: Option<String>, body: Option<Value>
         "list" => {
             let show = body.as_ref().and_then(|b| b.get("show")).and_then(|v| v.as_str());
             match show {
+                Some("pending") => http.get(format!("{base}/api/drafts?show=pending")),
                 Some("dropped") => http.get(format!("{base}/api/drafts?show=dropped")),
                 Some("all") => http.get(format!("{base}/api/drafts?show=all")),
                 _ => http.get(format!("{base}/api/drafts")),
@@ -11381,6 +11382,8 @@ pub async fn draft_deals(action: String, id: Option<String>, body: Option<Value>
         "sent" => http.post(format!("{base}/api/drafts/sent")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
         "undo" => http.post(format!("{base}/api/drafts/sent/undo")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
         "private" => http.post(format!("{base}/api/drafts/{}/private", need_id()?)).json(&json!({})),
+        "approve" => http.post(format!("{base}/api/drafts/{}/approve", need_id()?)).json(&json!({})),
+        "disapprove" => http.post(format!("{base}/api/drafts/{}/disapprove", need_id()?)).json(&json!({})),
         "drop" => http.post(format!("{base}/api/drafts/{}/drop", need_id()?)).json(&json!({})),
         "reopen" => http.post(format!("{base}/api/drafts/{}/reopen", need_id()?)).json(&json!({})),
         "feed_settings" => http.get(format!("{base}/api/drafts/feed/settings")),

@@ -2984,7 +2984,7 @@ export interface DraftDeal {
   id: string;
   org_id: string;
   source: string;
-  state: "open" | "sent" | "private" | "dropped";
+  state: "pending" | "open" | "sent" | "private" | "dropped";
   name: string;
   description?: string | null;
   category?: string | null;
@@ -3028,6 +3028,7 @@ export interface DraftDeal {
 export interface DraftListResponse {
   drafts: DraftDeal[];
   counts: {
+    pending?: number;
     missing_info: number;
     ready: number;
     open: number;
@@ -5816,7 +5817,7 @@ export const api = {
   // R-810 Step 3b: Draft deals server proxy & local-path upload wrappers.
   draftDeals: <T = Record<string, unknown>>(action: string, id?: string | null, body?: Record<string, unknown> | null) =>
     invoke<T>("draft_deals", { action, id: id ?? null, body: body ?? null }),
-  listDraftDeals: (show?: "open" | "dropped" | "all") =>
+  listDraftDeals: (show?: "open" | "pending" | "dropped" | "all") =>
     invoke<DraftListResponse>("draft_deals", { action: "list", id: null, body: show ? { show } : null }),
   getDraftDeal: (id: string) =>
     invoke<DraftDeal>("draft_deals", { action: "get", id, body: null }),
@@ -5832,6 +5833,10 @@ export const api = {
     invoke<{ results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "undo", id: null, body: { ids } }),
   moveDraftDealPrivate: (id: string) =>
     invoke<{ ok: boolean; lot: Record<string, unknown> }>("draft_deals", { action: "private", id, body: null }),
+  approveDraftDeal: (id: string) =>
+    invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "approve", id, body: null }),
+  disapproveDraftDeal: (id: string) =>
+    invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "disapprove", id, body: null }),
   dropDraftDeal: (id: string) =>
     invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "drop", id, body: null }),
   reopenDraftDeal: (id: string) =>
