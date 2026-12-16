@@ -10,6 +10,14 @@ import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle,
 import { Button, PageActions, Tabs } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
+import {
+  computeDraftPricing,
+  formatEditableNumber,
+  initialCostState,
+  parseDecimal,
+  roundCent,
+  type CostMode,
+} from "../lib/draftPricing";
 
 type Draft = {
   id: string; state: "open" | "dropped"; supplier_id: string;
@@ -215,7 +223,7 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
               {pickedRows.length === 0 && (
                 <div className={`${COLS} draft-head h-11 rounded-t-xl bg-surface-2 border-b border-line text-[12.5px] font-medium text-muted`}>
                   <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={false} disabled={!canEdit || !sendable.length} aria-label="Tick every ready draft" onChange={() => setPicked(new Set(sendable.map((d) => d.id)))} />
-                  <span>Deal</span><span className="pl-[9px]">Status</span><span>Units</span><span>Supplier cost</span><span>Your price</span><span>Supplier contact</span><span />
+                  <span>Deal</span><span className="pl-[9px]">Status</span><span>Units</span><span>Supplier cost</span><span>Listing price</span><span>Supplier contact</span><span />
                 </div>
               )}
               {shown.map((d) => {
@@ -247,15 +255,20 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
                     </div>
                     <div className="text-[13px] text-ink tabular-nums truncate">{d.quantity ? d.quantity.toLocaleString("en-US") : <span className="text-muted">Not given</span>}</div>
                     <div className="min-w-0">
-                      <span className="draft-label text-xs text-muted">Supplier cost</span>{unitCost(d) ? <>
-                        <div className="text-[13px] text-ink tabular-nums truncate">{money(unitCost(d))} <span className="text-[11px] text-muted">/unit</span></div>
-                        <div className="text-[12px] text-muted tabular-nums truncate">{money(d.supplier_total)} total</div>
-                      </> : <span className="text-[13px] text-muted">Not given</span>}
+                      <span className="draft-label text-xs text-muted">Supplier cost</span>{d.supplier_total > 0 ? (
+                        unitCost(d) >= 0.01 ? <>
+                          <div className="text-[13px] text-ink tabular-nums truncate">{money(unitCost(d))} <span className="text-[11px] text-muted">/unit</span></div>
+                          <div className="text-[12px] text-muted tabular-nums truncate">{money(d.supplier_total)} total</div>
+                        </> : <>
+                          <div className="text-[13px] text-ink tabular-nums truncate">{money(d.supplier_total)} <span className="text-[11px] text-muted">total</span></div>
+                          <div className="text-[12px] text-warning-ink tabular-nums truncate">{d.quantity > 0 ? "<$0.01 /unit" : "Add units"}</div>
+                        </>
+                      ) : <span className="text-[13px] text-muted">Not given</span>}
                     </div>
                     <div className="min-w-0">
-                      <span className="draft-label text-xs text-muted">Your price</span>{ask(d) ? <>
+                      <span className="draft-label text-xs text-muted">Listing price</span>{ask(d) ? <>
                         <div className="text-[14px] font-semibold text-ink tabular-nums truncate">{money(ask(d))} <span className="text-[11px] font-normal text-muted">/unit</span></div>
-                        <div className="text-[12px] text-muted tabular-nums truncate">{d.markup_kind === "percent" ? `${d.markup_value}% on cost` : `${money(d.markup_value)} per unit`}</div>
+                        <div className="text-[12px] text-muted tabular-nums truncate">{d.markup_kind === "percent" ? `+${d.markup_value}% markup` : d.markup_value > 0 ? `+${money(d.markup_value)} /unit` : "No markup"}</div>
                       </> : <span className="text-[13px] text-muted">Not priced</span>}
                     </div>
                     <div className="min-w-0">
@@ -296,6 +309,10 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
     const { record, ...fields } = initial;
     return fields;
   });
+  const initCost = useMemo(() => initialCostState(initial?.quantity ?? 0, initial?.supplier_total ?? 0), [initial]);
+  const [costMode, setCostMode] = useState<CostMode>(initCost.costMode);
+  const [costText, setCostText] = useState<string>(initCost.costText);
+  const [markupText, setMarkupText] = useState<string>(() => formatEditableNumber(initial?.markup_value ?? 0, 2));
   const [over, setOver] = useState(false);
   const close = () => { if (savedFields.current !== initial) onDone(); else onClose(); };
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -310,6 +327,53 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
   }, [canEdit]);
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
   const num = (v: string) => (v === "" ? 0 : Math.max(0, Number(v) || 0));
+  const costValue = parseDecimal(costText);
+  const markupValue = parseDecimal(markupText);
+  const pricing = computeDraftPricing({
+    quantity: d.quantity,
+    costMode,
+    costValue,
+    markupKind: d.markup_kind,
+    markupValue,
+  });
+  const updateQuantity = (raw: string) => {
+    const nextQty = num(raw);
+    const nextTotal = costMode === "per_unit"
+      ? (nextQty > 0 && costValue > 0 ? roundCent(costValue * nextQty) : 0)
+      : d.supplier_total;
+    set({ quantity: nextQty, supplier_total: nextTotal });
+  };
+  const updateCostText = (raw: string) => {
+    setCostText(raw);
+    const val = parseDecimal(raw);
+    const nextTotal = costMode === "per_unit"
+      ? (d.quantity > 0 && val > 0 ? roundCent(val * d.quantity) : 0)
+      : (val > 0 ? roundCent(val) : 0);
+    set({ supplier_total: nextTotal });
+  };
+  const switchCostMode = (nextMode: CostMode) => {
+    if (nextMode === costMode) return;
+    setCostMode(nextMode);
+    if (costValue > 0 && d.quantity > 0) {
+      if (nextMode === "total") {
+        const total = roundCent(costValue * d.quantity);
+        setCostText(formatEditableNumber(total, 2));
+        set({ supplier_total: total });
+      } else {
+        const perUnit = costValue / d.quantity;
+        setCostText(formatEditableNumber(perUnit, 4));
+      }
+    }
+  };
+  const treatCostAsPerUnit = () => {
+    if (costValue <= 0) return;
+    setCostMode("per_unit");
+    set({ supplier_total: d.quantity > 0 ? roundCent(costValue * d.quantity) : 0 });
+  };
+  const updateMarkupText = (raw: string) => {
+    setMarkupText(raw);
+    set({ markup_value: parseDecimal(raw) });
+  };
   const photo = (path: string) => /\.(jpe?g|png|webp)$/i.test(path);
   const queuedPhotos = pending.filter(photo);
   const queuedFiles = pending.filter(path => !photo(path));
@@ -411,7 +475,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
             <div><label className={lbl}>Name</label><input className={inp} value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Insulated water bottles, 24 oz" autoFocus={!initial} /></div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div><label className={lbl}>Category</label><input className={inp} value={d.category} onChange={(e) => set({ category: e.target.value })} /></div>
-              <div><label className={lbl}>Units</label><input className={inp} type="number" min={0} value={d.quantity || ""} onChange={(e) => set({ quantity: num(e.target.value) })} /></div>
+              <div><label className={lbl}>Units</label><input className={inp} type="number" min={0} value={d.quantity || ""} onChange={(e) => updateQuantity(e.target.value)} /></div>
               <div><label className={lbl}>Location</label><input className={inp} value={d.location} onChange={(e) => set({ location: e.target.value })} placeholder="City, state" /></div>
             </div>
             <div><label className={lbl}>Description <span className="font-normal text-muted">(optional)</span></label><input className={inp} value={d.description} onChange={(e) => set({ description: e.target.value })} /></div>
@@ -438,23 +502,98 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
             )}
           </div>
 
-          <div className="pt-5 border-t border-line-2 space-y-3">
+          <div className="pt-5 border-t border-line-2 space-y-4">
             <div className={head}>Price</div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-              <div><label className={lbl}>Supplier total</label><input className={inp} type="number" min={0} step="0.01" value={d.supplier_total || ""} onChange={(e) => set({ supplier_total: num(e.target.value) })} placeholder="$" /></div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className={lbl}>Your markup</label>
-                <div className="flex flex-wrap gap-1.5">
-                  <button className={`ui-opt ${d.markup_kind === "per_unit" ? "on" : ""}`} onClick={() => set({ markup_kind: "per_unit" })}>Dollars a unit</button>
-                  <button className={`ui-opt ${d.markup_kind === "percent" ? "on" : ""}`} onClick={() => set({ markup_kind: "percent" })}>Percent</button>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="text-[12.5px] font-medium text-ink-2">Supplier cost</label>
+                  <div className="flex gap-1">
+                    <button type="button" className={`ui-opt ${costMode === "per_unit" ? "on" : ""}`} onClick={() => switchCostMode("per_unit")}>Per unit</button>
+                    <button type="button" className={`ui-opt ${costMode === "total" ? "on" : ""}`} onClick={() => switchCostMode("total")}>Total lot</button>
+                  </div>
+                </div>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-muted">$</span>
+                  <input
+                    className={`${inp} pl-7 tabular-nums`}
+                    type="text"
+                    inputMode="decimal"
+                    value={costText}
+                    onChange={(e) => updateCostText(e.target.value)}
+                    placeholder={costMode === "per_unit" ? "0.00 per unit" : "0.00 total"}
+                  />
                 </div>
               </div>
-              <div><label className={lbl}>{d.markup_kind === "percent" ? "Percent on cost" : "Added to each unit"}</label><input className={inp} type="number" min={0} step="0.01" value={d.markup_value || ""} onChange={(e) => set({ markup_value: num(e.target.value) })} placeholder={d.markup_kind === "percent" ? "%" : "$"} /></div>
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="text-[12.5px] font-medium text-ink-2">Your markup</label>
+                  <div className="flex gap-1">
+                    <button type="button" className={`ui-opt ${d.markup_kind === "per_unit" ? "on" : ""}`} onClick={() => set({ markup_kind: "per_unit" })}>$ / unit</button>
+                    <button type="button" className={`ui-opt ${d.markup_kind === "percent" ? "on" : ""}`} onClick={() => set({ markup_kind: "percent" })}>% on cost</button>
+                  </div>
+                </div>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-muted">{d.markup_kind === "percent" ? "%" : "$"}</span>
+                  <input
+                    className={`${inp} pl-7 tabular-nums`}
+                    type="text"
+                    inputMode="decimal"
+                    value={markupText}
+                    onChange={(e) => updateMarkupText(e.target.value)}
+                    placeholder={d.markup_kind === "percent" ? "e.g. 25" : "e.g. 1.50"}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-x-8 gap-y-1 text-[13px] tabular-nums">
-              <span className="text-muted">Cost a unit <span className="text-ink">{unitCost(d) ? money(unitCost(d)) : "not known yet"}</span></span>
-              <span className="text-muted">Your price a unit <span className="text-ink font-semibold">{ask(d) ? money(ask(d)) : "not known yet"}</span></span>
-              {ask(d) > 0 && <span className="text-muted">You make <span className="text-ink">{money((ask(d) - unitCost(d)) * d.quantity)}</span> if it all sells</span>}
+
+            {pricing.looksLikeUnitPriceInTotal && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-ink/25 bg-warning-bg px-3.5 py-2.5 text-[12.5px] text-warning-ink">
+                <span>
+                  {money(costValue)} total for {d.quantity.toLocaleString("en-US")} units is under $0.01/unit. Did you mean {money(costValue)} per unit?
+                </span>
+                <button type="button" onClick={treatCostAsPerUnit} className="ui-btn ui-btn-sm">
+                  Use {money(costValue)}/unit ({money(roundCent(costValue * d.quantity))} total)
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-line bg-surface-2 px-4 py-3 tabular-nums">
+              <div>
+                <div className="text-[11.5px] font-medium text-muted">Supplier cost</div>
+                <div className="text-[15px] font-semibold text-ink mt-0.5">
+                  {pricing.unitCost >= 0.01 ? <>{money(pricing.unitCost)} <span className="text-[12px] font-normal text-muted">/ unit</span></>
+                    : pricing.supplierTotal > 0 ? <>{money(pricing.supplierTotal)} <span className="text-[12px] font-normal text-muted">total</span></>
+                    : <span className="text-muted font-normal">Not set</span>}
+                </div>
+                <div className="text-[12px] text-muted mt-0.5">
+                  {pricing.supplierTotal > 0 && pricing.unitCost >= 0.01 ? `${money(pricing.supplierTotal)} total`
+                    : pricing.unitCost > 0 && d.quantity <= 0 ? "Add units for total"
+                    : pricing.looksLikeUnitPriceInTotal ? "<$0.01 / unit" : "\u00A0"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11.5px] font-medium text-muted">Listing price</div>
+                <div className="text-[18px] font-semibold text-ink mt-0.5">
+                  {pricing.listingUnitPrice > 0 ? <>{money(pricing.listingUnitPrice)} <span className="text-[12px] font-normal text-muted">/ unit</span></>
+                    : <span className="text-[15px] text-muted font-normal">Not priced</span>}
+                </div>
+                <div className="text-[12px] text-muted mt-0.5">
+                  {pricing.listingTotal > 0 ? `${money(pricing.listingTotal)} total`
+                    : pricing.listingUnitPrice > 0 ? "Add units for total"
+                    : "Enter supplier cost and markup"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11.5px] font-medium text-muted">Estimated profit</div>
+                <div className="text-[15px] font-semibold text-ink mt-0.5">
+                  {pricing.profitPerUnit > 0 ? <>+{money(pricing.profitPerUnit)} <span className="text-[12px] font-normal text-muted">/ unit</span></>
+                    : <span className="text-muted font-normal">—</span>}
+                </div>
+                <div className="text-[12px] text-muted mt-0.5">
+                  {pricing.profitTotal > 0 ? `${money(pricing.profitTotal)} if all ${d.quantity.toLocaleString("en-US")} sell` : "\u00A0"}
+                </div>
+              </div>
             </div>
           </div>
 
