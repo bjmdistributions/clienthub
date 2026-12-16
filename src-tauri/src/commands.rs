@@ -22945,6 +22945,8 @@ pub async fn plaid_sync() -> Result<Value, String> {
         let marks = crate::personal::marks(&conn);
         (marks.iter().map(|m| m.account_key.clone()).collect(), marks.iter().map(|m| m.key.clone()).collect(), marks.first().map(|m| m.key.clone()))
     };
+    // R-827: the cards that are not business, on every computer (bank_feed::skip).
+    let not_business: std::collections::HashSet<String> = pool().get().map(|c| crate::bank_feed::skipped_keys(&c)).unwrap_or_default();
     let mut personal_stored = 0i64;
     let mut personal_new = 0i64; // R-663: new personal transactions this check, for the optional notice
     // R-656: and give rows an earlier pull labelled with a bare Plaid account id their account's name, so the
@@ -23160,6 +23162,12 @@ pub async fn plaid_sync() -> Result<Value, String> {
                 Some((a.get("account_id").and_then(|v| v.as_str())?.to_string(), (k, plaid_account_label(a))))
             })
             .collect();
+        // R-827: this bank's cards that are not business and that this computer does not send to Personal.
+        let skip_of: std::collections::HashSet<String> = accts.iter()
+            .filter(|a| not_business.contains(&crate::bank_feed::account_key(&institution, a)))
+            .filter_map(|a| a.get("account_id").and_then(|v| v.as_str()).map(String::from))
+            .filter(|aid| !personal_of.contains_key(aid))
+            .collect();
         let mut pages = 0;
         // R-518: Plaid's rule for TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION is to restart the whole pagination
         // from the cursor it began with. The pages already applied replay harmlessly (a held row is found by id).
@@ -23258,6 +23266,10 @@ pub async fn plaid_sync() -> Result<Value, String> {
                         break;
                     }
                     let label = aliases.get(&raw_label).cloned().unwrap_or(raw_label);
+                    // R-827: a card that is not business never reaches the books here, nor the waiting list that
+                    // makes this computer take a card over (R-779): its charges are never in the books, so they
+                    // would always look like they were waiting.
+                    if skip_of.contains(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) { continue; }
                     // R-590: another computer feeds this account.
                     if standby_account(t.get("account_id").and_then(|v| v.as_str()).unwrap_or("")) {
                         standby += 1;
@@ -23663,6 +23675,8 @@ pub async fn plaid_sync() -> Result<Value, String> {
                         }
                         continue;
                     }
+                    // R-827: a change to a card that is not business is not asked about.
+                    if skip_of.contains(acct_of_t) { continue; }
                     // Only amend a row we actually hold. An unknown id here means we
                     // never imported it (or it arrived under a different link), and the
                     // `added` path is what owns creation.

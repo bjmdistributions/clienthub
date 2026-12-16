@@ -242,7 +242,7 @@ export interface BankDeclined {
     fields?: ("date" | "amount" | "direction" | "memo")[];
     ledger?: { posted_at: string; amount: number; direction: string; description: string };
   };
-  status: "open" | "imported" | "copy" | "fixed" | "kept" | "removed" | "same_pending" | "same_posted";
+  status: "open" | "imported" | "copy" | "fixed" | "kept" | "removed" | "same_pending" | "same_posted" | "not_business";
   resolved_by: string;
   resolved_at: string;
   created_at: string;
@@ -1224,6 +1224,17 @@ export interface PersonalCandidate {
   type: string;
   balance: number | null;
   rows: number;
+  /** R-828: removed, and offered again only while rows of it are still on the books. */
+  removed?: boolean;
+}
+
+/** R-828: a charge of a removed card that stays on the books because it is tied to a deal or bill. */
+export interface RemovedCardRow {
+  id: string;
+  posted_at?: string;
+  amount?: number;
+  direction?: string;
+  description?: string;
 }
 
 /** R-617: the tax set-aside month by month, on the deals that closed (GET /api/payouts/tax-months). */
@@ -5244,6 +5255,9 @@ export const api = {
   personalMark: (accountKey: string, label: string, institution: string, kind: string) =>
     invoke<{ moved: number; not_moved: number; kept: { id: string; posted_at?: string; amount?: number; description?: string }[] }>("personal_mark", { accountKey, label, institution, kind }),
   personalUnmark: (accountKey: string) => invoke<{ back: number }>("personal_unmark", { accountKey }),
+  /** R-828: take a card out of Ecliptr for good, on every computer. Rows tied to a deal or bill stay and are listed. */
+  removeCard: (accountKey: string, label: string) =>
+    invoke<{ removed: number; personal_removed: number; not_removed: number; linked: RemovedCardRow[] }>("remove_card", { accountKey, label }),
   // R-663: sort a personal transaction; and whether this computer says when new personal transactions arrive.
   personalSetCategory: (id: string, category: string) => invoke<void>("personal_set_category", { id, category }),
   personalNotifyGet: () => invoke<boolean>("personal_notify_get"),

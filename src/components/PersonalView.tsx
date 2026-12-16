@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ChevronLeft, ChevronRight, Loader2, Lock } from "lucide-react";
-import { api, PersonalAccount, PersonalCandidate, PersonalTxn } from "../lib/api";
+import { api, PersonalAccount, PersonalCandidate, PersonalTxn, RemovedCardRow } from "../lib/api";
 import { fmtAmount } from "../lib/format";
 import { CATEGORY_NAMES, categoryName, isMovement, monthsOf, summarize } from "../lib/personalSpend";
 import { toast } from "./Toast";
@@ -69,6 +69,8 @@ export default function PersonalView() {
   const [pick, setPick] = useState("");
   const [armed, setArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // R-828: what Remove card left on the books because it is tied to a deal or bill, named exactly.
+  const [kept, setKept] = useState<{ label: string; rows: RemovedCardRow[] } | null>(null);
   // R-663: the sorting spot (only what has no real category yet) and this computer's notice switch.
   const [toSort, setToSort] = useState(false);
   const [notify, setNotify] = useState<boolean | null>(null);
@@ -158,6 +160,35 @@ export default function PersonalView() {
       setBusy(null);
     }
   };
+
+  // R-828 (Jack: "it would remove all transactions and data from system and wont pull in anymore from that card").
+  const removeCard = async (c: { account_key: string; label: string }) => {
+    if (armed !== `remove:${c.account_key}`) { setArmed(`remove:${c.account_key}`); return; }
+    setArmed(null);
+    setBusy(c.account_key);
+    try {
+      const r = await api.removeCard(c.account_key, c.label);
+      const gone = r.removed + r.personal_removed;
+      toast(
+        `${c.label} is removed. ${gone} ${gone === 1 ? "transaction" : "transactions"} taken out of Ecliptr, a copy saved first. Nothing more comes in from it.` +
+          (r.not_removed ? ` ${r.not_removed} could not be removed; press Remove card again.` : ""),
+        "success",
+      );
+      setKept(r.linked.length ? { label: c.label, rows: r.linked } : null);
+      setPick("");
+      load();
+    } catch (e: any) {
+      toast(String(e?.message || e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  const removeNote = (label: string) => (
+    <p className="text-[12px] text-ink-2 leading-relaxed basis-full">
+      Takes every transaction from {label} out of Ecliptr, from the books and from Personal, and nothing more comes in from it on any
+      computer. A copy of each is saved first. A charge linked to a deal or bill stays, and you see exactly which.
+    </p>
+  );
 
   const figures: [string, string, string][] = [
     ["Spent", fmtAmount(s.spent), `${monthLabel(month)}, returns taken off`],
@@ -285,8 +316,8 @@ export default function PersonalView() {
         {(accounts ?? []).length > 0 && (
           <div className="rounded-xl ring-1 ring-line divide-y divide-line min-w-0 mb-4">
             {(accounts ?? []).map((a) => (
-              <div key={a.account_key} className="flex items-center gap-3 px-3.5 py-2.5 min-w-0 flex-wrap sm:flex-nowrap">
-                <div className="min-w-0 flex-1">
+              <div key={a.account_key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5 min-w-0">
+                <div className="min-w-0 flex-1 basis-40">
                   <div className="text-[13px] text-ink truncate">{a.label}</div>
                   <div className="text-[12px] text-muted truncate">
                     {a.institution || "Account"}
@@ -301,6 +332,16 @@ export default function PersonalView() {
                   {busy === a.account_key && <Loader2 size={13} className="animate-spin" />}
                   {armed === `unmark:${a.account_key}` ? "Yes, put it back in the books" : "Make it business again"}
                 </button>
+                <button
+                  onClick={() => removeCard(a)}
+                  disabled={busy !== null}
+                  className={armed === `remove:${a.account_key}`
+                    ? "ui-btn ui-btn-sm ui-btn-ink disabled:opacity-60"
+                    : "h-8 px-2.5 rounded-md text-[12px] text-muted hover:text-danger-ink hover:bg-danger-bg transition-colors disabled:opacity-60"}
+                >
+                  {armed === `remove:${a.account_key}` ? "Yes, remove it" : "Remove card"}
+                </button>
+                {armed === `remove:${a.account_key}` && removeNote(a.label)}
               </div>
             ))}
           </div>
@@ -314,7 +355,7 @@ export default function PersonalView() {
             <option value="">Make an account personal…</option>
             {candidates.map((c) => (
               <option key={c.account_key} value={c.account_key}>
-                {c.label}{c.institution ? `, ${c.institution}` : ""}{c.rows ? ` (${c.rows} on the books)` : ""}
+                {c.label}{c.institution ? `, ${c.institution}` : ""}{c.removed ? ` (removed, ${c.rows} still on the books)` : c.rows ? ` (${c.rows} on the books)` : ""}
               </option>
             ))}
           </select>
@@ -324,7 +365,32 @@ export default function PersonalView() {
               {armed === `mark:${chosen.account_key}` ? "Yes, make it personal" : "Make personal"}
             </Button>
           )}
+          {chosen && (
+            <Button onClick={() => removeCard(chosen)} disabled={busy !== null} variant={armed === `remove:${chosen.account_key}` ? "ink" : "outline"}>
+              {armed === `remove:${chosen.account_key}` ? "Yes, remove it" : "Remove card"}
+            </Button>
+          )}
         </div>
+        {chosen && armed === `remove:${chosen.account_key}` && <div className="mt-2">{removeNote(chosen.label)}</div>}
+        {kept && (
+          <div className="mt-4 min-w-0">
+            <p className="text-[12.5px] text-ink">
+              {kept.rows.length === 1 ? "1 charge" : `${kept.rows.length} charges`} from {kept.label} stayed on the books because{" "}
+              {kept.rows.length === 1 ? "it is" : "they are"} linked to a deal or bill. Unlink {kept.rows.length === 1 ? "it" : "them"} there, then pick
+              the card here and press Remove card again.
+            </p>
+            <div className="rounded-xl ring-1 ring-line divide-y divide-line min-w-0 mt-2">
+              {kept.rows.map((r) => (
+                <div key={r.id} className="flex flex-wrap items-baseline gap-x-3 px-3.5 py-2 min-w-0 text-[12.5px]">
+                  <span className="text-muted tabular-nums">{(r.posted_at ?? "").slice(0, 10)}</span>
+                  <span className="text-ink min-w-0 flex-1 basis-40 truncate">{r.description}</span>
+                  <span className="text-ink tabular-nums">{r.direction === "in" ? "+" : "-"}{fmtAmount(r.amount ?? 0)}</span>
+                </div>
+              ))}
+            </div>
+            <button onClick={() => setKept(null)} className="ui-link muted mt-2 !text-[12px]">Done</button>
+          </div>
+        )}
         {chosen && armed === `mark:${chosen.account_key}` && (
           <p className="text-[12px] text-ink-2 mt-2 leading-relaxed">
             {chosen.rows > 0

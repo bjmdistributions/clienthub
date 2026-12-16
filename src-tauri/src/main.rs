@@ -1393,6 +1393,7 @@ fn main() {
             personal::personal_overview,
             personal::personal_mark,
             personal::personal_unmark,
+            personal::remove_card,
             personal::personal_set_category,
             personal::personal_notify_get,
             personal::personal_notify_set,
