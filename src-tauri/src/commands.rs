@@ -22578,6 +22578,21 @@ fn pending_seen_through_another_link(incoming_pending: bool, copies: &[crate::ba
         && copies.iter().all(|c| crate::bank_dedup::pending_and_retracted(&c.raw_json) == (true, false))
 }
 
+/// R-813 (Jack, 2026-12-16: "even today i had to approve of 4 charges saying they were already in the system").
+/// A POSTED transaction whose every copy in the books is a posted row ANOTHER bank link brought in is that same
+/// payment seen through this link: same account, day, amount, direction and text, nothing the bank stamped
+/// disagreeing (`plaid_copies`), and the caller's count still lets a second identical payment in. It is held out
+/// as before, and no longer asked about: its row is answered `same_posted` by Ecliptr, which `bank_declined::record`
+/// opens again if the bank's own posted list ever shows the books lack it (Check against bank then brings it in).
+/// A copy with no link stamped (a statement, an older import) is asked about as before.
+fn posted_seen_through_another_link(incoming_pending: bool, pacct: &str, copies: &[crate::bank_dedup::TxnRow]) -> bool {
+    !incoming_pending && !pacct.is_empty() && !copies.is_empty() && copies.iter().all(|c| {
+        let pa = serde_json::from_str::<Value>(&c.raw_json).ok()
+            .and_then(|v| v.get("pa").and_then(|p| p.as_str()).map(str::to_string)).unwrap_or_default();
+        !pa.is_empty() && pa != pacct && crate::bank_dedup::pending_and_retracted(&c.raw_json) == (false, false)
+    })
+}
+
 /// R-805: the questions the rule above no longer asks, already open. An open "looked like a copy" row whose bank
 /// transaction is pending, and whose matched rows are each pending or no longer in the books, is closed as
 /// `same_pending`. Not `copy`: `bank_declined::record` brings a `same_pending` row back if the bank ever offers
@@ -22995,6 +23010,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
     let standby_account = |plaid_id: &str| key_of_plaid.get(plaid_id).is_some_and(|k| !fed.keys.contains(k));
     let mut standby = 0i64; // transactions skipped because another computer feeds their account
     let mut pending_elsewhere = 0i64; // R-805: pending charges already in the books through another link
+    let mut posted_elsewhere = 0i64; // R-813: posted charges already in the books through another link, not asked about
     // R-779: what was skipped, remembered until the books hold it, and every id the bank withdrew this pull.
     let mut left_to_feeder: Vec<crate::bank_waiting::Waiting> = Vec::new();
     let mut withdrawn: std::collections::HashSet<String> = Default::default();
@@ -23422,6 +23438,18 @@ pub async fn plaid_sync() -> Result<Value, String> {
                             status = "error";
                             error_msg = format!("save failed: {e}");
                             break;
+                        }
+                        // R-813: the same posted payment through another link is kept on the list, answered, not asked.
+                        if posted_seen_through_another_link(incoming_pending, &pacct, &copies) {
+                            let rid = crate::bank_declined::row_id(crate::bank_declined::COPY, &id);
+                            let open = conn.query_row("SELECT 1 FROM bank_declined WHERE id=?1 AND status='open'", [&rid], |_| Ok(())).is_ok();
+                            if open {
+                                if let Err(e) = crate::bank_declined::set_status(&conn, &rid, "same_posted", "Ecliptr", &now) {
+                                    tracing::warn!("plaid_sync: copy question {} not answered: {}", rid, e);
+                                    declined += 1;
+                                } else { posted_elsewhere += 1; }
+                            }
+                            continue;
                         }
                         declined += 1;
                         continue;
@@ -23929,6 +23957,7 @@ pub async fn plaid_sync() -> Result<Value, String> {
             settle_refused.extend(left);
         }
     }
+    if posted_elsewhere > 0 { tracing::info!("plaid_sync: {} posted charge(s) already in the books through another bank link, not asked about", posted_elsewhere); }
     if pending_elsewhere > 0 { tracing::info!("plaid_sync: {} pending charge(s) already in the books through another bank link, not asked about", pending_elsewhere); }
     if converged {
         if let Ok(c) = pool().get() {
@@ -35251,6 +35280,44 @@ mod r437_plaid_copy_tests {
         let (delivered, copies) = plaid_copies(vec![row("pA", "acctA", true)], &incoming("pB2", "acctB", true), true, "acctB", None, &removed);
         assert!(!(copies.len() > delivered + 1));
         assert!(!pending_seen_through_another_link(true, &[]));
+    }
+
+    #[test]
+    fn a_posted_charge_already_posted_through_another_link_is_not_a_question() {
+        // R-813: the four cards of 2026-12-16. Link A's posted row is in the books; link B offers the same one.
+        let removed = HashSet::new();
+        let ask = |cands: Vec<TxnRow>, inc_pending: bool| {
+            let (delivered, copies) = plaid_copies(cands, &incoming("qB", "acctB", inc_pending), inc_pending, "acctB", None, &removed);
+            (copies.len() > delivered, posted_seen_through_another_link(inc_pending, "acctB", &copies))
+        };
+        assert_eq!(ask(vec![row("qA", "acctA", false)], false), (true, true), "held out, and not asked about");
+        // A pending charge beside the other link's posted row is still asked about.
+        assert_eq!(ask(vec![row("qA", "acctA", false)], true), (true, false));
+        // A copy with no link stamped (a statement, an older import) is still asked about.
+        let mut old = row("qA", "acctA", false);
+        old.raw_json = String::new();
+        assert!(!posted_seen_through_another_link(false, "acctB", &[old]));
+        // Two real identical payments, one in the books: the caller's count lets the second in (one skip used).
+        let (delivered, copies) = plaid_copies(vec![row("qA", "acctA", false)], &incoming("qB2", "acctB", false), false, "acctB", None, &removed);
+        assert!(!(copies.len() > delivered + 1));
+        assert!(!posted_seen_through_another_link(false, "acctB", &[]));
+    }
+
+    #[test]
+    fn a_same_posted_answer_opens_again_when_the_bank_offers_that_id_again() {
+        // R-813: Check against bank finding the books lack it records it again; the answer does not swallow it.
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        let rawj = json!({"pa": "acctB", "tid": "r813a", "pnd": false}).to_string();
+        let d = plaid_decline(&plaid_txn_id("r813a"), "Sample Card \u{b7}\u{b7}2222", "2026-12-15", 12.5, "out", "SAMPLE SHOP", "", "SAMPLE SHOP",
+                              &rawj, crate::bank_declined::COPY, vec!["r813m_posted".to_string()]);
+        crate::bank_declined::record(&c, &d, "t1").unwrap();
+        let rid = crate::bank_declined::row_id(crate::bank_declined::COPY, &plaid_txn_id("r813a"));
+        crate::bank_declined::set_status(&c, &rid, "same_posted", "Ecliptr", "t2").unwrap();
+        let status = || c.query_row("SELECT status FROM bank_declined WHERE id=?1", [&rid], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(status(), "same_posted");
+        assert!(crate::bank_declined::record(&c, &d, "t3").unwrap());
+        assert_eq!(status(), "open");
     }
 
     #[test]
