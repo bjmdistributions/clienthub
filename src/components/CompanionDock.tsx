@@ -20,10 +20,20 @@ import {
   Target,
   Calendar,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   MessageSquare,
   Bell,
 } from "lucide-react";
 import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
+import {
+  isDockRight,
+  isDockTop,
+  parseDockCorner,
+  resolveSnapCorner,
+  shouldTuckOnRelease,
+  type DockCorner,
+} from "../lib/companionDockPosition";
 import {
   agentApi,
   type AgentMessage,
@@ -49,6 +59,7 @@ import StatusPill from "./StatusPill";
 type DrawerTab = "chat" | "leads" | "followups" | "journal" | "goals" | "calendar" | "providers";
 
 const CORNER_KEY = "ecliptr_companion_corner";
+const TUCK_KEY = "ecliptr_eclipse_tucked";
 const SLEEP_KEY = "ecliptr_companion_sleep";
 // R-795: the number on Eclipse he has already looked at. Kept on this computer; the website keeps its own.
 const SEEN_KEY = "ecliptr_eclipse_seen";
@@ -137,9 +148,98 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
   const [fullScreen, setFullScreen] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("chat");
   const [moreOpen, setMoreOpen] = useState(false);
-  const [corner] = useState<"right" | "left">(() =>
-    localStorage.getItem(CORNER_KEY) === "left" ? "left" : "right"
+  const [corner, setCorner] = useState<DockCorner>(() =>
+    parseDockCorner(localStorage.getItem(CORNER_KEY))
   );
+  const [tucked, setTucked] = useState<boolean>(
+    () => localStorage.getItem(TUCK_KEY) === "1"
+  );
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null);
+  const [snapPreview, setSnapPreview] = useState<DockCorner | "tuck" | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickUntilRef = useRef(0);
+
+  const persistCorner = useCallback((next: DockCorner) => {
+    setCorner(next);
+    try {
+      localStorage.setItem(CORNER_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const persistTucked = useCallback((next: boolean) => {
+    setTucked(next);
+    try {
+      localStorage.setItem(TUCK_KEY, next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+    if (next) setOpen(false);
+  }, []);
+
+  const handleDockPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || tucked) return;
+      if ((e.target as HTMLElement | null)?.closest("[data-dock-tuck]")) return;
+      const el = dockRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let active = false;
+      let lastDx = 0;
+      let lastDy = 0;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!active) {
+          if (Math.hypot(dx, dy) < 8) return;
+          active = true;
+        }
+        lastDx = dx;
+        lastDy = dy;
+        setDragOffset({ x: dx, y: dy });
+        const centerX = rect.left + rect.width / 2 + dx;
+        const centerY = rect.top + rect.height / 2 + dy;
+        if (shouldTuckOnRelease(centerX, window.innerWidth, corner, dx)) {
+          setSnapPreview("tuck");
+        } else {
+          setSnapPreview(resolveSnapCorner(centerX, centerY, window.innerWidth, window.innerHeight));
+        }
+      };
+
+      const finish = (cancelled: boolean) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        if (active) {
+          suppressClickUntilRef.current = Date.now() + 350;
+          if (!cancelled) {
+            const centerX = rect.left + rect.width / 2 + lastDx;
+            const centerY = rect.top + rect.height / 2 + lastDy;
+            if (shouldTuckOnRelease(centerX, window.innerWidth, corner, lastDx)) {
+              persistTucked(true);
+            } else {
+              persistCorner(resolveSnapCorner(centerX, centerY, window.innerWidth, window.innerHeight));
+            }
+          }
+        }
+        setDragOffset(null);
+        setSnapPreview(null);
+      };
+
+      const onUp = () => finish(false);
+      const onCancel = () => finish(true);
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+    },
+    [corner, persistCorner, persistTucked, tucked]
+  );
+
   const [sleeping, setSleeping] = useState<boolean>(
     () => localStorage.getItem(SLEEP_KEY) === "1"
   );
@@ -644,26 +744,76 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
     window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "coldcalls" }));
   };
 
-  const posClass = corner === "right" ? "right-5" : "left-5";
+  const onRight = isDockRight(corner);
+  const onTop = isDockTop(corner);
+  const posClass = onRight ? "right-5" : "left-5";
+  const vertClass = onTop ? "top-5" : "bottom-5";
+  const drawerVertClass = onTop ? "top-[86px]" : "bottom-[86px]";
+  const tuckHideClass = tucked
+    ? onRight
+      ? "translate-x-[calc(100%+28px)] opacity-0 pointer-events-none"
+      : "-translate-x-[calc(100%+28px)] opacity-0 pointer-events-none"
+    : "";
   const isSecondaryTab =
     tab === "journal" || tab === "goals" || tab === "calendar" || tab === "providers";
 
+  const snapCornerClasses: Record<DockCorner, string> = {
+    "top-right": "top-5 right-5",
+    "bottom-right": "bottom-5 right-5",
+    "top-left": "top-5 left-5",
+    "bottom-left": "bottom-5 left-5",
+  };
+
   return (
     <>
-      {/* Floating Corner Companion Launcher */}
+      {/* Snap-zone indicator while dragging Eclipse */}
+      {dragOffset && snapPreview && snapPreview !== "tuck" && (
+        <div
+          aria-hidden
+          className={`fixed ${snapCornerClasses[snapPreview]} z-[74] w-14 h-14 rounded-full border-2 border-dashed border-accent/70 bg-accent/10 pointer-events-none transition-all duration-150`}
+        />
+      )}
+      {dragOffset && snapPreview === "tuck" && (
+        <div
+          aria-hidden
+          className={`fixed ${onTop ? "top-5" : "bottom-5"} ${
+            onRight ? "right-0 rounded-l-xl border-r-0" : "left-0 rounded-r-xl border-l-0"
+          } z-[74] w-7 h-14 border-2 border-dashed border-accent/70 bg-accent/15 pointer-events-none transition-all duration-150`}
+        />
+      )}
+
+      {/* Floating Corner Companion Launcher (draggable to any corner + arrow to push off-screen) */}
       <div
-        className={`fixed bottom-5 ${posClass} z-[75] flex flex-col ${
-          corner === "right" ? "items-end" : "items-start"
-        } select-none`}
+        ref={dockRef}
+        onPointerDown={handleDockPointerDown}
+        onClickCapture={(e) => {
+          if (Date.now() < suppressClickUntilRef.current) {
+            e.stopPropagation();
+            e.preventDefault();
+          }
+        }}
+        style={
+          dragOffset
+            ? {
+                transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0) scale(1.05)`,
+                transition: "none",
+              }
+            : undefined
+        }
+        className={`group fixed ${vertClass} ${posClass} z-[75] flex items-center gap-1 ${
+          onRight ? "flex-row" : "flex-row-reverse"
+        } select-none touch-none ${
+          dragOffset ? "cursor-grabbing" : "transition-all duration-200 ease-out"
+        } ${tuckHideClass}`}
       >
         <CompanionAvatar
           mood={activeMood}
           size={56}
           badgeCount={sleeping && !open ? 0 : shownBadge}
           urgent={pulse?.urgent ?? false}
-          statusLabel={!open && !sleeping && shownBadge > 0 ? pulse?.status_label : undefined}
+          statusLabel={!open && !sleeping && shownBadge > 0 && !dragOffset ? pulse?.status_label : undefined}
           interactive
-          title="Open Eclipse (Ctrl+Shift+.)"
+          title="Open Eclipse (Ctrl+Shift+.) — Drag to move corners"
           onClick={() => {
             if (sleeping) {
               setSleeping(false);
@@ -673,7 +823,39 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
             setOpen((o) => !o);
           }}
         />
+        {!dragOffset && (
+          <button
+            type="button"
+            data-dock-tuck="1"
+            onClick={() => persistTucked(true)}
+            title="Push Eclipse off-screen"
+            aria-label="Push Eclipse off-screen"
+            className="w-5 h-9 rounded-lg border border-line bg-surface/90 text-muted hover:text-ink hover:bg-surface shadow-sm flex items-center justify-center opacity-55 group-hover:opacity-100 hover:opacity-100 transition-opacity cursor-pointer"
+          >
+            {onRight ? <ChevronRight size={13} /> : <ChevronLeft size={13} />}
+          </button>
+        )}
       </div>
+
+      {/* Edge arrow tab to bring Eclipse back when pushed off-screen */}
+      {tucked && (
+        <button
+          type="button"
+          onClick={() => persistTucked(false)}
+          title="Bring Eclipse back"
+          aria-label="Bring Eclipse back"
+          className={`fixed ${onTop ? "top-6" : "bottom-6"} ${
+            onRight
+              ? "right-0 rounded-l-xl border-r-0"
+              : "left-0 rounded-r-xl border-l-0"
+          } z-[75] w-6 hover:w-7 h-12 border border-line bg-surface/95 text-muted hover:text-ink shadow-md flex flex-col items-center justify-center gap-1 transition-all duration-150 cursor-pointer`}
+        >
+          {!sleeping && shownBadge > 0 && (
+            <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden />
+          )}
+          {onRight ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
+        </button>
+      )}
 
       {/* Redesigned Eclipse Floating Command Panel / Expanded Workspace Modal */}
       {open && (
@@ -689,7 +871,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
             className={
               fullScreen
                 ? "fixed inset-5 z-[85] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in"
-                : `fixed bottom-[86px] ${posClass} z-[80] w-[448px] max-w-[calc(100vw-2rem)] h-[650px] max-h-[calc(100vh-112px)] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in`
+                : `fixed ${drawerVertClass} ${posClass} z-[80] w-[448px] max-w-[calc(100vw-2rem)] h-[650px] max-h-[calc(100vh-112px)] rounded-2xl bg-surface border border-line shadow-2xl flex flex-col overflow-hidden animate-scale-in`
             }
           >
             {/* Clean Minimal Header */}
