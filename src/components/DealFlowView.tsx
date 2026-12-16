@@ -37,8 +37,8 @@ import { resolveNotificationSound } from "../lib/notificationSounds";
 import { useSessionMe } from "../lib/useSessionMe";
 import { noteChimedDeal } from "../lib/notices";
 import {
-  buyerLeg, canMoveDeal, canSeePayments, groupPayments, groupSummary, loadNumbersOf, money, paymentFiguresOf, supplierLeg,
-  type LegTone, type PaymentEntry, type PaymentLeg,
+  buyerLeg, canMoveDeal, canSeePayments, cardPaymentBalance, groupPayments, groupSummary, loadNumbersOf, money, openPaymentTotals, paymentFiguresOf, supplierLeg,
+  type LegTone, type PaymentEntry, type PaymentFigures, type PaymentLeg,
 } from "../lib/dealPayments";
 import { useNetsyncApplied, FreightStatusPill, AmountNeededPill, fileBase64, fileSize, keepSmall, FileDrop } from "./LogisticsBookingForm";
 import { LogisticsPayCell, useDealLogisticsPay } from "./LogisticsPay";
@@ -411,6 +411,13 @@ export default function DealFlowView() {
   const pendingCost  = pricedDeals.reduce((s, f) => s + projectedCostOf(f), 0) - pendingShip;
   const pendingProfit = pendingRev - pendingCost - pendingShip;
   const unpricedCount = openDeals.length - pricedDeals.length;
+  const invById = new Map(invoices.map((i) => [i.id, i]));
+  const openPayTotals = openPaymentTotals(
+    openDeals
+      .filter((f) => (invById.get(f.invoice_id)?.status ?? "").toLowerCase() !== "draft")
+      .map((f) => paymentFiguresOf(recon[f.id]))
+      .filter((x): x is PaymentFigures => x !== null)
+  );
 
   // Refunds section: every deal that went back whole, open ones first (most still owed
   // at the top), closed-out ones after them. Nothing is hidden behind a "Show done"
@@ -579,7 +586,7 @@ export default function DealFlowView() {
         ) : null}>
         {list.map((f) => (
           <DealFlowCard key={`${f.id}:${openNonce}`} flow={f} onReload={load} refund={refundMap[f.id]}
-            reconStatus={recon[f.id]} lines={described.get(f.id)} label={labels[f.id]} stage={key} />
+            reconStatus={recon[f.id]} lines={described.get(f.id)} label={labels[f.id]} stage={key} showNumbers={numbers} />
         ))}
       </PipelineSection>
       </Fragment>
@@ -616,6 +623,7 @@ export default function DealFlowView() {
             label={labels[f.id]}
             stage={described.get(f.id)?.section}
             chainRole={roleLabel}
+            showNumbers={numbers}
             forceOpen={jumpDeal && jumpDeal.id === f.id ? { section: jumpDeal.section, nonce: jumpDeal.nonce } : undefined}
           />
         </div>
@@ -684,6 +692,36 @@ export default function DealFlowView() {
             <Kpi label="Revenue" value={pendingRev} format={fmtAmount} />
             <Kpi label="Supplier cost" value={pendingCost} format={fmtAmount} />
             <Kpi label="Shipping" value={pendingShip} format={fmtAmount} />
+          </div>
+        </>
+      )}
+      {showPayments && openPayTotals.count > 0 && (
+        <>
+          <div className="hsep" />
+          <div className="grid grid-cols-1 gap-x-2 py-1.5 sm:grid-cols-[minmax(0,1fr)_1px_minmax(0,1fr)]">
+            <Kpi
+              label="Left to be paid by buyers"
+              value={openPayTotals.buyerLeft}
+              format={fmtAmount}
+              caption={
+                openPayTotals.buyerDeals > 0
+                  ? `${openPayTotals.buyerDeals} open ${openPayTotals.buyerDeals === 1 ? "deal" : "deals"} waiting on buyer`
+                  : "All open buyers paid"
+              }
+            />
+            <div className="vsep hidden sm:block mt-4" />
+            <Kpi
+              label="Left to pay suppliers"
+              value={openPayTotals.supplierLeft}
+              format={fmtAmount}
+              caption={
+                openPayTotals.supplierDeals > 0
+                  ? `${openPayTotals.supplierDeals} open ${openPayTotals.supplierDeals === 1 ? "deal" : "deals"} to pay${openPayTotals.uncostedDeals > 0 ? ` · ${openPayTotals.uncostedDeals} need cost` : ""}`
+                  : openPayTotals.uncostedDeals > 0
+                    ? `${openPayTotals.uncostedDeals} still need${openPayTotals.uncostedDeals === 1 ? "s" : ""} supplier cost`
+                    : "All open suppliers paid"
+              }
+            />
           </div>
         </>
       )}
@@ -1161,8 +1199,8 @@ function SupplierInvoices({ flow, locked, onReload }: { flow: DealFlow; locked: 
 }
 
 function DealFlowCard({
-  flow, onReload, refund, reconStatus, lines, label, stage, chainRole, forceOpen,
-}: { flow: DealFlow; stage?: DealSection; chainRole?: string; forceOpen?: { section: SectionKey; nonce: number }; onReload: () => void; lines?: DealDescription; label?: { category: string; brand: string }; refund?: { refund_owed: number; refunded: number; remaining: number; done?: boolean }; reconStatus?: PaymentFlags & { needs_financials: boolean; has_financials: boolean; fully_reconciled: boolean; buyer_missing: boolean; supplier_missing: boolean; needs_review: boolean; shipping_missing?: boolean } }) {  // Collapsed by default, unless another screen asked for this deal on a step (R-401).
+  flow, onReload, refund, reconStatus, lines, label, stage, chainRole, forceOpen, showNumbers,
+}: { flow: DealFlow; stage?: DealSection; chainRole?: string; forceOpen?: { section: SectionKey; nonce: number }; showNumbers?: boolean; onReload: () => void; lines?: DealDescription; label?: { category: string; brand: string }; refund?: { refund_owed: number; refunded: number; remaining: number; done?: boolean }; reconStatus?: PaymentFlags & { needs_financials: boolean; has_financials: boolean; fully_reconciled: boolean; buyer_missing: boolean; supplier_missing: boolean; needs_review: boolean; shipping_missing?: boolean; no_buyer_link?: boolean; no_supplier_link?: boolean; buyer_target?: number; buyer_paired?: number; buyer_left?: number; supplier_target?: number; supplier_paired?: number; supplier_left?: number; cost_kept?: boolean } }) {  // Collapsed by default, unless another screen asked for this deal on a step (R-401).
   const [wanted] = useState<SectionKey | null>(() => {
     if (openTarget && openTarget.invoice === flow.invoice_number) { const s = openTarget.section; openTarget = null; return s; }
     return null;
@@ -1366,6 +1404,35 @@ function DealFlowCard({
           </div>
           <div className="pl-[26px]">
             {lines && <DealLines lines={lines} />}
+            {!isComplete && showNumbers && (() => {
+              const figs = paymentFiguresOf(reconStatus);
+              if (!figs) return null;
+              const bal = cardPaymentBalance(figs, si(flow.stage) >= si("payment_received"));
+              return (
+                <div className="mt-1.5 flex items-center gap-x-4 gap-y-1 flex-wrap text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); setIsOpen(true); go("link"); }}
+                    title="Open Link financials"
+                    className="inline-flex items-baseline gap-1.5 text-left hover:underline underline-offset-2"
+                  >
+                    <span className="text-muted">Left from buyer:</span>
+                    <span className={`font-semibold tabular-nums ${LEG_TONE[bal.buyer.tone]}`}>{bal.buyer.value}</span>
+                    {bal.buyer.detail && <span className="text-[11.5px] text-muted tabular-nums">({bal.buyer.detail})</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); setIsOpen(true); go(bal.supplier.value === "Cost needed" ? "supplier" : "link"); }}
+                    title={bal.supplier.value === "Cost needed" ? "Open Supplier cost" : "Open Link financials"}
+                    className="inline-flex items-baseline gap-1.5 text-left hover:underline underline-offset-2"
+                  >
+                    <span className="text-muted">Left to pay supplier:</span>
+                    <span className={`font-semibold tabular-nums ${LEG_TONE[bal.supplier.tone]}`}>{bal.supplier.value}</span>
+                    {bal.supplier.detail && <span className="text-[11.5px] text-muted tabular-nums">({bal.supplier.detail})</span>}
+                  </button>
+                </div>
+              );
+            })()}
             {/* R-489: what was sold, at reading size; freight and shipping lines are charges, not goods. */}
             <div className="mt-1.5 flex items-center gap-2 min-w-0">
               {chainRole ? (

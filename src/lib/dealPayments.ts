@@ -157,6 +157,76 @@ export function groupSummary(g: Pick<PaymentGroupOut<unknown>, "entries" | "buye
   ].filter(Boolean).join(", ");
 }
 
+export interface OpenPaymentTotals {
+  count: number;
+  buyerLeft: number;
+  buyerDeals: number;
+  supplierLeft: number;
+  supplierDeals: number;
+  uncostedDeals: number;
+}
+
+/** Totals across active non-draft deals: how much is still left to be paid by buyers and left to pay to suppliers. */
+export function openPaymentTotals(list: PaymentFigures[]): OpenPaymentTotals {
+  let buyerLeft = 0;
+  let buyerDeals = 0;
+  let supplierLeft = 0;
+  let supplierDeals = 0;
+  let uncostedDeals = 0;
+  for (const r of list) {
+    if (r.buyer_left > OWED) { buyerLeft += r.buyer_left; buyerDeals += 1; }
+    if (r.supplier_left > OWED) { supplierLeft += r.supplier_left; supplierDeals += 1; }
+    if (costNotEntered(r)) uncostedDeals += 1;
+  }
+  return { count: list.length, buyerLeft, buyerDeals, supplierLeft, supplierDeals, uncostedDeals };
+}
+
+export interface BalanceReadout {
+  value: string;
+  detail: string;
+  tone: LegTone;
+}
+
+/** Compact per-deal readout of what is left to be paid by the buyer and left to pay to the supplier. */
+export function cardPaymentBalance(r: PaymentFigures, markedPaid: boolean): { buyer: BalanceReadout; supplier: BalanceReadout } {
+  let buyer: BalanceReadout;
+  if (r.buyer_left > OWED) {
+    const part = r.buyer_paired > LINKED;
+    const detail = part
+      ? `${money(r.buyer_paired)} of ${money(r.buyer_target)} paid`
+      : markedPaid ? "marked paid, not linked" : "";
+    buyer = { value: money(r.buyer_left), detail, tone: part ? "part" : "owed" };
+  } else if (r.buyer_paired > LINKED) {
+    buyer = { value: "Paid", detail: money(r.buyer_paired), tone: "done" };
+  } else if (r.no_buyer_link) {
+    buyer = { value: "No record", detail: "", tone: "quiet" };
+  } else {
+    buyer = { value: "$0", detail: "", tone: "quiet" };
+  }
+
+  let supplier: BalanceReadout;
+  if (costNotEntered(r)) {
+    supplier = { value: "Cost needed", detail: "", tone: "owed" };
+  } else if (r.supplier_left > OWED) {
+    const part = r.supplier_paired > LINKED;
+    supplier = {
+      value: money(r.supplier_left),
+      detail: part ? `${money(r.supplier_paired)} of ${money(r.supplier_target)} paid` : "",
+      tone: part ? "part" : "owed",
+    };
+  } else if (r.supplier_paired > LINKED) {
+    supplier = { value: "Paid", detail: money(r.supplier_paired), tone: "done" };
+  } else if (r.cost_kept && r.supplier_target <= LINKED) {
+    supplier = { value: "Kept", detail: "", tone: "quiet" };
+  } else if (r.no_supplier_link) {
+    supplier = { value: "No record", detail: "", tone: "quiet" };
+  } else {
+    supplier = { value: "$0", detail: "", tone: "quiet" };
+  }
+
+  return { buyer, supplier };
+}
+
 // ─── who sees it, and who can move a load ─────────────────────────────────
 
 /** The Payments view is all dollars, so it shows to whoever may see deal dollars (the switch, or an admin). */

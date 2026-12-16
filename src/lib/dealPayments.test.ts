@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
-  PAYMENT_GROUPS, buyerLeg, canMoveDeal, canSeePayments, costNotEntered, groupPayments, groupSummary, hasAnyLoad, loadNumbersOf, money,
-  paymentFiguresOf, paymentGroupOf, stillNeeded, supplierLeg, type PaymentEntry, type PaymentFigures, type PaymentGroup,
+  PAYMENT_GROUPS, buyerLeg, canMoveDeal, canSeePayments, cardPaymentBalance, costNotEntered, groupPayments, groupSummary, hasAnyLoad, loadNumbersOf, money,
+  openPaymentTotals, paymentFiguresOf, paymentGroupOf, stillNeeded, supplierLeg, type PaymentEntry, type PaymentFigures, type PaymentGroup,
 } from "./dealPayments";
 
 // R-479: invented deals. A 10,000 invoice with 7,000 of supplier cost unless a case says otherwise.
@@ -180,5 +180,56 @@ describe("who sees the Payments view and who can move a load", () => {
   it("splits the load numbers", () => {
     expect(loadNumbersOf({ load_numbers: "LD-0101 LD-0102" })).toEqual(["LD-0101", "LD-0102"]);
     expect(loadNumbersOf({})).toEqual([]);
+  });
+});
+
+describe("openPaymentTotals", () => {
+  it("sums buyer_left, supplier_left, and uncosted deal counts across open deals", () => {
+    const totals = openPaymentTotals([
+      fig(buyerPart), // buyer_left 6000, supplier_left 7000
+      fig({ ...buyerDone, supplier_target: 0, supplier_left: 0 }), // uncosted
+      fig({ ...buyerDone, supplier_paired: 7000, supplier_left: 0 }), // all settled
+      fig({ buyer_paired: 0, buyer_left: 2500, buyer_target: 2500, supplier_paired: 1000, supplier_target: 3000, supplier_left: 2000 }),
+    ]);
+    expect(totals).toEqual({
+      count: 4,
+      buyerLeft: 8500,
+      buyerDeals: 2,
+      supplierLeft: 9000,
+      supplierDeals: 2,
+      uncostedDeals: 1,
+    });
+  });
+
+  it("ignores kept costs when counting uncosted deals", () => {
+    const totals = openPaymentTotals([
+      fig({ ...buyerDone, supplier_target: 0, supplier_left: 0, cost_kept: true }),
+    ]);
+    expect(totals).toEqual({ count: 1, buyerLeft: 0, buyerDeals: 0, supplierLeft: 0, supplierDeals: 0, uncostedDeals: 0 });
+  });
+});
+
+describe("cardPaymentBalance", () => {
+  it("shows unpaid, part-paid, and paid states for buyer and supplier", () => {
+    const unpaid = cardPaymentBalance(fig(), false);
+    expect(unpaid.buyer).toEqual({ value: "$10,000", detail: "", tone: "owed" });
+    expect(unpaid.supplier).toEqual({ value: "$7,000", detail: "", tone: "owed" });
+
+    const part = cardPaymentBalance(fig({ ...buyerPart, supplier_paired: 2000, supplier_left: 5000 }), false);
+    expect(part.buyer).toEqual({ value: "$6,000", detail: "$4,000 of $10,000 paid", tone: "part" });
+    expect(part.supplier).toEqual({ value: "$5,000", detail: "$2,000 of $7,000 paid", tone: "part" });
+
+    const paid = cardPaymentBalance(fig({ ...buyerDone, supplier_paired: 7000, supplier_left: 0 }), true);
+    expect(paid.buyer).toEqual({ value: "Paid", detail: "$10,000", tone: "done" });
+    expect(paid.supplier).toEqual({ value: "Paid", detail: "$7,000", tone: "done" });
+  });
+
+  it("flags marked-paid buyer with no bank link, missing supplier cost, and kept supplier cost", () => {
+    const marked = cardPaymentBalance(fig({ supplier_target: 0, supplier_left: 0 }), true);
+    expect(marked.buyer).toEqual({ value: "$10,000", detail: "marked paid, not linked", tone: "owed" });
+    expect(marked.supplier).toEqual({ value: "Cost needed", detail: "", tone: "owed" });
+
+    const kept = cardPaymentBalance(fig({ ...buyerDone, supplier_target: 0, supplier_left: 0, cost_kept: true }), true);
+    expect(kept.supplier).toEqual({ value: "Kept", detail: "", tone: "quiet" });
   });
 });
