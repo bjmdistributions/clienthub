@@ -1597,3 +1597,16 @@ button.chat-react { cursor: pointer; padding: 0; }
 .chat-ctx-q { margin: 4px 10px 8px; font-size: 13px; color: rgb(var(--c-muted)); }
 .chat-ctx-sep { height: 1px; margin: 4px 6px; background: rgb(var(--c-line-2)); }
 @media (prefers-reduced-motion: reduce) { .chat-drop, .chat-ctx { animation: none; } }
+
+.client-finances {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));
+  gap:8px; margin:22px 0 16px; padding:6px 0; border-block:1px solid rgb(var(--c-line));
+}
+.client-finances .ui-fig { font-size:20px; letter-spacing:-.025em; white-space:normal; overflow-wrap:anywhere; }
+.client-finances > :first-child .ui-fig { font-size:25px; font-weight:700; }
+
+.client-overview { container-type:inline-size; }
+@container (min-width: 780px) {
+  .client-overview > .grid { grid-template-columns:minmax(0,1fr) 32%; gap:28px; }
+  .client-overview > .grid > aside { grid-template-columns:minmax(0,1fr); border-left:1px solid rgb(var(--c-line)); padding-left:22px; }
+}

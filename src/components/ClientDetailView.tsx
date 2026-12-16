@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { buyerBalances, balancePdf } from "../lib/outstanding";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeFile } from "@tauri-apps/plugin-fs";
+import { canSeePayments } from "../lib/dealPayments";
+import { useSessionMe } from "../lib/useSessionMe";
 import TierBadge from "./TierBadge";
 import {
   api, Client, Interaction, Invoice, BuyerTier, CustomField, CompanyInfo,
@@ -11,7 +16,7 @@ import StatusPill from "./StatusPill";
 import Switch from "./Switch";
 import { Button } from "./ui";
 import CustomerPortalPanel from "./CustomerPortalPanel";
-import { ProfileGrid, ProfileCard, Facts, Fact, KpiBand } from "./ProfileLayout";
+import { ProfileGrid, ProfileCard, Facts, Fact } from "./ProfileLayout";
 import CreditPanel from "./CreditPanel";
 import PersonPayments from "./PersonPayments";
 import PersonPickerModal, { PersonRef } from "./PersonPicker";
@@ -494,6 +499,7 @@ export function ActivityStream({ items, header }: { items: StreamItem[]; header?
  */
 
 export type DealRow = {
+  due?: number;
   invoice: Invoice;
   flow: DealFlow | undefined;
   items: LineItem[];
@@ -510,7 +516,8 @@ function DealSection({ title, icon, rows, tone, empty, defaultOpen, showStage }:
   showStage: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
-  const value = rows.reduce((sum, r) => sum + (r.invoice.total || 0), 0);
+  const value = rows.reduce((sum, r) => sum + (r.due ?? r.invoice.total), 0);
+  const showDue = showStage && rows.some(r => r.due != null);
   const count = tone === "danger" ? "ui-count urgent" : "ui-count";
 
   return (
@@ -523,7 +530,7 @@ function DealSection({ title, icon, rows, tone, empty, defaultOpen, showStage }:
           <span className={count}>{rows.length}</span>
         </span>
         <span className="flex items-center gap-3">
-          <span className="text-[14px] font-medium text-ink tabular-nums">{fmtAmount(value)}</span>
+          <span className="text-[14px] font-medium text-ink tabular-nums">{fmtAmount(value)}{showDue ? " outstanding" : ""}</span>
           <ChevronDown size={15} className={`text-muted transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
         </span>
       </button>
@@ -532,7 +539,7 @@ function DealSection({ title, icon, rows, tone, empty, defaultOpen, showStage }:
         <p className="text-[14px] text-muted pb-4 animate-fade-in">{empty}</p>
       ) : (
         <div className="pb-3 animate-fade-in">
-          {rows.map(({ invoice, flow, items, refunded }) => {
+          {rows.map(({ invoice, flow, items, refunded, due }) => {
             const supplier = flow ? primarySupplierLabel(flow.supplier_payments) : "";
             return (
               <div key={invoice.id} className="py-3 shadow-[inset_0_1px_0_rgb(var(--c-line))]">
@@ -566,6 +573,7 @@ function DealSection({ title, icon, rows, tone, empty, defaultOpen, showStage }:
                   <div className="flex items-center gap-1 flex-shrink-0">
                     <span className={`text-[14px] font-medium tabular-nums ${tone === "danger" ? "line-through text-faint" : "text-ink"}`}>
                       {fmtAmount(invoice.total)}
+                      {due != null && due > 0 && <span className="block text-right text-[12px] text-warning-ink">{fmtAmount(due)} due</span>}
                     </span>
                     {invoice.number && (
                       <button onClick={() => openDeal(invoice.number)} title="Open this deal in Deal flow"
@@ -627,7 +635,7 @@ export function PartyLinkPanel({
   linkedPayments: CounterpartyPaymentRow[];
   /** Deals where the linked party supplied the goods. */
   theirDeals: { flow: DealFlow; amount: number; paid: number }[];
-  theirSide: { revenue: number; open: number; invoices: number };
+  theirSide: { revenue: number; open: number | null; invoices: number };
   ourSide: { cost: number; deals: number; last: string | null };
   position: number;
   onOpenPicker: () => void;
@@ -742,7 +750,7 @@ export function PartyLinkPanel({
         <p className="ui-note mt-0.5">Money from them. This is revenue.</p>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mt-2">
           <StatTile label="Paid us" value={fmtAmount(theirSide.revenue)} tone="success" />
-          <StatTile label="Still open" value={fmtAmount(theirSide.open)} tone={theirSide.open > 0 ? "warning" : "muted"} />
+          <StatTile label="Still open" value={theirSide.open == null ? "—" : fmtAmount(theirSide.open)} tone={(theirSide.open ?? 0) > 0 ? "warning" : "muted"} />
           <StatTile label="Invoices" value={String(theirSide.invoices)} tone="ink" />
         </div>
         {!linkedDetailIsCost && linkedDetail}
@@ -782,6 +790,10 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showSendDetails, setShowSendDetails] = useState(false);
   const [interactions, setInteractions] = useState<Interaction[]>([]);
+  const loadId = useRef(0);
+  const seesMoney = canSeePayments(useSessionMe());
+  const [balance, setBalance] = useState<ReturnType<typeof buyerBalances> | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [summary, setSummary] = useState<string | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -825,15 +837,17 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
   }, [clientId]);
 
   const load = async () => {
+    const sequence = ++loadId.current;
     const c = await api.getClient(clientId);
+    if (sequence !== loadId.current) return;
     if (!c) { onBack(); return; }
     setClient(c);
-    setInteractions(await api.listInteractions(clientId));
-    setInvoices(await api.listInvoicesForClient(clientId));
+    const history = await api.listInteractions(clientId);
+    if (sequence !== loadId.current) return;
+    setInteractions(history);
+    setBalance(null);
     api.getBuyerTier(clientId).then(setTier).catch(() => {});
-    api.listDealFlows()
-      .then((all) => setFlows(dedupeByInvoice(all.filter((f) => f.client_id === clientId))))
-      .catch(() => setFlows([]));
+    await refreshBalance().catch(() => toast("Could not check outstanding invoices", "error"));
     api.refundStatusAll()
       .then((rows) => {
         const m: Record<string, number> = {};
@@ -843,6 +857,40 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
       .catch(() => setRefundByDeal({}));
     api.counterpartyPayments("client", clientId, c.name).then(setPayments).catch(() => setPayments([]));
   };
+
+  async function refreshBalance() {
+    const sequence = loadId.current;
+    const [orders, all, links] = await Promise.all([
+      api.listInvoicesForClient(clientId), api.listDealFlows(),
+      seesMoney ? api.reconciliationStatusAll().catch(() => null) : null,
+    ]);
+    if (sequence !== loadId.current) return null;
+    const current = dedupeByInvoice(all.filter(f => f.client_id === clientId));
+    setInvoices(orders);
+    setFlows(current);
+    const result = links && buyerBalances(orders, current, links);
+    setBalance(result);
+    return result;
+  }
+
+  async function downloadOutstanding() {
+    if (!client || downloading) return;
+    setDownloading(true);
+    try {
+      const statement = await refreshBalance();
+      if (!statement) throw new Error("Could not verify payments. Try again.");
+      if (!statement.bills.length) { toast("No outstanding invoices"); return; }
+      const date = localDay();
+      const path = await save({ defaultPath: "Outstanding-" + client.name.replace(/[^a-z0-9]+/gi, "-") + "-" + date + ".pdf",
+        filters: [{name:"PDF", extensions:["pdf"]}] });
+      if (!path) return;
+      const company = await api.getCompanyInfo();
+      const pdf = await balancePdf(await import("pdf-lib"), company?.name || "", client.name, statement, date);
+      await writeFile(path, pdf);
+      toast("Outstanding invoices saved");
+    } catch (e) { toast(String(e), "error"); }
+    finally { setDownloading(false); }
+  }
 
   const loadLink = async () => {
     try {
@@ -890,7 +938,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
     } catch {}
   };
 
-  useEffect(() => { load(); loadLink(); }, [clientId]);
+  useEffect(() => { load(); loadLink(); }, [clientId, seesMoney]);
   useEffect(() => {
     Promise.all([api.listClients(), api.listSuppliers()])
       .then(([cs, ss]) => setPeople([
@@ -950,7 +998,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
     } finally { setLinkBusy(false); }
   };
 
-  if (!client)
+  if (!client || client.id !== clientId)
     return (
       <div className="text-muted">
         <button onClick={onBack} className="flex items-center gap-1.5 text-[13px] font-medium text-muted hover:text-ink mb-5">
@@ -964,10 +1012,10 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
   // sent invoice isn't really outstanding, and a voided paid one isn't revenue.
   const live = invoices.filter((i) => !i.voided);
   const today = localDay();
-  const unpaid = live.filter((i) => i.status === "sent" || i.status === "overdue");
-  const overdueInvs = unpaid.filter((i) => i.status === "overdue" || i.due_date.slice(0, 10) < today);
-  const overdueTotal = overdueInvs.reduce((s, i) => s + i.total, 0);
-  const outstanding = unpaid.reduce((s, i) => s + i.total, 0);
+  const dueById = new Map(balance?.bills.map(b => [b.invoice.id, b.due]));
+  const overdueInvs = live.filter(i => dueById.has(i.id) && (i.status === "overdue" || (i.due_date && i.due_date.slice(0, 10) < today)));
+  const overdueTotal = overdueInvs.reduce((s, i) => s + (dueById.get(i.id) || 0), 0);
+  const outstanding = balance?.total ?? 0;
   const notYetDue = outstanding - overdueTotal;
   const paid = live.filter((i) => i.status === "paid").reduce((s, i) => s + i.total, 0);
   // total_revenue is the authoritative refund-netted figure from the backend.
@@ -1001,6 +1049,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
       const flow = flowFor.get(invoice.id);
       const row: DealRow = {
         invoice,
+        due: balance ? dueById.get(invoice.id) ?? 0 : undefined,
         flow,
         items: parseLineItems(invoice.line_items_json),
         refunded: flow ? (refundByDeal[flow.id] || 0) : 0,
@@ -1245,7 +1294,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
         <div className="flex items-start gap-4 min-w-0">
           <div className="w-12 h-12 rounded-full bg-surface-3 text-ink flex items-center justify-center text-[15px] font-medium flex-shrink-0">{initials}</div>
           <div className="min-w-0">
-            <h2 className="text-[20px] font-medium text-ink truncate">{client.name}</h2>
+            <h2 className="text-[25px] tracking-tight font-bold text-ink break-words">{client.name}</h2>
             <div className="flex items-center gap-x-4 gap-y-0.5 mt-1 flex-wrap text-[13px] text-muted">
               {client.company && <span className="inline-flex items-center gap-1.5"><Building2 size={14} /> {client.company}</span>}
               <span className="inline-flex items-center gap-1.5" title="Sales rep"><User size={14} /> Rep: <span className={`font-medium ${rep ? "text-ink-2" : "text-faint"}`}>{repDisplay}</span></span>
@@ -1267,7 +1316,8 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
 
         {/* Edit / Delete: restored after the profile redesign. Delete is a
             deliberate two-step (type-the-name) confirm to prevent data loss. */}
-        <div data-row-fits="index.css puts .cd-actions under the name in a pane below 808px" className="cd-actions flex items-center justify-end gap-2 flex-wrap flex-shrink-0">
+        <div data-row-fits="index.css puts .cd-actions under the name in a pane below 808px" className="cd-actions flex items-center justify-end gap-2 flex-wrap max-w-full">
+          {seesMoney && <Button variant="ink" disabled={downloading} onClick={downloadOutstanding} icon={<FileText size={14} />}>{downloading ? "Checking payments…" : "Outstanding PDF"}</Button>}
           <Button
             icon={<Send size={14} />}
             onClick={() => setShowSendDetails(true)}
@@ -1338,40 +1388,24 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
           </StatusPill>
         )}
       </div>
-      <div className="hsep" />
 
       {/* Money first. Profit leads, it is the figure Jack has said repeatedly
           is the one that matters. Outstanding and Paid joined the band from the
           old details card, so every money figure is in one row. */}
-      <div className="mt-2">
-        <KpiBand cols={6}>
-          <StatTile
-            label="Profit"
-            value={flows.length === 0 ? "-" : fmtAmount(clientProfit)}
-            tone={clientProfit < 0 ? "danger" : "success"}
-            hint={refundedTotal > 0 ? `after ${fmtAmount(refundedTotal)} refunded` : `${completed.length} completed deal${completed.length === 1 ? "" : "s"}`}
-          />
-          <StatTile label="Revenue" value={fmtAmount(revenue)} tone="ink" hint="paid invoices, net of refunds" />
-          <StatTile
-            label="Overdue"
-            value={fmtAmount(overdueTotal)}
-            tone={overdueTotal > 0 ? "danger" : "muted"}
-            hint={notYetDue > 0.01 ? `${fmtAmount(notYetDue)} more not yet due` : undefined}
-          />
-          <StatTile
-            label="Open deals"
-            value={String(openDeals.length)}
-            tone={openDeals.length > 0 ? "warning" : "muted"}
-            hint={`${sentCount} invoice${sentCount === 1 ? "" : "s"} sent · last activity ${relTime(lastActivityRaw)}`}
-          />
-          <StatTile label="Outstanding" value={fmtAmount(outstanding)} tone={outstanding > 0 ? "warning" : "muted"} hint="sent, not yet paid" />
-          <StatTile label="Paid" value={fmtAmount(paid)} tone="success" hint="every paid invoice" />
-        </KpiBand>
+      <div className="client-finances">
+        <StatTile label="Profit" value={flows.length ? fmtAmount(clientProfit) : "-"} tone={clientProfit < 0 ? "danger" : "success"}
+          hint={refundedTotal > 0 ? "After " + fmtAmount(refundedTotal) + " refunded" : undefined} />
+        <StatTile label="Revenue" value={fmtAmount(revenue)} />
+        <StatTile label="Overdue" value={balance ? fmtAmount(overdueTotal) : "—"} tone={overdueTotal > 0 ? "danger" : "muted"}
+        />
+        <StatTile label="Open deals" value={String(dealRows.current.length)} hint={"Last activity " + relTime(lastActivityRaw)} />
+        <StatTile label="Outstanding" value={balance ? fmtAmount(outstanding) : "—"} tone={outstanding > 0 ? "warning" : "muted"} />
+        <StatTile label="Paid" value={fmtAmount(paid)} />
       </div>
 
       <NextActionBand actions={actions} followUp={followUp} onFollowUp={saveFollowUp} />
 
-      <div className="mt-4">
+      <div className="mt-4 client-overview">
         <ProfileGrid
           main={<>
             {/* ── The three deal sections (R-235) ──────────────── */}
@@ -1392,7 +1426,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
               rows={dealRows.completed}
               tone="success"
               empty="They have not closed a deal yet."
-              defaultOpen
+              defaultOpen={false}
               showStage={false}
             />
             <DealSection
@@ -1414,7 +1448,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
                 linked={linkedSupplier}
                 linkedPayments={linkedPaymentsShown}
                 theirDeals={theirDeals}
-                theirSide={{ revenue, open: outstanding, invoices: sentCount }}
+                theirSide={{ revenue, open: balance?.total ?? null, invoices: sentCount }}
                 ourSide={{ cost: costToThem, deals: theirDeals.length, last: linkedSupplier?.last_deal_date || null }}
                 position={revenue - costToThem}
                 onOpenPicker={() => setLinkPicker(true)}

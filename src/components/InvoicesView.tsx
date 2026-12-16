@@ -1,6 +1,8 @@
 import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Package, Plus, RotateCcw, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, Client, Invoice, LineItem, PaymentMethod, LineItemTemplate, Payment, CompanyInfo, InvoiceTemplate, DealFlow, type BuyBrief, type ManifestGridSheet, type PurchaseRow } from "../lib/api";
+import { buyerBalances, quickUpdate } from "../lib/outstanding";
+import { can } from "../lib/permissions";
 import { canSeePayments } from "../lib/dealPayments";
 import { chargingOf, invoiceCost, invoiceCostLines } from "../lib/buyLoads";
 import { useSessionMe } from "../lib/useSessionMe";
@@ -124,10 +126,20 @@ export default function InvoicesView() {
   // invoice_id -> its deal, for the profit column and tile. R-392: profit is the deal's,
   // the figure Deal flow shows; invoices.profit is a completion snapshot that editing a
   // completed deal's costs does not rewrite.
+  const loadId = useRef(0);
+  const showBalance = canSeePayments(useSessionMe());
+  const [balance, setBalance] = useState<ReturnType<typeof buyerBalances> | null>(null);
   const [flowMap, setFlowMap] = useState<Record<string, { id: string; stage: string; cost: number; net: number }>>({});
 
   const load = async () => {
-    const [inv, cli, flows, refundList] = await Promise.all([api.listInvoices(), api.listClients(), api.listDealFlows().catch(() => []), api.refundStatusAll().catch(() => [])]);
+    const sequence = ++loadId.current;
+    const [inv, cli, all, refundList, links] = await Promise.all([
+      api.listInvoices(), api.listClients(), api.listDealFlows().catch(() => null), api.refundStatusAll().catch(() => []),
+      showBalance ? api.reconciliationStatusAll().catch(() => null) : null,
+    ]);
+    if (sequence !== loadId.current) return;
+    const flows = all ?? [];
+    setBalance(links && all ? buyerBalances(inv, all, links) : null);
     setInvoices(inv);
     setClients(cli);
     const fm: Record<string, { id: string; stage: string; cost: number; net: number }> = {};
@@ -140,7 +152,7 @@ export default function InvoicesView() {
     setFlowMap(fm);
     setRefundMap(Object.fromEntries(refundList.map((r) => [r.deal_flow_id, r])));
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [showBalance]);
 
   // R-235: the client screen hands an invoice over by stashing its id, the same
   // way it hands a deal to Deal flow. Read it once and clear it, so returning to
@@ -295,7 +307,7 @@ export default function InvoicesView() {
     return true;
   });
   // Voided invoices are excluded from all money totals.
-  const outstanding   = invoices.filter((i) => i.status !== "paid" && !isVoided(i)).reduce((s, i) => s + i.total, 0);
+
   // R-131: past due is a date test, not a status label. Reading status === "overdue"
   // alone missed genuinely late "sent" rows (the overdue sweep is a job, not a
   // guarantee) and counted voided paper — mark_overdue_invoices has historically
@@ -305,7 +317,7 @@ export default function InvoicesView() {
   // Compare YYYY-MM-DD strings against localDay() — new Date on a bare date string
   // parses UTC midnight and reads a day early in Central (R-159).
   const todayLocal    = localDay();
-  const overdueCount  = invoices.filter((i) =>
+  const overdueCount = balance ? balance.bills.filter(({invoice}) => invoice.due_date && invoice.due_date.slice(0,10) < todayLocal).length : invoices.filter((i) =>
     (i.status === "sent" || i.status === "overdue")
     && !isVoided(i)
     && !!i.due_date && i.due_date.slice(0, 10) < todayLocal
@@ -352,7 +364,7 @@ export default function InvoicesView() {
         <Button variant="ink" onClick={() => { setEditing(null); setShowForm(true); }} icon={<Plus size={14} />}>New invoice</Button>
       </PageActions>
 
-      <p className="m-0 mb-3.5 ml-1 text-[14px] text-muted">{invoices.length} total · {fmtAmount(outstanding)} outstanding</p>
+      <p className="m-0 mb-3.5 ml-1 text-[14px] text-muted">{invoices.length} total · {balance ? fmtAmount(balance.total) : "—"} outstanding</p>
 
       {/* Tabs */}
       <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
@@ -622,6 +634,8 @@ export default function InvoicesView() {
       {/* Detail panel */}
       {detailId && detailInvoice && (
         <InvoiceDetailPanel
+          key={detailInvoice.id}
+          due={balance?.bills.find(b => b.invoice.id === detailInvoice.id)?.due}
           invoice={detailInvoice}
           onReload={() => {
             api.getInvoice(detailInvoice.id).then((fresh) => { if (fresh) setDetailInvoice(fresh); }).catch(() => {});
@@ -1617,12 +1631,13 @@ function MenuItem({ icon: Icon, label, onClick, danger }: {
   );
 }
 
-function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onResend, onDelete, onVoid }: {
-  invoice: Invoice; clientName: string; onReload: () => void; onClose: () => void;
+function InvoiceDetailPanel({ invoice, due, clientName, onReload, onClose, onPdf, onResend, onDelete, onVoid }: {
+  invoice: Invoice; due?: number; clientName: string; onReload: () => void; onClose: () => void;
   onPdf: () => void; onResend: () => void; onDelete: () => void;
   onVoid: (voided: boolean) => void;
 }) {
-  const seesCost = canSeePayments(useSessionMe());
+  const employee = useSessionMe();
+  const seesCost = canSeePayments(employee);
   const voided = isVoided(invoice);
   const items: LineItem[]  = JSON.parse(invoice.line_items_json || "[]");
 
@@ -1635,6 +1650,27 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
   const [linking, setLinking] = useState(false);
   // Direct Pull from warehouse modal right on the invoice detail panel.
   const [pullOpen, setPullOpen] = useState(false);
+  const [quick, setQuick] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  async function saveQuick(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      const input = quickUpdate(invoice, items, new FormData(event.currentTarget));
+      const fresh = await api.getInvoice(invoice.id);
+      if (!fresh || isVoided(fresh) || fresh.line_items_json !== invoice.line_items_json ||
+          fresh.notes !== invoice.notes || fresh.due_date !== invoice.due_date || fresh.tax !== invoice.tax)
+        throw new Error("Invoice changed. Reopen it before editing.");
+      await api.updateInvoice(invoice.id, input);
+      setQuick(false);
+      setMoneyRev(n => n+1);
+      onReload();
+      toast("Invoice saved");
+    } catch (e) { toast(String(e), "error"); }
+    finally { setSaving(false); }
+  }
 
   const handlePullFromWarehouse = async (grabbed: GrabLineItem[]) => {
     if (!grabbed.length) return;
@@ -1706,7 +1742,7 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
     if (voided) { setDealFlow(null); return; }
     api.getDealFlowByInvoice(invoice.id).then((f) => { if (alive) setDealFlow(f); }).catch(() => {});
     return () => { alive = false; };
-  }, [invoice.id, voided]);
+  }, [invoice.id, voided, invoice.total]);
 
   const statCol = (s: string) => {
     if (s === "void")    return "bg-surface-3 text-muted";
@@ -1718,16 +1754,40 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
 
   return (
     <>
-      <div className="fixed inset-0 bg-black/20 backdrop-blur-[2px] z-40" onClick={onClose} />
-      <div className="fixed inset-y-0 right-0 w-[480px] max-w-[92vw] bg-surface shadow-[0_0_50px_rgba(0,0,0,0.12)] h-full overflow-auto z-50 animate-slide-in-right" onClick={(e) => e.stopPropagation()}>
+      <div className="fixed inset-0 bg-black/20 backdrop-blur-[2px] z-40" onClick={quick ? undefined : onClose} />
+      <div className="fixed inset-y-0 right-0 w-[480px] max-w-[92vw] bg-surface shadow-[0_0_50px_rgba(0,0,0,0.12)] h-full overflow-auto flex flex-col z-50 animate-slide-in-right" onClick={(e) => e.stopPropagation()}>
         <div className="sticky top-0 bg-surface/95 backdrop-blur-sm border-b border-line px-6 py-4 flex items-center justify-between z-10">
-          <h3 className="text-[14px] font-medium text-ink font-mono">{invoice.number}</h3>
-          <button onClick={onClose} title="Close" aria-label="Close" className="ui-ib"><X size={16} /></button>
-        </div>
-
-        <div className="px-6 py-5 space-y-5">
+          <h3 className="text-[16px] font-bold text-ink break-all">{invoice.number}</h3>
           <StatusPill className={statCol(invoice.status.toLowerCase())}>{statusLabel(invoice)}</StatusPill>
-
+          <div className="flex items-center gap-2">
+            {!voided && !quick && can(employee, "deal_flow:edit") && <button className="ui-ib" aria-label="Quick edit invoice" title="Quick edit invoice" onClick={() => setQuick(true)}><Edit2 size={16} /></button>}
+            <button disabled={saving} onClick={quick ? () => setQuick(false) : onClose} aria-label={quick ? "Cancel edit" : "Close"} className="ui-ib"><X size={16} /></button>
+          </div>
+        </div>
+        {quick ? (
+          <form onSubmit={saveQuick} className="px-6 py-5 space-y-4 shrink-0">
+            <div className="text-[16px] font-medium">{clientName}</div>
+            <label className="block text-[13px]">Due date<input className={inp} type="date" required name="due" defaultValue={invoice.due_date.slice(0,10)} /></label>
+            {items.map((it,i) => <div key={i} className="grid grid-cols-2 gap-2 border-t border-line pt-3 text-[13px]">
+              <label className="col-span-2">Description<input className={inp} name={"desc"+i} required defaultValue={it.description} /></label>
+              <label>Quantity<input className={inp} type="number" step="any" required name={"qty"+i} defaultValue={it.qty} /></label>
+              <label>Rate<input className={inp} type="number" step="any" required name={"rate"+i} defaultValue={it.rate} /></label>
+            </div>)}
+            <label className="block text-[13px]">Notes<textarea className={inp + " !h-auto py-2"} name="notes" rows={3} defaultValue={invoice.notes || ""} /></label>
+            <div className="sticky bottom-0 py-4 flex justify-end gap-2 bg-surface">
+              <button type="button" disabled={saving} onClick={()=>setQuick(false)} className="ui-btn">Cancel</button>
+              <button disabled={saving} className="ui-btn ui-btn-ink">{saving ? "Saving…" : "Save changes"}</button>
+            </div>
+          </form>
+        ) : <>
+        <div className="px-6 py-5 space-y-5 grow shrink-0">
+          <div>
+            <div className="flex items-center justify-between flex-wrap gap-2 tabular-nums">
+              <span className="text-[32px] font-bold tracking-tight">{fmtAmount(invoice.total)}</span>
+              {due != null && <span className="text-warning-ink text-[14px]">{fmtAmount(due)} due</span>}
+            </div>
+            <div className="text-[16px] font-medium">{clientName}</div>
+          </div>
           {voided && (
             <div className="flex items-center gap-2 bg-surface-2 border border-line rounded-xl px-4 py-3 text-[12.5px] text-ink-2">
               <XCircle size={15} className="text-muted flex-shrink-0" />
@@ -1735,16 +1795,11 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
             </div>
           )}
 
-          <div>
-            <div className="text-[12.5px] font-medium text-muted mb-0.5">Client</div>
-            <div className="text-[14px] font-medium text-ink mt-0.5">{clientName}</div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid gap-2" style={{gridTemplateColumns:"repeat(auto-fit,minmax(90px,1fr))"}}>
             {[
               { label: "Issue date", val: invoice.issue_date.slice(0, 10) },
               { label: "Due date",   val: invoice.due_date.slice(0, 10) },
-              ...(invoice.sent_at ? [{ label: "Sent", val: new Date(invoice.sent_at).toLocaleDateString() }] : []),
+              ...(invoice.sent_at ? [{ label: "Sent", val: invoice.sent_at.slice(0, 10) }] : []),
             ].map((r) => (
               <div key={r.label}>
                 <div className="text-[12.5px] font-medium text-muted">{r.label}</div>
@@ -1767,7 +1822,7 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
                 </button>
               )}
             </div>
-            <table className="w-full text-[13px]">
+            <div className="overflow-x-auto"><table className="w-full text-[13px]">
               <thead className="bg-surface-2 rounded-lg">
                 <tr>
                   <th className="text-left px-3 py-2 text-[12px] font-medium text-muted rounded-l-lg">Description</th>
@@ -1786,7 +1841,7 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </div>
 
           {/* Totals */}
@@ -1813,76 +1868,54 @@ function InvoiceDetailPanel({ invoice, clientName, onReload, onClose, onPdf, onR
               so a cost typed against an invoice fights the deal for them and is reverted
               the next time it recomputes. No deal yet → nothing to cost, and no editor. */}
           {dealFlow && (
-            <InvoiceCostSection
+            <details className="border-t border-line">
+              <summary className="py-3 text-[14px] font-medium cursor-pointer">Cost &amp; profit</summary>
+              <InvoiceCostSection
               flow={dealFlow}
               invoiceTotal={invoice.total}
               shippingCharged={invoice.shipping_charged}
               onReload={() => api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {})}
-            />
+              />
+            </details>
           )}
 
           {/* Pair the buyer payment to this invoice's deal, then run any refund. */}
           {/* R-438: a change in either panel (a payment, a refund, a resold move, closing it)
               reloads this deal and refreshes the other panel, so neither shows stale figures. */}
-          {dealFlow && <ReconciliationPanel flow={dealFlow} reloadKey={moneyRev}
-            onChange={() => { setMoneyRev((n) => n + 1); api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {}); }} />}
+          {dealFlow && (
+            <details className="border-t border-line">
+              <summary className="py-3 text-[14px] font-medium cursor-pointer">Payment matching</summary>
+              <ReconciliationPanel flow={dealFlow} reloadKey={moneyRev} onChange={() => {
+                onReload();
+                setMoneyRev(n => n + 1);
+                api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {});
+              }} />
+            </details>
+          )}
           {dealFlow && <RefundWorkspace dealFlowId={dealFlow.id} reloadKey={moneyRev}
             onChange={() => { setMoneyRev((n) => n + 1); api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {}); }} />}
         </div>
 
-        <div className="sticky bottom-0 bg-surface/95 backdrop-blur-sm border-t border-line px-6 py-4 space-y-2.5">
-          <button onClick={async () => { try { await api.openInvoicePdf(invoice.id); } catch (e: any) { toast(String(e), "error"); } }}
-            title="Open the invoice PDF in your browser"
-            className="ui-btn ui-btn-block">
-            <ExternalLink size={15} /> View invoice
-          </button>
-          <button onClick={onPdf} title="Save the invoice PDF to your invoices folder"
-            className="ui-btn ui-btn-ink">
-            <Download size={15} /> Download PDF
-          </button>
-          {voided ? (
-            <div className="flex gap-2.5">
-              <button onClick={() => onVoid(false)} title="Restore this voided invoice"
-                className="ui-btn flex-1">
-                <RotateCcw size={13} /> Un-void invoice
-              </button>
-              <button onClick={onDelete} title="Move to Archive (restorable)"
-                className="ui-btn ui-btn-danger flex-1">
-                <Trash2 size={13} /> Delete
-              </button>
+        <div className="sticky bottom-0 bg-surface border-t border-line px-5 py-4 flex shrink-0 flex-wrap items-center gap-2">
+          <button className="ui-btn" onClick={()=>api.openInvoicePdf(invoice.id).catch(e=>toast(String(e),"error"))}><ExternalLink size={14}/> Open PDF</button>
+          {voided ? <button className="ui-btn" onClick={()=>onVoid(false)}>Restore invoice</button> : <>
+            <button className="ui-btn" onClick={onResend}><Send size={14}/> {invoice.sent_at ? "Resend" : "Send"}</button>
+            <button className="ui-btn ui-btn-ink" title="Request payment via Stripe" onClick={()=>api.createPaymentRequest(invoice.id).catch(e=>toast(String(e),"error"))}><CreditCard size={14}/> Pay</button>
+          </>}
+          <details className="relative ml-auto">
+            <summary className="ui-ib list-none" aria-label="More invoice actions"><MoreVertical size={16}/></summary>
+            <div className="absolute bottom-full mb-2 right-0 w-56 bg-surface border border-line shadow-lg rounded-xl p-1" onClick={e=>e.currentTarget.closest("details")?.removeAttribute("open")}>
+              <MenuItem icon={Download} label="Download PDF" onClick={onPdf} />
+              {!voided && <>
+                <MenuItem icon={Package} label="Pull from warehouse" onClick={()=>setPullOpen(true)} />
+                <MenuItem icon={Package} label="Link to a load" onClick={()=>setLinking(true)} />
+                <MenuItem icon={XCircle} label="Mark deal fell through" onClick={()=>onVoid(true)} />
+              </>}
+              <MenuItem icon={Trash2} label="Delete" danger onClick={onDelete} />
             </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap gap-2.5">
-                <button onClick={onResend} title={invoice.sent_at ? "Resend invoice" : "Send invoice"}
-                  className="ui-btn flex-1">
-                  <Send size={13} /> {invoice.sent_at ? "Resend" : "Send"}
-                </button>
-                <button onClick={async () => { try { await api.createPaymentRequest(invoice.id); } catch(e: any) { toast(String(e), "error"); } }}
-                  className="ui-btn flex-1"
-                  title="Request payment via Stripe">
-                  <CreditCard size={13} /> Pay
-                </button>
-                <button onClick={onDelete} title="Move to Archive (restorable)"
-                  className="ui-btn ui-btn-danger flex-1">
-                  <Trash2 size={13} /> Delete
-                </button>
-              </div>
-              <button onClick={() => setPullOpen(true)} title="Search warehouse inventory across all pallets and pull items directly onto this invoice"
-                className="ui-btn ui-btn-block">
-                <Package size={14} /> Pull from warehouse
-              </button>
-              <button onClick={() => setLinking(true)} title="Put this invoice on a load or a delivery: its units come off it and the landed cost goes on its deal"
-                className="ui-btn ui-btn-block">
-                Link to a load
-              </button>
-              <button onClick={() => onVoid(true)} title="Void this invoice: drops it from the owed totals; nothing is deleted"
-                className="ui-btn ui-btn-block">
-                <XCircle size={13} /> Mark deal fell through
-              </button>
-            </>
-          )}
+          </details>
         </div>
+        </>}
       </div>
       {pullOpen && (
         <InvoiceWarehousePicker
