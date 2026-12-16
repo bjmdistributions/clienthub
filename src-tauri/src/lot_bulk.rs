@@ -191,18 +191,9 @@ impl BulkEdit {
         if let Some((mode, val)) = valid_price_op(&self.price_mode, self.price_value) {
             let ptype = lot.price_type.unwrap_or("per_unit");
             if ptype != "custom" {
-                let is_total = ptype == "total";
-                let base_cost = if lot.total_cost > 0.0 {
-                    if is_total {
-                        Some(lot.total_cost)
-                    } else if lot.quantity > 0 {
-                        Some(lot.total_cost / lot.quantity as f64)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                // `total_cost` is already on the price's footing: the cost of one unit on a lot
+                // priced a unit, the whole cost on a lot priced whole. It is never divided again.
+                let base_cost = (lot.total_cost > 0.0).then_some(lot.total_cost);
                 let computed = match mode {
                     "add_dollars" if lot.asking_price > 0.0 => Some(lot.asking_price + val),
                     "add_percent" if lot.asking_price > 0.0 => Some(lot.asking_price * (1.0 + val / 100.0)),
@@ -252,7 +243,7 @@ mod tests {
             location: Some("Newark, NJ"),
             supplier: Some("Acme"),
             asking_price: 10.0,
-            total_cost: 600.0,
+            total_cost: 6.0,
             quantity: 100,
             price_type: Some("per_unit"),
         }
@@ -370,7 +361,7 @@ mod tests {
         assert_eq!(c.asking_price, Some(8.5));
         assert_eq!(blob(&c)["prev_price"], json!(10.0));
 
-        // Markup over cost: cost is $600/100 = $6.00/unit, +$2.00 -> $8.00 (drops from $10.00)
+        // Markup over cost: cost is $6.00 a unit, 100 units, +$2.00 -> $8.00 (drops from $10.00)
         let cost_up = BulkEdit { price_mode: Some("markup_cost_dollars".into()), price_value: Some(2.0), ..Default::default() };
         let c = cost_up.apply(&lot("{}"));
         assert_eq!(c.asking_price, Some(8.0));
