@@ -1896,7 +1896,7 @@ function InvoiceDetailPanel({ invoice, due, clientName, onReload, onClose, onPdf
             onChange={() => { setMoneyRev((n) => n + 1); api.getDealFlowByInvoice(invoice.id).then(setDealFlow).catch(() => {}); }} />}
         </div>
 
-        <div className="sticky bottom-0 bg-surface border-t border-line px-5 py-4 flex shrink-0 flex-wrap items-center gap-2">
+        <div className="sticky bottom-0 bg-surface border-t border-line px-5 py-4 flex flex-wrap items-center gap-2">
           <button className="ui-btn" onClick={()=>api.openInvoicePdf(invoice.id).catch(e=>toast(String(e),"error"))}><ExternalLink size={14}/> Open PDF</button>
           {voided ? <button className="ui-btn" onClick={()=>onVoid(false)}>Restore invoice</button> : <>
             <button className="ui-btn" onClick={onResend}><Send size={14}/> {invoice.sent_at ? "Resend" : "Send"}</button>
