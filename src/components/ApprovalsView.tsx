@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, isUnavailable, type ApprovalRequest, type CallRequest, type Client, type LeadNotification, type LotDetails, type LotFeedHeld, type LotFeedWaiting, type Me } from "../lib/api";
-import { billsApi, type BillOut, type PickTxn } from "../lib/billsApi";
+import { billsApi, pushApi, type BillOut, type PickTxn } from "../lib/billsApi";
 import { countOf, doneRows, rowsOn, tabOf, taskRow, wordsOf, type DoneRow, type InboxKind, type InboxRow } from "../lib/inbox";
 import { refreshTeamUnread, teamApi, useTeamTasks, type TeamTask } from "../lib/teamApi";
 import { openConversationWith, startTask, taskHand } from "../lib/teamOpen";
@@ -11,15 +11,15 @@ import NeedsYou, { useNeedsYou, type Need } from "./NeedsYou";
 import { lotPriceBlock } from "../lib/price";
 import { fmtAmount } from "../lib/format";
 import PendingReviewModal from "./PendingReviewModal";
-import { Inbox, X, Reply } from "lucide-react";
+import { BellOff, Inbox, X, Reply } from "lucide-react";
 import StatusPill from "./StatusPill";
 import { openLoadInLogistics } from "./LogisticsPayCarriers";
 import { LEAD_OPEN_KEY } from "./SupplierLeadsInbox";
 import {
-  BILL_OPEN_KEY, CALENDAR_OPEN_DAY_KEY, CALENDAR_OPEN_PLAN_KEY, CALL_OPEN_KEY, GROUP_LABEL, callRow, canOpenTarget, canSeeGroup, customerRow, noticeRow, noticeTarget, requestRow,
-  type NoticeGroup, type NoticeTarget,
+  BILL_OPEN_KEY, CALENDAR_OPEN_DAY_KEY, CALENDAR_OPEN_PLAN_KEY, CALL_OPEN_KEY, GROUP_LABEL, NOTICE_SWITCH_LABEL, callRow, canOpenTarget, canSeeGroup, customerRow, noticeRow, noticeTarget, requestRow, switchOf,
+  type NoticeGroup, type NoticeSwitch, type NoticeTarget,
 } from "../lib/notices";
-import type { NoticeState } from "../lib/useNotices";
+import { noticePrefsChanged, type NoticeState } from "../lib/useNotices";
 import { can, isAdmin } from "../lib/permissions";
 import { localDay } from "../lib/format";
 import { renewalLine } from "../lib/renewals";
@@ -1008,6 +1008,38 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     if (t.status === "not_started") { try { await teamApi.moveTask(t.id, "started"); refreshTeamUnread(); } catch { /* the screen still opens */ } }
     startTask(t, me);
   };
+  const [mutedBanner, setMutedBanner] = useState<NoticeSwitch | null>(null);
+  const muteBannerTimer = useRef<number | null>(null);
+  const muteCategory = async (sw: NoticeSwitch) => {
+    try {
+      await pushApi.set({ [sw]: false });
+      noticePrefsChanged();
+      if (notices) {
+        for (const n of [...notices.team, ...notices.leads]) {
+          if (switchOf(n.kind) === sw) notices.drop(n.id);
+        }
+        notices.refresh();
+      }
+      setMutedBanner(sw);
+      if (muteBannerTimer.current) window.clearTimeout(muteBannerTimer.current);
+      muteBannerTimer.current = window.setTimeout(() => setMutedBanner(null), 10_000);
+      toast(`Turned off ${NOTICE_SWITCH_LABEL[sw]} notifications`);
+    } catch {
+      notSaved();
+    }
+  };
+  const unmuteCategory = async (sw: NoticeSwitch) => {
+    try {
+      await pushApi.set({ [sw]: true });
+      noticePrefsChanged();
+      setMutedBanner(null);
+      notices?.refresh();
+      toast(`${NOTICE_SWITCH_LABEL[sw]} notifications turned back on`);
+    } catch {
+      notSaved();
+    }
+  };
+
   // The one thing a row's button does. With `run` it does it at once; without, the row opens in place with its controls.
   const actOf = (r: Item): { words: string; run?: () => void } | null => {
     if (r.task) {
@@ -1026,7 +1058,13 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     const n = r.n, target = noticeTarget(n), canOpen = canOpenTarget(target, me);
     if ((r.kind === "bill_due" || r.kind === "bill_overdue") && target?.to === "bill" && target.id && canOpen) return { words: "Mark paid" };
     if (r.group === "leads") return { words: "See details" };
-    if (r.kind !== "bill_paid" && target && canOpen) return { words: OPEN_WORDS[target.to], run: () => openNotice(n) };
+    if (r.kind !== "bill_paid" && target && canOpen) {
+      let words = OPEN_WORDS[target.to];
+      if (r.kind === "bank_txn" && n.payload_json) {
+        try { if (JSON.parse(n.payload_json).smart_match) words = "Open ledger"; } catch { /* ignore */ }
+      }
+      return { words, run: () => openNotice(n) };
+    }
     return null;
   };
 
@@ -1035,6 +1073,7 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
     const a = actOf(r);
     const open = sel === r.key;
     const gone = !!leaving[r.key];
+    const sw = r.n ? switchOf(r.kind) : null;
     return (
       <div key={r.key} className="border-t border-line-2">
         <div className="py-3 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -1049,6 +1088,16 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
             {a && (
               <button onClick={a.run ?? (() => setSel(open ? null : r.key))} aria-expanded={a.run ? undefined : open} className={`ui-btn ui-btn-dark flex-shrink-0`}>
                 {!a.run && open ? "Close" : a.words}
+              </button>
+            )}
+            {sw && (
+              <button
+                onClick={() => muteCategory(sw)}
+                title={`Stop receiving ${NOTICE_SWITCH_LABEL[sw]} notifications. You can turn them back on in Settings.`}
+                className={`${BTN_LINE} flex-shrink-0 inline-flex items-center gap-1.5`}
+              >
+                <BellOff size={13} />
+                Don't receive
               </button>
             )}
             <button onClick={() => { if (open) setSel(null); startClear(r); }} title="Clear it off this list. You can undo it for a few seconds." className={`${BTN_LINE} flex-shrink-0`}>Clear</button>
@@ -1135,6 +1184,14 @@ export function ApprovalsView({ me, notices }: { me?: Me | null; notices?: Notic
         </div>
       ) : !ready ? null : (
         <div>
+          {mutedBanner && (
+            <div className="mb-4 py-2.5 px-3 rounded-lg border border-line-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <span className="min-w-0 flex-1 basis-40 text-[13px] text-muted">
+                You won't receive {NOTICE_SWITCH_LABEL[mutedBanner].toLowerCase()} notifications anymore. You can turn them back on in Settings.
+              </span>
+              <button onClick={() => unmuteCategory(mutedBanner)} className={`${BTN_LINE} flex-shrink-0`}>Undo</button>
+            </div>
+          )}
           {/* A read that failed says so above the list, so a short list is never taken for a clear one. */}
           {failedGroups.map((g) => (
             <div key={g} className="py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">

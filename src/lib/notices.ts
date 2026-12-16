@@ -220,13 +220,23 @@ export function mergeSeen(prev: readonly string[] | null, ids: readonly string[]
 
 /** R-492: the switch in Settings, Notifications, that decides whether a notice of this kind is raised: the same
  *  per-person switches as the phone's pushes, so one choice covers both. null for a kind no switch covers. */
-export type NoticeSwitch = "bills" | "quotes" | "bank" | "logistics" | "deals" | "plans";
+export type NoticeSwitch = "bills" | "quotes" | "bank" | "logistics" | "deals" | "plans" | "forms";
+export const NOTICE_SWITCH_LABEL: Record<NoticeSwitch, string> = {
+  bills: "Bills",
+  quotes: "Quotes from logistics",
+  bank: "Bank activity",
+  logistics: "Logistics",
+  deals: "Deals completed",
+  plans: "Calendar & weekly plans",
+  forms: "Form submissions",
+};
 export function switchOf(kind: string): NoticeSwitch | null {
   if (/^bill_/.test(kind) || /^carrier_/.test(kind) || kind === "logistics_pay_due") return "bills";
   if (kind === "logistics_quote" || kind === "logistics_bol") return "quotes";
-  if (kind === "bank_txn") return "bank";
+  if (kind === "bank_txn" || kind === "bank_check" || kind === "tax_set_aside") return "bank";
   if (kind === "deal_complete" || kind === "deal_milestone") return "deals";
   if (kind === "plan_due" || kind === "plan_assigned") return "plans";
+  if (kind === "supply_lead" || kind === "call_request" || kind === "call_urgent" || kind === "supplier_profile") return "forms";
   return null;
 }
 
@@ -437,10 +447,13 @@ export function noticeRow(n: LeadNotification): NoticeRow | null {
   const kind: string = n.kind;
   if (!isTeamNoticeKind(kind) && !isLeadNoticeKind(kind)) return null;
   // R-493: a bank row's amount is the one figure it carries. R-571: it reads "Money in" or "Charge" by its direction;
-  // a notice from before the payload named one keeps its own title.
+  // smart buyer payment matches keep their tailored title.
   if (kind === "bank_txn") {
-    const dir = payloadOf(n).money_in;
-    const label = dir === true ? "Money in" : dir === false ? "Charge" : text(n.title) || ROW_INFO.bank_txn.label;
+    const pl = payloadOf(n);
+    const dir = pl.money_in;
+    const label = pl.smart_match && text(n.title)
+      ? text(n.title)
+      : dir === true ? "Money in" : dir === false ? "Charge" : text(n.title) || ROW_INFO.bank_txn.label;
     return { key: `n:${n.id}`, ...ROW_INFO.bank_txn, kind, label, subject: text(n.body), dueDay: "", createdAt: n.created_at || "", moneyIn: dir === true };
   }
   // R-496: a completed deal reads its invoice number under "Deal completed".

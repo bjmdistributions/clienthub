@@ -716,6 +716,18 @@ describe("R-493: a new bank row", () => {
     expect(canOpenTarget({ to: "bank" }, { permissions: ["deal_flow:view"] } as never)).toBe(false);
     expect(canSeeGroup("bank", { permissions: ["deal_flow:view"] } as never)).toBe(false);
   });
+  it("keeps the smart buyer payment title when payload carries smart_match", () => {
+    const smart = note("b_smart", "bank_txn", {
+      title: "Looks like Ali paid Invoice #1042",
+      body: "$10,000.00 received. Open ledger to verify.",
+      created_at: hoursAgo(1),
+      payload_json: JSON.stringify({ money_in: true, rail: "wire", smart_match: "full", buyer_name: "Ali", invoice_number: "1042" }),
+    });
+    const r = noticeRow(smart)!;
+    expect(r.label).toBe("Looks like Ali paid Invoice #1042");
+    expect(r.subject).toBe("$10,000.00 received. Open ledger to verify.");
+    expect(r.moneyIn).toBe(true);
+  });
 });
 
 describe("R-571: three tiers, one meaning each", () => {
@@ -769,7 +781,8 @@ describe("R-492: the switches that decide a pop-up", () => {
     expect(switchOf("logistics_quote")).toBe("quotes");
     expect(switchOf("logistics_bol")).toBe("quotes");
     expect(switchOf("bank_txn")).toBe("bank");
-    expect(switchOf("supply_lead")).toBeNull();
+    expect(switchOf("supply_lead")).toBe("forms");
+    expect(switchOf("unknown_kind")).toBeNull();
   });
   it("count a switch as on unless it is stored off, and a failed read keeps every alert", () => {
     expect(switchOn({ bank: false }, "bank")).toBe(false);
