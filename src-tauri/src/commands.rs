@@ -11384,6 +11384,25 @@ pub async fn draft_deals(action: String, id: Option<String>, body: Option<Value>
         "batch_drop" => http.post(format!("{base}/api/drafts/drop")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
         "batch_approve" => http.post(format!("{base}/api/drafts/approve")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
         "batch_reopen" => http.post(format!("{base}/api/drafts/reopen")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
+        "bulk_update" => http.post(format!("{base}/api/drafts/bulk-update")).json(&body.unwrap_or_else(|| json!({ "ids": [] }))),
+        "photo_rotate" => {
+            let b = body.unwrap_or_else(|| json!({}));
+            let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !safe_draft_segment(name) {
+                return Err("Invalid photo name".into());
+            }
+            let degrees = b.get("degrees").and_then(|v| v.as_i64()).unwrap_or(90);
+            http.post(format!("{base}/api/drafts/{}/photo/{name}/rotate", need_id()?))
+                .json(&json!({ "degrees": degrees }))
+        }
+        "photo_delete" => {
+            let b = body.unwrap_or_else(|| json!({}));
+            let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !safe_draft_segment(name) {
+                return Err("Invalid photo name".into());
+            }
+            http.delete(format!("{base}/api/drafts/{}/photo/{name}", need_id()?))
+        }
         "private" => http.post(format!("{base}/api/drafts/{}/private", need_id()?)).json(&json!({})),
         "approve" => http.post(format!("{base}/api/drafts/{}/approve", need_id()?)).json(&json!({})),
         "disapprove" => http.post(format!("{base}/api/drafts/{}/disapprove", need_id()?)).json(&json!({})),
@@ -13101,12 +13120,21 @@ pub async fn bulk_edit_lots(ids: Vec<String>, edit: crate::lot_bulk::BulkEdit) -
     let mut changed = 0;
     for id in ids {
         let conn = pool().get().map_err(|e| e.to_string())?;
-        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn.query_row(
-            "SELECT category, details_json, location, supplier FROM inventory WHERE id = ?1", [&id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).ok();
+        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, f64, f64, i64, Option<String>)> = conn.query_row(
+            "SELECT category, details_json, location, supplier, COALESCE(asking_price, 0), COALESCE(total_cost, 0), COALESCE(quantity, 0), price_type FROM inventory WHERE id = ?1", [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).ok();
         // A lot deleted since it was selected is skipped: a synced write for a missing id lands as a blank lot.
-        let Some((category, details_json, location, supplier)) = row else { continue };
-        let c = edit.apply(&crate::lot_bulk::LotNow { category: category.as_deref(), details_json: details_json.as_deref(), location: location.as_deref(), supplier: supplier.as_deref() });
+        let Some((category, details_json, location, supplier, asking_price, total_cost, quantity, price_type)) = row else { continue };
+        let c = edit.apply(&crate::lot_bulk::LotNow {
+            category: category.as_deref(),
+            details_json: details_json.as_deref(),
+            location: location.as_deref(),
+            supplier: supplier.as_deref(),
+            asking_price,
+            total_cost,
+            quantity,
+            price_type: price_type.as_deref(),
+        });
         if c.is_empty() { continue; }
         let mut sets: Vec<String> = Vec::new();
         let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -13115,6 +13143,7 @@ pub async fn bulk_edit_lots(ids: Vec<String>, edit: crate::lot_bulk::BulkEdit) -
             let now = chrono::Utc::now().to_rfc3339();
             sets.push("updated_at = ?".into()); cols.insert("updated_at".into(), serde_json::json!(now)); params.push(Box::new(now));
         }
+        if let Some(v) = c.asking_price { sets.push("asking_price = ?".into()); cols.insert("asking_price".into(), serde_json::json!(v)); params.push(Box::new(v)); }
         if let Some(v) = c.category { sets.push("category = ?".into()); cols.insert("category".into(), serde_json::json!(v)); params.push(Box::new(v)); }
         if let Some(v) = c.details_json { sets.push("details_json = ?".into()); cols.insert("details_json".into(), serde_json::json!(v)); params.push(Box::new(v)); }
         if let Some(v) = c.location { sets.push("location = ?".into()); cols.insert("location".into(), serde_json::json!(v)); params.push(Box::new(v)); }
@@ -13526,6 +13555,84 @@ pub async fn remove_lot_photo(lot_id: String, photo_path: String) -> Result<Vec<
     cols.insert("photos_json".into(), json!(new_json));
     cols.insert("updated_at".into(), json!(now));
     crate::sync::record_upsert("inventory", &lot_id, cols).map_err(|e| e.to_string())?;
+    Ok(photos)
+}
+
+/// Rotate a single inventory lot photo by 90/180/270 degrees, saving under a new unique filename
+/// so local webview, other synced devices, and the public storefront all refresh immediately.
+#[tauri::command]
+pub async fn rotate_lot_photo(lot_id: String, photo_path: String, degrees: Option<i32>) -> Result<Vec<String>, String> {
+    let norm = ((degrees.unwrap_or(90) % 360) + 360) % 360;
+    if !matches!(norm, 90 | 180 | 270) {
+        return Err("Degrees must be 90, 180, or 270".into());
+    }
+    let clean_rel = photo_path.replace('\\', "/");
+    let full = crate::db::app_data_dir().join("sync").join(&clean_rel);
+    let raw = std::fs::read(&full).map_err(|e| format!("Could not read photo: {e}"))?;
+    let is_png = raw.len() >= 8 && &raw[0..8] == b"\x89PNG\r\n\x1a\n";
+    let rotated = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let img = image::load_from_memory(&raw).map_err(|e| format!("Could not decode photo: {e}"))?;
+        let rot = match norm {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 => img.rotate270(),
+            _ => unreachable!(),
+        };
+        let mut out = Vec::new();
+        if is_png {
+            rot.write_to(&mut std::io::Cursor::new(&mut out), image::ImageOutputFormat::Png)
+                .map_err(|e| format!("Could not encode PNG: {e}"))?;
+        } else {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88)
+                .encode_image(&rot.to_rgb8())
+                .map_err(|e| format!("Could not encode JPEG: {e}"))?;
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Rotate task failed: {e}"))??;
+
+    let dir = lot_media_dir(&lot_id)?.join("photos");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ext = if is_png { "png" } else { "jpg" };
+    let new_name = format!("photo_{}.{ext}", uuid::Uuid::new_v4().simple());
+    std::fs::write(dir.join(&new_name), &rotated).map_err(|e| format!("Could not write rotated photo: {e}"))?;
+    let new_rel = format!("media/inventory/{lot_id}/photos/{new_name}");
+
+    let photos: Vec<String> = {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        let photos_str: String = conn
+            .query_row("SELECT COALESCE(photos_json, '[]') FROM inventory WHERE id=?1", [&lot_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let mut list: Vec<String> = serde_json::from_str(&photos_str).unwrap_or_default();
+        let mut replaced = false;
+        for entry in &mut list {
+            if entry.replace('\\', "/") == clean_rel {
+                *entry = new_rel.clone();
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            list.push(new_rel.clone());
+        }
+        let new_json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE inventory SET photos_json=?1, updated_at=?2 WHERE id=?3",
+            rusqlite::params![new_json, now, &lot_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let mut cols = Map::new();
+        cols.insert("photos_json".into(), json!(new_json));
+        cols.insert("updated_at".into(), json!(now));
+        crate::sync::record_upsert("inventory", &lot_id, cols).map_err(|e| e.to_string())?;
+        list
+    };
+
+    let _ = std::fs::remove_file(&full);
+    crate::netsync::media_enqueue(&lot_id, &new_rel, "photo");
+    crate::netsync::push_media_pending().await;
     Ok(photos)
 }
 

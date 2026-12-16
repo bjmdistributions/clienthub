@@ -47,6 +47,16 @@ pub struct BulkEdit {
     pub supplier: Option<String>,
     #[serde(default)]
     pub on_site: Option<bool>,
+    /// Bulk price adjustment mode:
+    /// - `"add_dollars"`: add `price_value` (positive or negative) to asking_price
+    /// - `"add_percent"`: adjust asking_price by `price_value`%
+    /// - `"markup_cost_dollars"`: set asking_price = cost + `price_value`
+    /// - `"markup_cost_percent"`: set asking_price = cost * (1 + `price_value` / 100)
+    /// - `"set_price"`: set asking_price = `price_value`
+    #[serde(default)]
+    pub price_mode: Option<String>,
+    #[serde(default)]
+    pub price_value: Option<f64>,
 }
 
 /// The stored fields a mass edit can touch.
@@ -56,6 +66,10 @@ pub struct LotNow<'a> {
     pub details_json: Option<&'a str>,
     pub location: Option<&'a str>,
     pub supplier: Option<&'a str>,
+    pub asking_price: f64,
+    pub total_cost: f64,
+    pub quantity: i64,
+    pub price_type: Option<&'a str>,
 }
 
 /// What to write. `None` = leave that column alone. `renews` = move `updated_at` to now.
@@ -65,13 +79,14 @@ pub struct Change {
     pub details_json: Option<String>,
     pub location: Option<String>,
     pub supplier: Option<String>,
+    pub asking_price: Option<f64>,
     pub renews: bool,
 }
 
 impl Change {
     pub fn is_empty(&self) -> bool {
         self.category.is_none() && self.details_json.is_none() && self.location.is_none()
-            && self.supplier.is_none() && !self.renews
+            && self.supplier.is_none() && self.asking_price.is_none() && !self.renews
     }
 }
 
@@ -97,11 +112,30 @@ fn dedupe(raw: &[String]) -> Vec<String> {
     out
 }
 
+fn valid_price_op(mode: &Option<String>, val: Option<f64>) -> Option<(&str, f64)> {
+    let m = mode.as_deref()?.trim();
+    let v = val?;
+    if !v.is_finite() {
+        return None;
+    }
+    match m {
+        "add_dollars" | "add_percent" if v.abs() >= 0.0001 => Some((m, v)),
+        "markup_cost_dollars" | "markup_cost_percent" if v >= 0.0 => Some((m, v)),
+        "set_price" if v > 0.0 => Some((m, v)),
+        _ => None,
+    }
+}
+
+fn round_cent(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
 impl BulkEdit {
     pub fn is_empty(&self) -> bool {
         self.expire_days.is_none() && sent(&self.category).is_none() && dedupe(&self.add_tags).is_empty()
             && dedupe(&self.remove_tags).is_empty() && sent(&self.location).is_none()
             && sent(&self.condition).is_none() && sent(&self.supplier).is_none() && self.on_site.is_none()
+            && valid_price_op(&self.price_mode, self.price_value).is_none()
     }
 
     /// What this edit changes on one lot. A field already holding the value is not written again.
@@ -154,6 +188,46 @@ impl BulkEdit {
             }
             _ => {}
         }
+        if let Some((mode, val)) = valid_price_op(&self.price_mode, self.price_value) {
+            let ptype = lot.price_type.unwrap_or("per_unit");
+            if ptype != "custom" {
+                let is_total = ptype == "total";
+                let base_cost = if lot.total_cost > 0.0 {
+                    if is_total {
+                        Some(lot.total_cost)
+                    } else if lot.quantity > 0 {
+                        Some(lot.total_cost / lot.quantity as f64)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let computed = match mode {
+                    "add_dollars" if lot.asking_price > 0.0 => Some(lot.asking_price + val),
+                    "add_percent" if lot.asking_price > 0.0 => Some(lot.asking_price * (1.0 + val / 100.0)),
+                    "markup_cost_dollars" => base_cost.map(|c| c + val),
+                    "markup_cost_percent" => base_cost.map(|c| c * (1.0 + val / 100.0)),
+                    "set_price" => Some(val),
+                    _ => None,
+                };
+                if let Some(raw) = computed {
+                    let next = round_cent(raw);
+                    if next > 0.0 && (next - lot.asking_price).abs() >= 0.005 {
+                        out.asking_price = Some(next);
+                        let existing_prev = d.get("prev_price").and_then(|v| v.as_f64());
+                        if lot.asking_price > 0.0 && next < lot.asking_price {
+                            let prev = existing_prev.map_or(lot.asking_price, |p| p.max(lot.asking_price));
+                            d.insert("prev_price".into(), json!(round_cent(prev)));
+                        } else if let Some(prev) = existing_prev {
+                            if next >= prev {
+                                d.remove("prev_price");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if d != before {
             out.details_json = Some(Value::Object(d).to_string());
         }
@@ -172,7 +246,16 @@ mod tests {
     use super::*;
 
     fn lot<'a>(details: &'a str) -> LotNow<'a> {
-        LotNow { category: Some("Shoes"), details_json: Some(details), location: Some("Newark, NJ"), supplier: Some("Acme") }
+        LotNow {
+            category: Some("Shoes"),
+            details_json: Some(details),
+            location: Some("Newark, NJ"),
+            supplier: Some("Acme"),
+            asking_price: 10.0,
+            total_cost: 600.0,
+            quantity: 100,
+            price_type: Some("per_unit"),
+        }
     }
     fn blob(c: &Change) -> Value {
         serde_json::from_str(c.details_json.as_deref().unwrap()).unwrap()
@@ -271,5 +354,42 @@ mod tests {
         let send = BulkEdit { on_site: Some(true), ..Default::default() };
         assert!(send.apply(&lot("{\"off_site\":1,\"no_blast\":1,\"no_blast_reason\":\"private\"}")).is_empty());
         assert!(send.apply(&lot("{\"off_site\":true,\"no_blast\":true}")).is_empty());
+    }
+
+    #[test]
+    fn bulk_price_adjustments_and_prev_price() {
+        // Add $2.50/unit to $10.00 -> $12.50, no prev_price
+        let up = BulkEdit { price_mode: Some("add_dollars".into()), price_value: Some(2.5), ..Default::default() };
+        let c = up.apply(&lot("{}"));
+        assert_eq!(c.asking_price, Some(12.5));
+        assert!(c.details_json.is_none());
+
+        // Drop $1.50/unit from $10.00 -> $8.50, records prev_price = 10.0
+        let down = BulkEdit { price_mode: Some("add_dollars".into()), price_value: Some(-1.5), ..Default::default() };
+        let c = down.apply(&lot("{}"));
+        assert_eq!(c.asking_price, Some(8.5));
+        assert_eq!(blob(&c)["prev_price"], json!(10.0));
+
+        // Markup over cost: cost is $600/100 = $6.00/unit, +$2.00 -> $8.00 (drops from $10.00)
+        let cost_up = BulkEdit { price_mode: Some("markup_cost_dollars".into()), price_value: Some(2.0), ..Default::default() };
+        let c = cost_up.apply(&lot("{}"));
+        assert_eq!(c.asking_price, Some(8.0));
+        assert_eq!(blob(&c)["prev_price"], json!(10.0));
+
+        // Markup over cost by 25%: $6.00 * 1.25 = $7.50
+        let cost_pct = BulkEdit { price_mode: Some("markup_cost_percent".into()), price_value: Some(25.0), ..Default::default() };
+        let c = cost_pct.apply(&lot("{}"));
+        assert_eq!(c.asking_price, Some(7.5));
+
+        // Raising price back to/above existing prev_price clears prev_price
+        let raise = BulkEdit { price_mode: Some("add_percent".into()), price_value: Some(20.0), ..Default::default() };
+        let c = raise.apply(&lot("{\"prev_price\":12.0}"));
+        assert_eq!(c.asking_price, Some(12.0));
+        assert_eq!(blob(&c), json!({}));
+
+        // Custom-priced lots are skipped
+        let mut custom = lot("{}");
+        custom.price_type = Some("custom");
+        assert!(up.apply(&custom).is_empty());
     }
 }

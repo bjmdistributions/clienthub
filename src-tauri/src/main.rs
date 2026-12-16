@@ -1218,6 +1218,7 @@ fn main() {
             list_media_sync_issues,
             cleanup_inventory_photos,
             remove_lot_photo,
+            rotate_lot_photo,
             attach_lot_manifest,
             remove_lot_manifest,
             media_base_dir,

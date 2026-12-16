@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { api, type DraftDeal, type DraftFeedSettings, type Supplier } from "../lib/api";
-import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronLeft, ChevronRight, RotateCcw, RotateCw, Trash2, DollarSign } from "lucide-react";
 import { Button, PageActions, Tabs } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
@@ -89,6 +89,7 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [lastBatch, setLastBatch] = useState<Row[]>([]);
   const [sending, setSending] = useState<Row[] | null>(null);
+  const [bulkMarkup, setBulkMarkup] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -330,8 +331,11 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
               <div className="flex-1" />
               {pickedRows.length > 0 && (
                 <>
+                  <button type="button" disabled={busy} onClick={() => setBulkMarkup(pickedRows)} className="ui-btn ui-btn-sm">
+                    <DollarSign size={12} /> Markup / Edit ({pickedRows.length})
+                  </button>
                   <button type="button" disabled={busy} onClick={() => void bulkTransition(pickedRows, "drop")} className="ui-btn ui-btn-sm ui-btn-danger">
-                    <Trash2 size={12} /> Disapprove ({pickedRows.length})
+                    <Trash2 size={12} /> Remove ({pickedRows.length})
                   </button>
                   <button type="button" disabled={busy} onClick={() => void bulkTransition(pickedRows, "approve")} className="ui-btn ui-btn-sm ui-btn-ink">
                     <Check size={12} /> Approve ({pickedRows.length})
@@ -474,7 +478,8 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
               <button type="button" disabled={busy || loading} onClick={() => void bulkTransition(pickedRows, "reopen")} className="ui-btn ui-btn-sm ui-btn-ink"><RotateCcw size={12} /> Reopen ({pickedRows.length})</button>
             ) : (
               <>
-                <button type="button" disabled={busy || loading} onClick={() => void bulkTransition(pickedRows, "drop")} className="ui-btn ui-btn-sm ui-btn-danger"><Trash2 size={12} /> Drop ({pickedRows.length})</button>
+                <button type="button" disabled={busy || loading} onClick={() => setBulkMarkup(pickedRows)} className="ui-btn ui-btn-sm"><DollarSign size={12} /> Markup / Edit ({pickedRows.length})</button>
+                <button type="button" disabled={busy || loading} onClick={() => void bulkTransition(pickedRows, "drop")} className="ui-btn ui-btn-sm ui-btn-danger"><Trash2 size={12} /> Remove ({pickedRows.length})</button>
                 {pickedReady.length > 0 && (
                   <button type="button" disabled={busy || loading || !!error} onClick={() => setSending(pickedReady)} className="ui-btn ui-btn-sm ui-btn-ink"><MessageCircle size={12} /> Send to WhatsApp{pickedReady.length < pickedRows.length ? ` (${pickedReady.length} ready)` : ""}</button>
                 )}
@@ -565,6 +570,7 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
         onClose={() => setEditing(null)}
         onDone={() => { setEditing(null); if (view !== "pending") setView("all"); setSearch(""); setReport(""); void load(); }} />}
       {sending && <SendView rows={sending} busy={busy} onClose={() => setSending(null)} onSent={() => batch(sending, false)} />}
+      {bulkMarkup && <DraftBulkModal rows={bulkMarkup} onClose={() => setBulkMarkup(null)} onDone={() => { setBulkMarkup(null); setPicked(new Set()); void load(); }} />}
     </div>
   );
 }
@@ -581,6 +587,9 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
   const [costMode, setCostMode] = useState<CostMode>(initCost.costMode);
   const [costText, setCostText] = useState<string>(initCost.costText);
   const [markupText, setMarkupText] = useState<string>(() => formatEditableNumber(initial?.markup_value ?? 0, 2));
+  const [targetPriceText, setTargetPriceText] = useState<string | null>(null);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [photoBusyIdx, setPhotoBusyIdx] = useState<number | null>(null);
   const [over, setOver] = useState(false);
   const close = () => { if (savedFields.current !== initial) onDone(); else onClose(); };
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -588,7 +597,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const savedFields = useRef<Draft | null>(initial);
-  const editable = canEdit && d.state === "open" && !busy;
+  const editable = canEdit && (d.state === "open" || d.state === "pending") && !busy;
   useEffect(() => {
     if (canEdit) api.listSuppliers().then(rows => setSuppliers(rows.filter(s => !s.archived)))
       .catch(() => toast("Could not load suppliers. You can still enter a contact.", "error"));
@@ -639,8 +648,72 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
     set({ supplier_total: d.quantity > 0 ? roundCent(costValue * d.quantity) : 0 });
   };
   const updateMarkupText = (raw: string) => {
+    setTargetPriceText(null);
     setMarkupText(raw);
     set({ markup_value: parseDecimal(raw) });
+  };
+  const applyQuickMarkup = (kind: "per_unit" | "percent", val: number) => {
+    setTargetPriceText(null);
+    setMarkupText(String(val));
+    set({ markup_kind: kind, markup_value: val });
+  };
+  const updateTargetPriceText = (raw: string) => {
+    setTargetPriceText(raw);
+    const target = parseDecimal(raw);
+    if (pricing.unitCost > 0 && target > 0) {
+      const diff = roundCent(Math.max(0, target - pricing.unitCost));
+      setMarkupText(formatEditableNumber(diff, 2));
+      set({ markup_kind: "per_unit", markup_value: diff });
+    }
+  };
+  const baseServer = (initial?.record.server || "").replace(/\/$/, "");
+  const photoNameFromUrl = (url: string) => url.split("?")[0].split("/").pop() || "";
+  const rotateSavedPhoto = async (index: number, degrees = 90) => {
+    if (!d.id || photoBusyIdx !== null) return;
+    const url = d.photos[index];
+    if (!url) return;
+    const name = photoNameFromUrl(url);
+    if (!name) return;
+    setPhotoBusyIdx(index);
+    try {
+      const res = await api.rotateDraftPhoto(d.id, name, degrees);
+      const srv = (res.server || baseServer).replace(/\/$/, "");
+      if (Array.isArray(res.photos)) {
+        const nextPhotos = res.photos.map(p => srv + "/" + p.replace(/^\/+/, ""));
+        setD(prev => ({ ...prev, photos: nextPhotos }));
+        savedFields.current = { ...(savedFields.current || d), photos: nextPhotos };
+      }
+      toast("Photo rotated");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      setPhotoBusyIdx(null);
+    }
+  };
+  const deleteSavedPhoto = async (index: number) => {
+    if (!d.id || photoBusyIdx !== null) return;
+    const url = d.photos[index];
+    if (!url) return;
+    const name = photoNameFromUrl(url);
+    if (!name) return;
+    setPhotoBusyIdx(index);
+    try {
+      const res = await api.deleteDraftPhoto(d.id, name);
+      const srv = (res.server || baseServer).replace(/\/$/, "");
+      if (Array.isArray(res.photos)) {
+        const nextPhotos = res.photos.map(p => srv + "/" + p.replace(/^\/+/, ""));
+        setD(prev => ({ ...prev, photos: nextPhotos }));
+        savedFields.current = { ...(savedFields.current || d), photos: nextPhotos };
+        if (lightboxIdx !== null && lightboxIdx >= nextPhotos.length) {
+          setLightboxIdx(nextPhotos.length ? nextPhotos.length - 1 : null);
+        }
+      }
+      toast("Photo removed");
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      setPhotoBusyIdx(null);
+    }
   };
   const photo = (path: string) => /\.(jpe?g|png|webp)$/i.test(path);
   const queuedPhotos = pending.filter(photo);
@@ -688,7 +761,6 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
     try {
       if (action === "drop") await api.dropDraftDeal(d.id);
       else if (action === "reopen") await api.reopenDraftDeal(d.id);
-      else if (action === "approve") await api.approveDraftDeal(d.id);
       else if (action === "disapprove") await api.disapproveDraftDeal(d.id);
       else {
         if (!Number.isSafeInteger(d.quantity)) throw new Error("Enter a whole number of units.");
@@ -714,6 +786,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
           removePending(path);
         }
         if (action === "private") await api.moveDraftDealPrivate(draftId);
+        if (action === "approve") await api.approveDraftDeal(draftId);
       }
       toast({
         save: "Draft saved",
@@ -767,13 +840,29 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
             </button>}
             {(pending.length > 0 || d.photos.length > 0 || d.files.length > 0) && (
               <div className="flex flex-wrap items-center gap-2">
-                {display.photos.map((p, i) => (
-                  <div key={i} className="relative w-16 h-16 rounded-lg overflow-hidden bg-surface-3">
-                    <img src={p} alt="" className="w-full h-full object-cover" />
-                    {i >= d.photos.length && <button onClick={() => removePending(queuedPhotos[i - d.photos.length])} title="Remove picture" className="absolute top-1 right-1 rounded bg-surface p-1"><X size={12} /></button>}
-                  </div>
-                ))}
-                {queuedFiles.map(path => <button key={path} className="ui-btn ui-btn-sm break-all" onClick={() => removePending(path)}>{filename(path)} <X size={12} /></button>)}
+                {display.photos.map((p, i) => {
+                  const isSaved = i < d.photos.length;
+                  const isBusyPhoto = photoBusyIdx === i;
+                  return (
+                    <div key={p + i} className="relative group w-20 h-20 rounded-lg overflow-hidden bg-surface-3 border border-line">
+                      <img src={p} alt="" onClick={() => setLightboxIdx(i)} className={`w-full h-full object-cover cursor-pointer ${isBusyPhoto ? "opacity-40" : ""}`} />
+                      {editable && isSaved && d.id && (
+                        <>
+                          <button type="button" disabled={isBusyPhoto} onClick={() => void rotateSavedPhoto(i, 90)} title="Rotate 90° clockwise"
+                            className="absolute bottom-1 left-1 rounded bg-black/70 text-white p-1 hover:bg-black/90 transition-opacity opacity-90 group-hover:opacity-100">
+                            <RotateCw size={12} />
+                          </button>
+                          <button type="button" disabled={isBusyPhoto} onClick={() => void deleteSavedPhoto(i)} title="Remove picture"
+                            className="absolute top-1 right-1 rounded bg-black/70 text-white p-1 hover:bg-black/90 transition-opacity opacity-0 group-hover:opacity-100">
+                            <X size={12} />
+                          </button>
+                        </>
+                      )}
+                      {!isSaved && <button type="button" onClick={() => removePending(queuedPhotos[i - d.photos.length])} title="Remove picture" className="absolute top-1 right-1 rounded bg-surface p-1"><X size={12} /></button>}
+                    </div>
+                  );
+                })}
+                {queuedFiles.map(path => <button type="button" key={path} className="ui-btn ui-btn-sm break-all" onClick={() => removePending(path)}>{filename(path)} <X size={12} /></button>)}
                 {d.files.map((f, i) => <span key={i} className="inline-flex max-w-full break-all items-center gap-1.5 min-h-8 px-2.5 rounded-lg border border-line text-[12.5px] text-ink-2"><FileText size={12} /> {f}</span>)}
               </div>
             )}
@@ -797,7 +886,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
                     type="text"
                     inputMode="decimal"
                     value={costText}
-                    onChange={(e) => updateCostText(e.target.value)}
+                    onChange={(e) => { setTargetPriceText(null); updateCostText(e.target.value); }}
                     placeholder={costMode === "per_unit" ? "0.00 per unit" : "0.00 total"}
                   />
                 </div>
@@ -806,8 +895,8 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label className="text-[12.5px] font-medium text-ink-2">Your markup</label>
                   <div className="flex gap-1">
-                    <button type="button" className={`ui-opt ${d.markup_kind === "per_unit" ? "on" : ""}`} onClick={() => set({ markup_kind: "per_unit" })}>$ / unit</button>
-                    <button type="button" className={`ui-opt ${d.markup_kind === "percent" ? "on" : ""}`} onClick={() => set({ markup_kind: "percent" })}>% on cost</button>
+                    <button type="button" className={`ui-opt ${d.markup_kind === "per_unit" ? "on" : ""}`} onClick={() => { setTargetPriceText(null); set({ markup_kind: "per_unit" }); }}>$ / unit</button>
+                    <button type="button" className={`ui-opt ${d.markup_kind === "percent" ? "on" : ""}`} onClick={() => { setTargetPriceText(null); set({ markup_kind: "percent" }); }}>% on cost</button>
                   </div>
                 </div>
                 <div className="relative">
@@ -821,6 +910,23 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
                     placeholder={d.markup_kind === "percent" ? "e.g. 25" : "e.g. 1.50"}
                   />
                 </div>
+                {editable && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {(d.markup_kind === "percent"
+                      ? [[10, "+10%"], [15, "+15%"], [20, "+20%"], [25, "+25%"], [30, "+30%"]] as const
+                      : [[0.5, "+$0.50"], [1, "+$1"], [2, "+$2"], [3, "+$3"], [5, "+$5"]] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => applyQuickMarkup(d.markup_kind, val)}
+                        className={`text-[11.5px] px-2 h-6 rounded-full border transition-colors ${d.markup_value === val ? "border-ink bg-ink text-surface" : "border-line text-ink-2 hover:bg-surface-2"}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -850,11 +956,28 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
                 </div>
               </div>
               <div>
-                <div className="text-[11.5px] font-medium text-muted">Listing price</div>
-                <div className="text-[18px] font-semibold text-ink mt-0.5">
-                  {pricing.listingUnitPrice > 0 ? <>{money(pricing.listingUnitPrice)} <span className="text-[12px] font-normal text-muted">/ unit</span></>
-                    : <span className="text-[15px] text-muted font-normal">Not priced</span>}
-                </div>
+                <div className="text-[11.5px] font-medium text-muted">Listing price <span className="font-normal">(editable)</span></div>
+                {editable && pricing.unitCost >= 0.01 ? (
+                  <div className="relative mt-0.5">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[13px] text-muted">$</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={targetPriceText !== null ? targetPriceText : (pricing.listingUnitPrice > 0 ? formatEditableNumber(pricing.listingUnitPrice, 2) : "")}
+                      onFocus={() => setTargetPriceText(pricing.listingUnitPrice > 0 ? formatEditableNumber(pricing.listingUnitPrice, 2) : "")}
+                      onBlur={() => setTargetPriceText(null)}
+                      onChange={(e) => updateTargetPriceText(e.target.value)}
+                      placeholder="Set price"
+                      aria-label="Target listing price per unit"
+                      className="border border-line bg-surface pl-6 pr-2 h-8 rounded-lg text-[15px] font-semibold text-ink w-full focus:outline-none focus:border-ink tabular-nums"
+                    />
+                  </div>
+                ) : (
+                  <div className="text-[18px] font-semibold text-ink mt-0.5">
+                    {pricing.listingUnitPrice > 0 ? <>{money(pricing.listingUnitPrice)} <span className="text-[12px] font-normal text-muted">/ unit</span></>
+                      : <span className="text-[15px] text-muted font-normal">Not priced</span>}
+                  </div>
+                )}
                 <div className="text-[12px] text-muted mt-0.5">
                   {pricing.listingTotal > 0 ? `${money(pricing.listingTotal)} total`
                     : pricing.listingUnitPrice > 0 ? "Add units for total"
@@ -893,8 +1016,8 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
           <div className="pt-5 border-t border-line-2 space-y-3">
             <div className={head}>Can it be blasted?</div>
             <div className="flex flex-wrap gap-1.5">
-              <button className={`ui-opt ${d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: true })}>Yes, send it out</button>
-              <button className={`ui-opt ${!d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: false })}>No, keep it private</button>
+              <button type="button" className={`ui-opt ${d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: true })}>Yes, send it out</button>
+              <button type="button" className={`ui-opt ${!d.can_blast ? "on" : ""}`} onClick={() => set({ can_blast: false })}>No, keep it private</button>
             </div>
             {!d.can_blast && (
               <div>
@@ -919,12 +1042,183 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
           <button disabled={busy} onClick={close} className="ui-btn">Close</button>
           {canEdit && d.state === "pending" && <>
             <button disabled={busy} onClick={() => submit("disapprove")} className="ui-btn ui-btn-danger"><X size={14} /> Disapprove</button>
-            <button disabled={busy} onClick={() => submit("approve")} className="ui-btn ui-btn-ink"><Check size={14} /> Approve</button>
+            <button disabled={busy || !d.name.trim()} onClick={() => submit("save")} className="ui-btn">Save</button>
+            <button disabled={busy || !d.name.trim()} onClick={() => submit("approve")} className="ui-btn ui-btn-ink"><Check size={14} /> Save &amp; Approve</button>
           </>}
           {canEdit && d.state === "open" && <>
             {!d.can_blast && !gaps.length && <button disabled={busy || !d.name.trim()} onClick={() => submit("private")} className="ui-btn">Move to Not for blast</button>}
             <button onClick={() => submit("save")} disabled={busy || !d.name.trim()} className="ui-btn ui-btn-ink">Save draft</button>
           </>}
+        </div>
+      </div>
+
+      {lightboxIdx !== null && display.photos[lightboxIdx] && (
+        <div data-row-fits="fullscreen lightbox" className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center" onClick={() => setLightboxIdx(null)}>
+          <button type="button" onClick={() => setLightboxIdx(null)} className="absolute top-4 right-4 text-white/70 hover:text-white p-2"><X size={24} /></button>
+          {editable && lightboxIdx < d.photos.length && d.id && (
+            <div className="absolute top-4 left-4 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              <button type="button" disabled={photoBusyIdx !== null} onClick={() => void rotateSavedPhoto(lightboxIdx, 270)}
+                className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+                <RotateCcw size={14} /> Rotate left
+              </button>
+              <button type="button" disabled={photoBusyIdx !== null} onClick={() => void rotateSavedPhoto(lightboxIdx, 90)}
+                className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+                <RotateCw size={14} /> Rotate right
+              </button>
+            </div>
+          )}
+          <button type="button" onClick={(e) => { e.stopPropagation(); setLightboxIdx(i => (i !== null && i > 0 ? i - 1 : i)); }}
+            className="absolute left-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightboxIdx === 0}>
+            <ChevronLeft size={32} />
+          </button>
+          <button type="button" onClick={(e) => { e.stopPropagation(); setLightboxIdx(i => (i !== null && i < display.photos.length - 1 ? i + 1 : i)); }}
+            className="absolute right-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightboxIdx === display.photos.length - 1}>
+            <ChevronRight size={32} />
+          </button>
+          <img src={display.photos[lightboxIdx]} alt="" className="max-w-[90vw] max-h-[86vh] object-contain" onClick={(e) => e.stopPropagation()} />
+          <div className="absolute bottom-4 text-white/60 text-[13px]">{lightboxIdx + 1} / {display.photos.length}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DraftBulkModal({ rows, onClose, onDone }: { rows: Row[]; onClose: () => void; onDone: () => void }) {
+  const [markupMode, setMarkupMode] = useState<"" | "per_unit" | "percent">("");
+  const [markupVal, setMarkupVal] = useState("");
+  const [category, setCategory] = useState("");
+  const [location, setLocation] = useState("");
+  const [canBlast, setCanBlast] = useState<"" | "yes" | "no">("");
+  const [noBlastReason, setNoBlastReason] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const parsedMarkup = markupVal.trim() === "" ? NaN : Number(markupVal.replace(/[$,%\s]/g, ""));
+  const validMarkup = !!markupMode && Number.isFinite(parsedMarkup) && parsedMarkup >= 0;
+  const hasAny = validMarkup || !!category.trim() || !!location.trim() || !!canBlast;
+
+  const pricedCount = useMemo(() => rows.filter(r => r.supplier_total > 0 && r.quantity > 0).length, [rows]);
+
+  const apply = async () => {
+    if (!hasAny || saving) return;
+    setSaving(true);
+    try {
+      const body: Parameters<typeof api.bulkUpdateDraftDeals>[0] = { ids: rows.map(r => r.id) };
+      if (validMarkup && markupMode) {
+        body.markup_kind = markupMode;
+        body.markup_value = parsedMarkup;
+      }
+      if (category.trim()) body.category = category.trim();
+      if (location.trim()) body.location = location.trim();
+      if (canBlast === "yes") body.can_blast = true;
+      else if (canBlast === "no") {
+        body.can_blast = false;
+        if (noBlastReason.trim()) body.no_blast_reason = noBlastReason.trim();
+      }
+      const { results } = await api.bulkUpdateDraftDeals(body);
+      const okCount = results.filter(r => r.ok).length;
+      const failCount = results.length - okCount;
+      if (okCount > 0) toast(`Updated ${okCount} ${okCount === 1 ? "draft" : "drafts"}${failCount ? ` (${failCount} skipped)` : ""}`);
+      else toast("No drafts were updated", "error");
+      onDone();
+    } catch (e) {
+      toast(String(e), "error");
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] px-4 bg-black/30 backdrop-blur-[3px] overflow-y-auto" onClick={() => !saving && onClose()}>
+      <div className="bg-surface rounded-2xl border border-line shadow-[0_8px_24px_rgba(0,0,0,0.12)] w-[480px] max-w-[94vw] mb-10" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-line">
+          <div className="flex items-center gap-2 min-w-0">
+            <DollarSign size={14} className="text-muted flex-shrink-0" />
+            <h3 className="text-[14px] font-semibold text-ink">Markup &amp; edit {rows.length} {rows.length === 1 ? "draft" : "drafts"}</h3>
+          </div>
+          <button type="button" onClick={onClose} disabled={saving} className="text-muted hover:text-ink-2"><X size={16} /></button>
+        </div>
+        <p className="px-5 pt-3 text-[12px] text-muted">Only what you fill in changes. Leave anything blank to keep each draft as is.</p>
+
+        <div className="px-5 py-4 space-y-4">
+          <div>
+            <div className="text-[12.5px] font-medium text-ink">Markup</div>
+            <div className="flex gap-2 mt-1.5">
+              <select value={markupMode} onChange={(e) => setMarkupMode(e.target.value as any)} className={`${inp} flex-1`}>
+                <option value="">Leave markup as is</option>
+                <option value="per_unit">$ / unit markup</option>
+                <option value="percent">% on cost markup</option>
+              </select>
+              {markupMode && (
+                <div className="relative w-32">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] text-muted">{markupMode === "percent" ? "%" : "$"}</span>
+                  <input
+                    value={markupVal}
+                    onChange={(e) => setMarkupVal(e.target.value)}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder={markupMode === "percent" ? "25" : "1.00"}
+                    className={`${inp} pl-7 tabular-nums`}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {([
+                ["per_unit", "0.50", "+$0.50"],
+                ["per_unit", "1", "+$1"],
+                ["per_unit", "2", "+$2"],
+                ["per_unit", "3", "+$3"],
+                ["per_unit", "5", "+$5"],
+                ["percent", "15", "+15%"],
+                ["percent", "20", "+20%"],
+                ["percent", "25", "+25%"],
+                ["percent", "30", "+30%"],
+              ] as const).map(([m, v, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => { setMarkupMode(m); setMarkupVal(v); }}
+                  className={`text-[11.5px] px-2 h-6 rounded-full border transition-colors ${markupMode === m && markupVal === v ? "border-ink bg-ink text-surface" : "border-line text-ink-2 hover:bg-surface-2"}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {validMarkup && (
+              <p className="text-[11px] text-muted mt-1.5">
+                {pricedCount} of {rows.length} selected {rows.length === 1 ? "draft has" : "drafts have"} a supplier cost and will recalculate their listing price immediately.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="block">
+              <span className="text-[12.5px] font-medium text-ink">Category</span>
+              <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Leave as is" className={`${inp} mt-1.5`} />
+            </label>
+            <label className="block">
+              <span className="text-[12.5px] font-medium text-ink">Location</span>
+              <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Leave as is" className={`${inp} mt-1.5`} />
+            </label>
+          </div>
+
+          <div>
+            <span className="text-[12.5px] font-medium text-ink">Can it be blasted?</span>
+            <select value={canBlast} onChange={(e) => setCanBlast(e.target.value as any)} className={`${inp} mt-1.5`}>
+              <option value="">Leave as is</option>
+              <option value="yes">Yes, send it out</option>
+              <option value="no">No, keep it private (Not for blast)</option>
+            </select>
+            {canBlast === "no" && (
+              <input value={noBlastReason} onChange={(e) => setNoBlastReason(e.target.value)} placeholder="Reason (optional)" className={`${inp} mt-2`} />
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">
+          <button type="button" onClick={onClose} disabled={saving} className="ui-btn">Cancel</button>
+          <button type="button" onClick={() => void apply()} disabled={!hasAny || saving} className="ui-btn ui-btn-ink">
+            {saving ? "Applying…" : `Apply to ${rows.length} ${rows.length === 1 ? "draft" : "drafts"}`}
+          </button>
         </div>
       </div>
     </div>

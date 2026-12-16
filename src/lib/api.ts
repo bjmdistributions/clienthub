@@ -4780,6 +4780,8 @@ export interface LotBulkEditFields {
   supplier?: string;
   /** R-714: true sends a lot kept off the storefront to it (a renewal), false keeps it off. */
   on_site?: boolean;
+  price_mode?: "add_dollars" | "add_percent" | "markup_cost_dollars" | "markup_cost_percent" | "set_price";
+  price_value?: number;
 }
 
 export const api = {
@@ -5851,6 +5853,20 @@ export const api = {
     invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "batch_approve", id: null, body: { ids } }),
   batchReopenDraftDeals: (ids: string[]) =>
     invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "batch_reopen", id: null, body: { ids } }),
+  bulkUpdateDraftDeals: (body: {
+    ids: string[];
+    markup_kind?: "per_unit" | "percent";
+    markup_value?: number;
+    category?: string;
+    location?: string;
+    can_blast?: boolean;
+    no_blast_reason?: string;
+  }) =>
+    invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "bulk_update", id: null, body }),
+  rotateDraftPhoto: (id: string, name: string, degrees = 90) =>
+    invoke<{ ok: boolean; path: string; photos: string[]; server?: string }>("draft_deals", { action: "photo_rotate", id, body: { name, degrees } }),
+  deleteDraftPhoto: (id: string, name: string) =>
+    invoke<{ ok: boolean; photos: string[]; server?: string }>("draft_deals", { action: "photo_delete", id, body: { name } }),
   draftFeedSettings: () =>
     invoke<DraftFeedSettings>("draft_deals", { action: "feed_settings", id: null, body: null }),
   draftFeedKey: () =>
@@ -6402,6 +6418,7 @@ export const api = {
   stagePastedImage: (dataBase64: string, ext?: string | null) =>
     invoke<string>("stage_pasted_image", { dataBase64, ext: ext ?? null }),
   removeLotPhoto: (lotId: string, photoPath: string) => invoke<string[]>("remove_lot_photo", { lotId, photoPath }),
+  rotateLotPhoto: (lotId: string, photoPath: string, degrees = 90) => invoke<string[]>("rotate_lot_photo", { lotId, photoPath, degrees }),
   attachLotManifest: (lotId: string, filePath: string) => invoke<string>("attach_lot_manifest", { lotId, filePath }),
   removeLotManifest: (lotId: string) => invoke<void>("remove_lot_manifest", { lotId }),
   mediaBaseDir: () => invoke<string>("media_base_dir"),

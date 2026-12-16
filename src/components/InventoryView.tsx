@@ -16,7 +16,7 @@ import LotImport from "./LotImport";
 import LotBulkEdit from "./LotBulkEdit";
 import type { LotDraft } from "../lib/lotImport";
 import { buildNewsletterBody, LotBlockInput } from "../lib/newsletter";
-import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock, EyeOff } from "lucide-react";
+import { Plus, X, Package, ChevronDown, Link2, Upload, Clipboard, FileDown, Image, ChevronLeft, ChevronRight, MessageCircle, Mail, DollarSign, Ban, Trash2, RefreshCw, Check, Send, FileText, MoreVertical, MoreHorizontal, Search, Users, Pencil, RotateCcw, RotateCw, Copy, Lock, ExternalLink, GitBranch, Facebook, MapPin, FileSpreadsheet, Clock, EyeOff } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -951,6 +951,16 @@ export default function InventoryView() {
             onOffersChanged={loadOffers}
             onClose={() => setDetailId(null)}
             onEdit={() => { setEditing(detail); setShowForm(true); setDetailId(null); }}
+            onDuplicate={() => {
+              const { id: _id, photos_json: _pj, manifest_path: _mp, linked_deal_id: _ld, created_at: _ca, updated_at: _ua, ...rest } = detail;
+              setEditing(null);
+              setPrefill({ ...rest, name: `${detail.name} (copy)`, status: "available", sent_whatsapp: false, sent_email: false, sent_facebook: false });
+              setPrefillQueue([]);
+              setPrefillTotal(0);
+              setPrefillSeq((s) => s + 1);
+              setDetailId(null);
+              setShowForm(true);
+            }}
             onStatus={(s) => setStatus(detail, s)}
             onToggleSent={(c) => toggleSent(detail, c)}
             onLink={() => openLink(detail.id)}
@@ -1798,6 +1808,23 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
   };
   const manifestLabel = (manifestPath || newManifestFile)?.split(/[/\\]/).pop() || "";
   const [lightbox, setLightbox] = useState<{ photos: string[]; index: number } | null>(null);
+  const [rotatingIdx, setRotatingIdx] = useState<number | null>(null);
+  const rotatePhoto = async (index: number, degrees = 90) => {
+    if (!initial || rotatingIdx !== null) return;
+    const p = photos[index];
+    if (!p) return;
+    setRotatingIdx(index);
+    try {
+      const updated = await api.rotateLotPhoto(initial.id, p, degrees);
+      setPhotos(updated);
+      setLightbox((prev) => prev ? { photos: updated, index: Math.min(prev.index, Math.max(0, updated.length - 1)) } : null);
+      toast("Photo rotated");
+    } catch (e: any) {
+      toast(String(e), "error");
+    } finally {
+      setRotatingIdx(null);
+    }
+  };
 
   useEffect(() => {
     if (!lightbox) return;
@@ -2320,9 +2347,15 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
             {photos.length > 0 && (
               <div className="flex flex-wrap gap-2 mb-2">
                 {photos.map((p, i) => (
-                  <div key={i} className="relative group" draggable onDragStart={(e) => { e.dataTransfer.setData("text/plain", String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = parseInt(e.dataTransfer.getData("text/plain")); const to = i; if (from !== to) { const copy = [...photos]; const [moved] = copy.splice(from, 1); copy.splice(to, 0, moved); setPhotos(copy); } }}>
-                    <img src={photoSrc(p, mediaBase)} alt="" className="w-[72px] h-[72px] object-cover rounded-lg border border-line cursor-pointer hover:border-accent transition-colors" onClick={() => setLightbox({ photos, index: i })} onError={(e) => { (e.target as HTMLImageElement).src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect fill='%23f3f4f6' width='72' height='72'/%3E%3Ctext x='36' y='36' text-anchor='middle' dy='.3em' fill='%239ca3af' font-size='10'%3E?%3C/text%3E%3C/svg%3E"; }} />
-                     <button onClick={async () => {
+                  <div key={p + i} className="relative group" draggable onDragStart={(e) => { e.dataTransfer.setData("text/plain", String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = parseInt(e.dataTransfer.getData("text/plain")); const to = i; if (from !== to) { const copy = [...photos]; const [moved] = copy.splice(from, 1); copy.splice(to, 0, moved); setPhotos(copy); } }}>
+                    <img src={photoSrc(p, mediaBase)} alt="" className={`w-[72px] h-[72px] object-cover rounded-lg border border-line cursor-pointer hover:border-accent transition-colors ${rotatingIdx === i ? "opacity-40" : ""}`} onClick={() => setLightbox({ photos, index: i })} onError={(e) => { (e.target as HTMLImageElement).src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect fill='%23f3f4f6' width='72' height='72'/%3E%3Ctext x='36' y='36' text-anchor='middle' dy='.3em' fill='%239ca3af' font-size='10'%3E?%3C/text%3E%3C/svg%3E"; }} />
+                    {initial && (
+                      <button type="button" disabled={rotatingIdx !== null} onClick={() => void rotatePhoto(i, 90)} title="Rotate 90° clockwise"
+                        className="absolute bottom-1 left-1 rounded bg-black/70 text-white p-1 hover:bg-black/90 transition-opacity opacity-90 group-hover:opacity-100 disabled:opacity-40">
+                        <RotateCw size={12} />
+                      </button>
+                    )}
+                     <button type="button" onClick={async () => {
                        if (initial) {
                          try { await api.removeLotPhoto(initial.id, p); } catch (e: any) { toast(String(e), "error"); }
                        }
@@ -2423,10 +2456,22 @@ function LotForm({ initial, prefill, onClose, suppliers, categories, mediaBase, 
       </div>
     </div>
     {lightbox && (
-      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm" onClick={() => setLightbox(null)}>
+      <div data-row-fits="fullscreen lightbox" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm" onClick={() => setLightbox(null)}>
         <button onClick={() => setLightbox(null)} className="absolute top-4 right-4 text-white/70 hover:text-white p-2"><X size={24} /></button>
-        <button onClick={() => setLightbox((prev) => prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev)} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightbox.index === 0}><ChevronLeft size={32} /></button>
-        <button onClick={() => setLightbox((prev) => prev && prev.index < prev.photos.length - 1 ? { ...prev, index: prev.index + 1 } : prev)} className="absolute right-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightbox.index === lightbox.photos.length - 1}><ChevronRight size={32} /></button>
+        {initial && (
+          <div className="absolute top-4 left-4 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            <button type="button" disabled={rotatingIdx !== null} onClick={() => void rotatePhoto(lightbox.index, 270)}
+              className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+              <RotateCcw size={14} /> Rotate left
+            </button>
+            <button type="button" disabled={rotatingIdx !== null} onClick={() => void rotatePhoto(lightbox.index, 90)}
+              className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+              <RotateCw size={14} /> Rotate right
+            </button>
+          </div>
+        )}
+        <button onClick={(e) => { e.stopPropagation(); setLightbox((prev) => prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev); }} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightbox.index === 0}><ChevronLeft size={32} /></button>
+        <button onClick={(e) => { e.stopPropagation(); setLightbox((prev) => prev && prev.index < prev.photos.length - 1 ? { ...prev, index: prev.index + 1 } : prev); }} className="absolute right-4 top-1/2 -translate-y-1/2 text-white/70 hover:text-white disabled:opacity-30 p-2" disabled={lightbox.index === lightbox.photos.length - 1}><ChevronRight size={32} /></button>
         <img src={photoSrc(lightbox.photos[lightbox.index], mediaBase)} alt="" className="max-w-[90vw] max-h-[90vh] object-contain" onClick={(e) => e.stopPropagation()} />
         <div className="absolute bottom-4 text-white/60 text-[13px]">{lightbox.index + 1} / {lightbox.photos.length}</div>
       </div>
@@ -2517,16 +2562,31 @@ function FbPostModal({ lot, photos, onClose }: { lot: Lot; photos: string[]; onC
   );
 }
 
-function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, onClose, onEdit, onStatus, onToggleSent, onLink, onDelete, onChanged, storeUrl, onCopyStoreLink, onOpenStoreLink }: {
-  lot: Lot; deals: Deal[]; mediaBase: string; warnings: string[]; offers: Offer[]; onOffersChanged: () => void; onClose: () => void; onEdit: () => void;
+function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, onClose, onEdit, onDuplicate, onStatus, onToggleSent, onLink, onDelete, onChanged, storeUrl, onCopyStoreLink, onOpenStoreLink }: {
+  lot: Lot; deals: Deal[]; mediaBase: string; warnings: string[]; offers: Offer[]; onOffersChanged: () => void; onClose: () => void; onEdit: () => void; onDuplicate: () => void;
   onStatus: (s: string) => void; onToggleSent: (c: "whatsapp" | "email" | "facebook") => void; onLink: () => void; onDelete: () => void; onChanged: () => void;
   storeUrl: string | null; onCopyStoreLink: () => void; onOpenStoreLink: () => void;
 }) {
   const photos: string[] = (() => { try { return JSON.parse(lot.photos_json || "[]") ?? []; } catch { return []; } })();
   const [big, setBig] = useState(0);
   const [zoom, setZoom] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [mBusy, setMBusy] = useState(false);
   const [fbOpen, setFbOpen] = useState(false);
+  const rotateCurrent = async (degrees = 90) => {
+    const p = photos[big];
+    if (!p || rotating) return;
+    setRotating(true);
+    try {
+      await api.rotateLotPhoto(lot.id, p, degrees);
+      onChanged();
+      toast("Photo rotated");
+    } catch (e: any) {
+      toast(String(e), "error");
+    } finally {
+      setRotating(false);
+    }
+  };
   // R-236 — buyers whose history is close to this lot. `null` means not asked
   // yet; an empty array means asked and genuinely nothing is close, which is a
   // real answer and is rendered as one.
@@ -2625,8 +2685,12 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           {/* Photos */}
           {photos.length > 0 ? (
             <div>
-              <div className="w-full h-64 bg-surface-2 rounded-xl overflow-hidden flex items-center justify-center cursor-zoom-in" onClick={() => setZoom(true)}>
-                <img src={photoSrc(photos[big], mediaBase)} alt="" className="w-full h-full object-contain" onError={(e) => { (e.target as HTMLImageElement).style.opacity = "0.2"; }} />
+              <div className="relative w-full h-64 bg-surface-2 rounded-xl overflow-hidden flex items-center justify-center cursor-zoom-in" onClick={() => setZoom(true)}>
+                <img src={photoSrc(photos[big], mediaBase)} alt="" className={`w-full h-full object-contain ${rotating ? "opacity-40" : ""}`} onError={(e) => { (e.target as HTMLImageElement).style.opacity = "0.2"; }} />
+                <button type="button" disabled={rotating} onClick={(e) => { e.stopPropagation(); void rotateCurrent(90); }} title="Rotate photo 90° clockwise"
+                  className="absolute bottom-2.5 right-2.5 flex items-center gap-1 px-2.5 h-7 rounded-lg bg-black/65 hover:bg-black/85 text-white text-[11.5px] font-medium disabled:opacity-40">
+                  <RotateCw size={12} /> Rotate
+                </button>
               </div>
               {photos.length > 1 && (
                 <div className="flex gap-2 mt-2 flex-wrap">
@@ -2840,6 +2904,7 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
             reads as edit · storefront · link · status · delete, not a flat wall. */}
         <div className="flex items-center gap-2 flex-wrap p-5 border-t border-line">
           <button onClick={onEdit} className="bg-accent hover:bg-accent-hover text-on-accent px-4 h-9 rounded-lg text-[13px] font-medium">Edit</button>
+          <button onClick={onDuplicate} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><Copy size={13} /> Duplicate</button>
           {!det.no_blast && storeUrl && lot.status !== "archived" && (
             <div className="flex items-center gap-2">
               <button onClick={onOpenStoreLink} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><ExternalLink size={13} /> Open listing</button>
@@ -2927,8 +2992,18 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
       </div>
     </div>, document.body)}
     {zoom && photos.length > 0 && (
-      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm" onClick={() => setZoom(false)}>
+      <div data-row-fits="fullscreen lightbox" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm" onClick={() => setZoom(false)}>
         <button onClick={() => setZoom(false)} className="absolute top-4 right-4 text-white/70 hover:text-white p-2"><X size={24} /></button>
+        <div className="absolute top-4 left-4 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          <button type="button" disabled={rotating} onClick={() => void rotateCurrent(270)}
+            className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+            <RotateCcw size={14} /> Rotate left
+          </button>
+          <button type="button" disabled={rotating} onClick={() => void rotateCurrent(90)}
+            className="flex items-center gap-1.5 px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium disabled:opacity-40">
+            <RotateCw size={14} /> Rotate right
+          </button>
+        </div>
         <img src={photoSrc(photos[big], mediaBase)} alt="" className="max-w-[92vw] max-h-[92vh] object-contain" onClick={(e) => e.stopPropagation()} />
       </div>
     )}
