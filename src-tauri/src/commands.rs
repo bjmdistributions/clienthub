@@ -24239,7 +24239,11 @@ pub async fn resolve_bank_declined(id: String, action: String, by: Option<String
     if !crate::employees::session_can_book_bank() {
         return Err("You need Financials edit to answer this.".into());
     }
-    resolve_bank_declined_inner(id, action, by.unwrap_or_default()).await
+    let since = Utc::now().to_rfc3339();
+    let res = resolve_bank_declined_inner(id, action, by.unwrap_or_default()).await?;
+    // R-814: a row brought in here is new to the books like any import, so what he remembered applies to it.
+    if res.get("status").and_then(|s| s.as_str()) == Some("imported") { let _ = apply_txn_rules_impl(false, Some(&since)); }
+    Ok(res)
 }
 
 async fn resolve_bank_declined_inner(id: String, action: String, by: String) -> Result<Value, String> {
@@ -24747,6 +24751,7 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
     let is_open = |id: &str| pool().get().ok().is_some_and(|c| c.query_row(
         "SELECT 1 FROM bank_declined WHERE id=?1 AND status='open'", [id], |_| Ok(())).is_ok());
     let (mut auto_imported, mut amended, mut auto_removed, mut swapped, mut two_payments, mut copies) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let rules_since = Utc::now().to_rfc3339(); // R-814: rows brought in below get the remembered rules
     let mut lacking: std::collections::HashMap<&str, usize> = Default::default();
     for f in &findings {
         if let Finding::Missing { bank: bi, .. } = f { *lacking.entry(bank[*bi].account.as_str()).or_default() += 1; }
@@ -24788,6 +24793,7 @@ async fn check_against_bank_run(import_all: bool) -> Result<Value, String> {
             Err(e) => tracing::info!("check against bank: {} left for a person ({}): {}", id, action, e),
         }
     }
+    if auto_imported > 0 { let _ = apply_txn_rules_impl(false, Some(&rules_since)); }
     let mut nab: std::collections::HashMap<&str, usize> = Default::default();
     for f in &findings {
         if let Finding::NotAtBank { ledger: li } = f { *nab.entry(ledger[*li].account.as_str()).or_default() += 1; }
@@ -27645,15 +27651,15 @@ pub async fn delete_txn_rule(id: String) -> Result<(), String> {
 /// every import arrived with a category and a plain Remember never reached a single
 /// future transaction (53 on the live ledger, measured 2026-09-10).
 fn apply_txn_rules_impl(override_existing: bool, imported_since: Option<&str>) -> Result<(i64, i64), String> {
-    let rules: Vec<(String, String, String, String, String, i64)> = {
-        // (match_counterparty, category, target_type, target_id, direction, auto_book)
+    let rules: Vec<(String, String, String, String, String, i64, String)> = {
+        // (match_counterparty, category, target_type, target_id, direction, auto_book, created_at)
         let conn = pool().get().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare(
-            "SELECT match_counterparty, category, target_type, target_id, direction, COALESCE(auto_book,0) FROM txn_rule ORDER BY created_at",
+            "SELECT match_counterparty, category, target_type, target_id, direction, COALESCE(auto_book,0), COALESCE(created_at,'') FROM txn_rule ORDER BY created_at",
         ).map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |r| Ok((
             r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?, r.get::<_, i64>(5)?,
+            r.get::<_, String>(4)?, r.get::<_, i64>(5)?, r.get::<_, String>(6)?,
         ))).map_err(|e| e.to_string())?;
         rows.filter_map(|r| r.ok()).collect()
     };
@@ -27683,15 +27689,18 @@ fn apply_txn_rules_impl(override_existing: bool, imported_since: Option<&str>) -
     let mut updated = 0i64;
     let mut auto_booked = 0i64;
     for (id, cp, desc, direction, existing_cat, imported_at) in candidates {
-        let cp_l = cp.to_lowercase();
-        let desc_l = desc.to_lowercase();
-        let rule = rules.iter().find(|(m, _, _, _, dir, _)| {
-            let m = m.trim().to_lowercase();
-            // Direction-scoped: '' matches either way, 'in'/'out' must equal the txn's.
-            let dir_ok = dir.is_empty() || dir.as_str() == direction.as_str();
-            dir_ok && !m.is_empty() && (cp_l == m || desc_l.contains(&m))
-        });
-        let (_, rule_cat, target_type, target_id, _, rule_auto) = match rule { Some(r) => r, None => continue };
+        // R-814: the closest rule wins, not the oldest. A rule whose name IS the payee beats one whose name only
+        // appears in the memo, a longer name beats a shorter one, and of two alike the one remembered last.
+        let rule = rules.iter()
+            .filter_map(|r| {
+                // Direction-scoped: '' matches either way, 'in'/'out' must equal the txn's.
+                let dir_ok = r.4.is_empty() || r.4.as_str() == direction.as_str();
+                if !dir_ok { return None; }
+                rule_match_rank(&r.0, &cp, &desc).map(|(exact, len)| ((exact, len, r.6.as_str()), r))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, r)| r);
+        let (_, rule_cat, target_type, target_id, _, rule_auto, _) = match rule { Some(r) => r, None => continue };
         let auto = *rule_auto != 0;
         // The automatic pass only touches a row that already carries a category when
         // the rule is AUTO-BOOK: opting a payee into automation is explicit consent
@@ -27747,6 +27756,43 @@ fn apply_txn_rules_impl(override_existing: bool, imported_since: Option<&str>) -
         }
     }
     Ok((updated, auto_booked))
+}
+
+/// Words in a bank memo that say how money moved, not who it went to. A remembered name made only of these
+/// (a check number, a transfer between his own accounts) is never matched with its numbers dropped.
+const RULE_GENERIC_WORDS: &[&str] = &["transfer", "zelle", "venmo", "payment", "to", "from", "check", "cash", "wire",
+    "atm", "withdrawal", "deposit", "online", "automatic", "thank", "you", "debit", "credit", "card", "purchase", "ach",
+    "pos", "the", "of", "and", "chk", "sav", "checking", "savings", "account", "acct", "ending", "in", "ref", "id", "conf"];
+
+/// R-814: a remembered name as the words that stay the same from one payment to the next. Any word carrying a
+/// digit is dropped (a reference, a date, a confirmation number), so "Zelle payment to Mike Torres 8841" and the
+/// same payee next week are one name. Empty when nothing but how-it-moved words is left.
+fn rule_name_words(s: &str) -> String {
+    let words: Vec<String> = s.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_ascii_digit()))
+        .map(|t| t.to_string())
+        .collect();
+    if !words.iter().any(|w| !RULE_GENERIC_WORDS.contains(&w.as_str())) { return String::new(); }
+    words.join(" ")
+}
+
+/// R-814: whether a remembered name matches a transaction, and how closely: (the name is the payee, its length).
+/// The name as written still matches as it always did (the payee exactly, or anywhere in the memo). It now also
+/// matches with number words dropped on both sides, which is what makes a Zelle, wire, ACH or check memo match
+/// the next one from the same payee.
+fn rule_match_rank(rule_name: &str, payee: &str, memo: &str) -> Option<(bool, usize)> {
+    let m = rule_name.trim().to_lowercase();
+    if m.is_empty() { return None; }
+    let (cp_l, desc_l) = (payee.trim().to_lowercase(), memo.to_lowercase());
+    let key = rule_name_words(&m);
+    let exact = cp_l == m || (!key.is_empty() && rule_name_words(&cp_l) == key);
+    let within = desc_l.contains(&m) || (!key.is_empty() && {
+        let memo_words: String = desc_l.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>().join(" ");
+        format!(" {memo_words} ").contains(&format!(" {key} "))
+    });
+    if exact || within { Some((exact, m.len())) } else { None }
 }
 
 /// Whether a matched rule may write its category onto an unbooked row (R-018, R-256):
@@ -32212,6 +32258,65 @@ mod r518_rules_skip_pending_tests {
         assert_eq!(rev("r518_retracted"), 0, "a retracted row is a person's to resolve");
         c.execute("DELETE FROM bank_txn WHERE id LIKE 'r518_%'", []).unwrap();
         c.execute("DELETE FROM txn_rule WHERE id='r518_rule'", []).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod r814_remember_tests {
+    use super::{apply_txn_rules_impl, rule_match_rank, rule_name_words};
+    use crate::db::pool;
+
+    #[test]
+    fn a_name_matches_the_next_payment_with_a_new_reference() {
+        let rule = "Zelle payment to Mike Torres 8841";
+        let next = "Zelle payment to Mike Torres 9917";
+        assert!(rule_match_rank(rule, next, next).is_some(), "the same payee with a new reference is the same name");
+        assert!(rule_match_rank(rule, "Zelle payment to Dana Reyes 4410", "Zelle payment to Dana Reyes 4410").is_none(),
+            "another payee is not");
+        let ach = "ORIG CO NAME:NORTHSIDE FREIGHT ORIG ID:1234567890 DESC DATE:251201 CO ENTRY DESCR:INVOICE SEC:CCD TRACE#:021000021234567 EED:251201";
+        let ach2 = "ORIG CO NAME:NORTHSIDE FREIGHT ORIG ID:1234567890 DESC DATE:251215 CO ENTRY DESCR:INVOICE SEC:CCD TRACE#:021000029988776 EED:251215";
+        assert!(rule_match_rank(ach, ach2, ach2).is_some(), "an ACH memo matches the next one from the same company");
+    }
+
+    #[test]
+    fn a_name_that_only_says_how_money_moved_matches_only_as_written() {
+        assert_eq!(rule_name_words("CHECK 1234"), "");
+        assert!(rule_match_rank("CHECK 1234", "CHECK 1250", "CHECK 1250").is_none(), "one check does not stand for every check");
+        assert!(rule_match_rank("Online Transfer to CHK 1234", "Online Transfer to CHK 5678", "Online Transfer to CHK 5678").is_none());
+        assert!(rule_match_rank("CHECK 1234", "CHECK 1234", "CHECK 1234").is_some(), "the name as written still matches");
+    }
+
+    #[test]
+    fn a_plain_name_still_matches_inside_a_memo_and_not_inside_a_word() {
+        assert_eq!(rule_match_rank("Harbor Pallet Co", "", "POS 1201 HARBOR PALLET CO #88 NEWARK NJ"), Some((false, 16)));
+        assert!(rule_match_rank("Art 55", "", "WALMART 1234").is_none(), "with numbers dropped a name matches whole words only");
+    }
+
+    // His report: Remember "never remembers it. it always shows up as something else random".
+    #[test]
+    fn the_closest_rule_fills_a_new_row_and_only_an_auto_book_rule_books_it() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        // An older short rule whose name sits inside the memo used to win over the payee's own rule.
+        c.execute("INSERT INTO txn_rule (id, match_counterparty, category, direction, auto_book, created_at) VALUES \
+            ('r814_old','R814 Mike','office','out',0,'2026-10-01'), \
+            ('r814_own','Zelle payment to R814 Mike Torres 8841','contract_labor','out',0,'2026-12-01'), \
+            ('r814_auto','Zelle payment to R814 Dana Reyes 4410','rent','out',1,'2026-12-01')", []).unwrap();
+        for (id, memo) in [("r814_a", "Zelle payment to R814 Mike Torres 9917"), ("r814_b", "Zelle payment to R814 Dana Reyes 5521")] {
+            c.execute(
+                "INSERT INTO bank_txn (id, counterparty_name, description, direction, amount, posted_at, category, reviewed, raw_json, imported_at) \
+                 VALUES (?1,?2,?2,'out',950.0,'2026-12-16','general',0,'{}','2026-12-16T12:00:00+00:00')",
+                rusqlite::params![id, memo],
+            ).unwrap();
+        }
+        drop(c);
+        apply_txn_rules_impl(false, Some("2026-12-16T11:00:00+00:00")).unwrap();
+        let c = pool().get().unwrap();
+        let got = |id: &str| c.query_row("SELECT category, reviewed FROM bank_txn WHERE id=?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        assert_eq!(got("r814_a"), ("contract_labor".to_string(), 0), "filled in the way he remembered it, left in To book");
+        assert_eq!(got("r814_b"), ("rent".to_string(), 1), "booked outright only because he ticked auto-book on that rule");
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r814_%'", []).unwrap();
+        c.execute("DELETE FROM txn_rule WHERE id LIKE 'r814_%'", []).unwrap();
     }
 }
 
