@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { toast } from "./Toast";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
+import { FullCheck, SwapIcon } from "./ui";
 import {
   CopyPlus,
   ExternalLink,
   Link2,
   Loader2,
   AlertCircle,
-  Check,
   Info,
   Lock,
 } from "lucide-react";
@@ -185,7 +185,7 @@ export default function SheetCopyView() {
       {result && (
         <div className="border-t border-line">
           <div className="flex items-center gap-2.5 py-4 border-b border-line">
-            <Check size={16} className="text-success-ink flex-shrink-0" />
+            <FullCheck size={16} className="text-success-ink" />
             <div className="min-w-0 flex-1">
               <div className="text-[14px] font-medium text-ink">Done: your copy is ready</div>
               <div className="text-[11.5px] text-muted mt-0.5 truncate">
@@ -207,15 +207,8 @@ export default function SheetCopyView() {
                 onClick={copyLink}
                 className="ui-btn"
               >
-                {copied ? (
-                  <>
-                    <Check size={13} className="text-success-ink" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Link2 size={13} /> Copy link
-                  </>
-                )}
+                <SwapIcon active={copied} idle={<Link2 size={13} />} size={13} />
+                {copied ? "Copied" : "Copy link"}
               </button>
             </div>
 

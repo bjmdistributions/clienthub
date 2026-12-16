@@ -1699,6 +1699,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                       ) : (
                         <button
                           type="button"
+                          data-no-hold="true"
                           onClick={() => setConfirmRemoveKey(k.id)}
                           className="h-7 px-2.5 rounded-lg text-muted text-[11.5px] hover:text-ink"
                         >

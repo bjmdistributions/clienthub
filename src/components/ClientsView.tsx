@@ -822,7 +822,7 @@ export default function ClientsView() {
           <Button size="sm" icon={<Send size={13} />} onClick={handleBulkEmail}>Email</Button>
           <Button size="sm" icon={<Download size={13} />} onClick={handleExportCsv}>Export CSV</Button>
           {deleteTyped === null ? (
-            <Button size="sm" variant="danger" icon={<Trash2 size={13} />} onClick={handleBulkDelete}>Delete</Button>
+            <Button size="sm" variant="danger" icon={<Trash2 size={13} />} data-no-hold={selectedIds.size > 10 ? "true" : undefined} onClick={handleBulkDelete}>Delete</Button>
           ) : (
             <div className="flex items-center gap-1.5">
               <input
@@ -841,6 +841,7 @@ export default function ClientsView() {
                 size="sm"
                 variant="danger"
                 icon={<Trash2 size={13} />}
+                data-no-hold="true"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={commitDeleteTyped}
               >

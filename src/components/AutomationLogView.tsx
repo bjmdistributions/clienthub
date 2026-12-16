@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { api, FollowUpLogEntry, FollowUpRule, AutomationsSummary, IntakeSourceSummary } from "../lib/api";
 import {
   AlertCircle, CheckCircle2, Bell, UserPlus, Globe, ArrowRight,
-  Copy, Check, BookOpen, Zap,
+  Copy, BookOpen, Zap,
 } from "lucide-react";
 import { SetupGuide } from "./IntakeSetupGuide";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
-import { Button, PageActions } from "./ui";
+import { Button, PageActions, SwapIcon } from "./ui";
 
 // Jump to a Settings sub-tab (persisted key the SettingsView reads on mount).
 function goToSettings(tab: string) {
@@ -26,7 +26,7 @@ function CopyField({ value }: { value: string }) {
     <div className="flex items-center gap-2 min-w-0">
       <code className="flex-1 min-w-0 bg-surface-2 ring-1 ring-line rounded-lg h-8 px-2.5 text-[12px] text-muted truncate flex items-center font-mono">{value}</code>
       <Button size="sm" onClick={copy} title="Copy URL" aria-label="Copy URL"
-        icon={copied ? <Check size={13} className="text-success-ink" /> : <Copy size={13} />}>
+        icon={<SwapIcon active={copied} idle={<Copy size={13} />} size={13} />}>
         {copied ? "Copied" : "Copy"}
       </Button>
     </div>

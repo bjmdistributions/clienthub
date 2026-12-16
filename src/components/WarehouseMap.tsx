@@ -813,7 +813,7 @@ function MapEditor({ layout, layouts, items, dirty, onSaved, onEdit, onRemove, o
                 <button onClick={() => setConfirmRemove(false)} className={WH_BTN_SECONDARY}>Keep</button>
               </span>
             ) : (
-              <button onClick={() => setConfirmRemove(true)} className={WH_BTN_SECONDARY}><Trash2 size={13} /> Remove map</button>
+              <button data-no-hold="true" onClick={() => setConfirmRemove(true)} className={WH_BTN_SECONDARY}><Trash2 size={13} /> Remove map</button>
             ))}
           </div>
         </div>

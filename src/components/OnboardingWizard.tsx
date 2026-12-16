@@ -112,8 +112,8 @@ export default function OnboardingWizard({ onDone }: { onDone: () => void }) {
   const steps = ["Welcome", "Business", "Email", "Import", "Done"];
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-surface rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4 animate-fade-in">
+      <div className="ui-modal-in bg-surface rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
         <div className="px-6 pt-6 pb-4 border-b border-line">
           <div className="flex items-center justify-center gap-2 mb-4">
             {steps.map((s, i) => (
@@ -123,7 +123,7 @@ export default function OnboardingWizard({ onDone }: { onDone: () => void }) {
           <h2 className="text-[16px] font-semibold text-ink text-center">{steps[step]}</h2>
         </div>
 
-        <div className="px-6 py-5">
+        <div key={step} className="px-6 py-5 ui-slide-step">
           {step === 0 && (
             <div className="text-center py-8">
               <img src="/ecliptr-mark.svg" alt="Ecliptr" className="h-16 w-16 mx-auto mb-5" />

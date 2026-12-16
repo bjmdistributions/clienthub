@@ -1,4 +1,5 @@
 import { Check, CreditCard, Download, Edit2, ExternalLink, FileDown, type LucideIcon, MoreVertical, Package, Plus, RotateCcw, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
+import { isHeldDeleteActive } from "../lib/holdToDelete";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, Client, Invoice, LineItem, PaymentMethod, LineItemTemplate, Payment, CompanyInfo, InvoiceTemplate, DealFlow, type BuyBrief, type ManifestGridSheet, type PurchaseRow } from "../lib/api";
 import { buyerBalances, quickUpdate } from "../lib/outstanding";
@@ -245,7 +246,7 @@ export default function InvoicesView() {
 
   // Delete is now a soft archive (restorable), so the confirm is reworded.
   const handleDelete = async (id: string) => {
-    if (confirmDelete !== id) {
+    if (!isHeldDeleteActive() && confirmDelete !== id) {
       setConfirmDelete(id);
       setTimeout(() => setConfirmDelete(null), 3000);
       return;
@@ -585,7 +586,7 @@ export default function InvoicesView() {
                             )}
                             <div className="my-1 border-t border-line-2" />
                             <MenuItem icon={Trash2} danger label={confirmDelete === inv.id ? "Confirm delete" : "Delete"}
-                              onClick={() => { const confirming = confirmDelete === inv.id; handleDelete(inv.id); if (confirming) close(); }} />
+                              onClick={() => { const confirming = confirmDelete === inv.id || isHeldDeleteActive(); handleDelete(inv.id); if (confirming) close(); }} />
                           </>
                         )}
                       </RowActionsMenu>

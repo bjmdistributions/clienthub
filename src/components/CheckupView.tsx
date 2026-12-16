@@ -141,7 +141,7 @@ function SessionDetail({ id, onBack }: { id: string; onBack: () => void }) {
       <div className="flex items-center justify-between mb-3">
         <button onClick={onBack} className="ui-link muted"><ArrowLeft size={14} /> Sessions</button>
         <div className="text-[13px] text-muted tabular-nums">{done.length}/{items.length} done</div>
-        <button onClick={() => setConfirmDel(true)} title="Delete this session" aria-label="Delete this session" className="ui-ib hover:!text-danger-ink"><Trash2 size={15} /></button>
+        <button data-no-hold="true" onClick={() => setConfirmDel(true)} title="Delete this session" aria-label="Delete this session" className="ui-ib hover:!text-danger-ink"><Trash2 size={15} /></button>
       </div>
       <h2 className="text-[20px] font-medium text-ink mb-5">{data?.name}</h2>
 
@@ -192,8 +192,8 @@ function SessionDetail({ id, onBack }: { id: string; onBack: () => void }) {
       </div>
 
       {confirmDel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setConfirmDel(false)}>
-          <div className="bg-surface border border-line rounded-2xl p-5 max-w-sm w-full shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={() => setConfirmDel(false)}>
+          <div className="ui-modal-in bg-surface border border-line rounded-2xl p-5 max-w-sm w-full shadow-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-[16px] font-medium text-ink">Delete this session?</h3>
             <p className="text-[13px] text-muted mt-1.5 leading-relaxed">This permanently removes "{data?.name}" and its review progress. This can't be undone. (Clients already reached out to keep their logged contact.)</p>
             <div className="mt-4 flex justify-end gap-2">

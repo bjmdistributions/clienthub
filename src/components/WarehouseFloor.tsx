@@ -845,7 +845,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
           <span className="flex flex-wrap items-center gap-2">
             <button onClick={() => setPicked([])} className={WH_BTN_SECONDARY}>Clear the selection</button>
             <button onClick={() => setManifestOf(delTargets.map((p) => p.id))} className={WH_BTN_PRIMARY}><FileSpreadsheet size={13} /> Export manifest</button>
-            <button onClick={() => setDelAsk(true)} className={WH_BTN_PRIMARY}><Trash2 size={13} /> Delete {picked.length} {picked.length === 1 ? "pallet" : "pallets"}</button>
+            <button data-no-hold="true" onClick={() => setDelAsk(true)} className={WH_BTN_PRIMARY}><Trash2 size={13} /> Delete {picked.length} {picked.length === 1 ? "pallet" : "pallets"}</button>
           </span>
         </div>
       )}
@@ -902,8 +902,8 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
         const units = delTargets.reduce((a, p) => a + p.pairs, 0), boxes = delTargets.reduce((a, p) => a + p.boxes, 0);
         const names = delTargets.slice(0, 6).map((p) => palletLabel(p)).join(", ") + (n > 6 ? ` and ${n - 6} more` : "");
         return (
-          <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] bg-black/25 backdrop-blur-[3px]" onClick={() => { if (!delBusy) setDelAsk(false); }}>
-            <div role="dialog" aria-modal="true" aria-label={`Delete ${n} ${one ? "pallet" : "pallets"}`} className={`${WH_CARD} bg-surface w-[460px] max-w-[calc(100vw-32px)] p-5 shadow-lg`} onClick={(e) => e.stopPropagation()}>
+          <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] bg-black/45" onClick={() => { if (!delBusy) setDelAsk(false); }}>
+            <div role="dialog" aria-modal="true" aria-label={`Delete ${n} ${one ? "pallet" : "pallets"}`} className={`ui-modal-in ${WH_CARD} bg-surface w-[460px] max-w-[calc(100vw-32px)] p-5 shadow-lg`} onClick={(e) => e.stopPropagation()}>
               <div className="text-[15px] font-semibold text-ink">Delete {n} {one ? "pallet" : "pallets"}?</div>
               <p className="text-[13px] text-ink-2 mt-2">
                 {units > 0 || boxes > 0
@@ -913,7 +913,7 @@ export default function WarehouseFloor({ request, onRequestUsed, onOpenDelivery 
               </p>
               <div className="flex flex-wrap justify-end gap-2 mt-4">
                 <button onClick={() => setDelAsk(false)} disabled={delBusy} className={WH_BTN_SECONDARY}>Cancel</button>
-                <button autoFocus onClick={() => { void deletePicked(); }} disabled={delBusy} className={WH_BTN_PRIMARY}>{delBusy ? "Deleting…" : `Delete ${n} ${one ? "pallet" : "pallets"}`}</button>
+                <button data-hold-delete="true" autoFocus onClick={() => { void deletePicked(); }} disabled={delBusy} className={WH_BTN_PRIMARY}>{delBusy ? "Deleting…" : `Delete ${n} ${one ? "pallet" : "pallets"}`}</button>
               </div>
             </div>
           </div>
@@ -1615,7 +1615,7 @@ function EditPanel({ floor, pallets, status, edit, setShape, roomId, setRoomId, 
               <button onClick={() => setSure(false)} className={WH_BTN_SECONDARY}>Keep it</button>
             </div>
           </div>
-        ) : <button onClick={() => setSure(true)} className={`${WH_BTN_SECONDARY} mt-3`}><Trash2 size={13} /> Remove building</button>}
+        ) : <button data-no-hold="true" onClick={() => setSure(true)} className={`${WH_BTN_SECONDARY} mt-3`}><Trash2 size={13} /> Remove building</button>}
       </div>
     </div>
   );

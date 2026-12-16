@@ -50,9 +50,9 @@ export default function ReconnectSheet({ email, reason, onClose, onDone }: {
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4 animate-fade-in" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Sign in again to keep syncing"
-        className="bg-surface border border-line rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden"
+        className="ui-modal-in bg-surface border border-line rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
         <div className="px-5 pt-5 pb-3">

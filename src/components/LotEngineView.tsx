@@ -2264,6 +2264,7 @@ function SavedLotsTab({ sheetId, onChanged }: { sheetId: string; onChanged: () =
         </ActBtn>
         <div className="flex-1" />
         <ActBtn
+          noHold={b.status !== "sent"}
           onClick={() =>
             b.status === "sent"
               ? api
@@ -3241,14 +3242,17 @@ function ActBtn({
   children,
   icon,
   busy,
+  noHold,
 }: {
   onClick: () => void;
   children: React.ReactNode;
   icon?: React.ReactNode;
   busy?: boolean;
+  noHold?: boolean;
 }) {
   return (
     <button
+      data-no-hold={noHold ? "true" : undefined}
       onClick={onClick}
       disabled={busy}
       className="ui-btn ui-btn-sm"

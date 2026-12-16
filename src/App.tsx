@@ -77,6 +77,7 @@ import {
 } from "./lib/sections";
 import Tabs, { type TabItem } from "./components/ui/Tabs";
 import { PageSlotContext } from "./components/ui/PageHeader";
+import { installHoldToDelete } from "./lib/holdToDelete";
 
 // Screens heavy enough that parsing them at launch is felt by every session that
 // never opens them. Globe is the expensive one — it is the only importer of
@@ -241,6 +242,7 @@ export default function App() {
   // first render's setTab, so it cannot read `tab` from its own closure; this ref is kept current instead.
   const tabRef = useRef<Tab>(tab);
   useEffect(() => { tabRef.current = tab; }, [tab]);
+  useEffect(() => installHoldToDelete(), []);
   const lastInSection = useRef<Record<string, string>>((() => {
     try { const v = JSON.parse(localStorage.getItem(SECTION_LAST_KEY) || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
   })());
