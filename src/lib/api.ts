@@ -951,6 +951,9 @@ export interface Supplier {
   last_contact?: string | null;
   /** 'email_in' or 'email_out' — which direction that most recent contact was. */
   last_contact_kind?: string | null;
+  /** R-830: other emails and phones for the same supplier. */
+  more_emails?: string[];
+  more_phones?: string[];
   avg_deal_amount: number;
   total_profit: number;    // profit on their deals, apportioned by their share of the payments
   total_revenue: number;   // apportioned the same way — 0 means "no revenue recorded", not "0%"
@@ -970,6 +973,9 @@ export interface SupplierInput {
   payment_terms?: string | null;
   typical_lead_time?: string | null;
   notes?: string | null;
+  /** R-830: the other emails and phones. Left out means untouched. */
+  more_emails?: string[];
+  more_phones?: string[];
 }
 
 export interface SupplierPriceEntry {
@@ -2981,6 +2987,8 @@ export interface WhatsappLotInput {
 }
 
 export interface DraftDeal {
+  /** R-829: on the answer to a save, the supplier the draft is now tied to and how it was found. */
+  supplier_link?: { id: string; name: string; how: "id" | "name" | "email" | "phone" | "new" } | null;
   id: string;
   org_id: string;
   source: string;

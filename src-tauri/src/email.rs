@@ -2223,7 +2223,11 @@ async fn process_new_emails(emails: &[ParsedEmail]) -> Result<Vec<NewLead>> {
 fn supplier_id_for(from: &str) -> Option<String> {
     let conn = pool().get().ok()?;
     conn.query_row(
-        "SELECT id FROM suppliers WHERE LOWER(email)=LOWER(?1) AND COALESCE(archived,0)=0 LIMIT 1",
+        // R-830: one of the supplier's other emails counts too. json_valid first: json_each throws on text that is not JSON.
+        "SELECT id FROM suppliers WHERE COALESCE(archived,0)=0 AND (LOWER(email)=LOWER(?1) OR EXISTS (
+             SELECT 1 FROM json_each(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.more_emails') END) e
+             WHERE LOWER(e.value)=LOWER(?1)))
+         ORDER BY LOWER(email)=LOWER(?1) DESC LIMIT 1",
         [from],
         |r| r.get(0),
     )

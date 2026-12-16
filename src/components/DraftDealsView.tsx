@@ -35,7 +35,7 @@ type Draft = {
 
 type Row = Draft & { record: DraftDeal };
 const filename = (path: string) => path.split(/[\\/]/).pop() || path;
-const gapLabel = { price: "price", photos: "pictures", supplier_contact: "supplier contact" };
+const gapLabel = { price: "a price", photos: "pictures", supplier_contact: "a supplier phone or email" };
 
 function formDraft(d?: DraftDeal, server = ""): Draft {
   const base = (d?.server || server).replace(/\/$/, "");
@@ -63,9 +63,9 @@ const ask = (d: Draft | Row) => {
 const missing = (d: Draft | Row) => {
   if ("record" in d) return d.record.missing.map(key => gapLabel[key]);
   const m: string[] = [];
-  if (!ask(d)) m.push("price");
-  if (!d.photos.length) m.push("pictures");
-  if (!d.supplier_name || !(d.contact_phone || d.contact_email)) m.push("supplier contact");
+  if (!ask(d)) m.push(gapLabel.price);
+  if (!d.photos.length) m.push(gapLabel.photos);
+  if (!d.supplier_name || !(d.contact_phone || d.contact_email)) m.push(gapLabel.supplier_contact);
   return m;
 };
 const ready = (d: Row) => d.state === "open" && d.can_blast && d.record.stage === "ready" && !d.record.missing.length;
@@ -758,6 +758,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
     setBusy(true);
     setError("");
     let saved = false;
+    let supplierNote = "";
     try {
       if (action === "drop") await api.dropDraftDeal(d.id);
       else if (action === "reopen") await api.reopenDraftDeal(d.id);
@@ -772,9 +773,15 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
         const body = previous ? Object.fromEntries(Object.entries(values).filter(([key, value]) =>
           previous[key as keyof typeof values] !== value)) : values;
         let draftId = id;
-        if (!id) draftId = (await api.createDraftDeal(body)).id;
-        else if (Object.keys(body).length) await api.updateDraftDeal(id, body);
+        // R-829: the save ties the draft to a supplier, new or already on the list, and says which.
+        let link: DraftDeal["supplier_link"] = null;
+        if (!id) { const made = await api.createDraftDeal(body); draftId = made.id; link = made.supplier_link; }
+        else if (Object.keys(body).length) link = (await api.updateDraftDeal(id, body)).supplier_link;
         saved = true;
+        if (link?.how === "new") supplierNote = `. ${link.name} added to Suppliers`;
+        else if (link?.how === "email" || link?.how === "phone") supplierNote = `. Same ${link.how} as ${link.name}, so it is that supplier`;
+        // The supplier was written on the server; bring it to this computer's list.
+        if (link && link.how !== "id") api.netsyncSyncNow().catch(() => {});
         // Keep the allocated ID and consume each successful upload before a retry.
         savedFields.current = { ...d, ...values, id: draftId };
         set({ id: draftId });
@@ -789,7 +796,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
         if (action === "approve") await api.approveDraftDeal(draftId);
       }
       toast({
-        save: "Draft saved",
+        save: "Draft saved" + supplierNote,
         private: "Moved to Not for blast",
         drop: "Moved to Dropped",
         reopen: "Draft reopened",
@@ -1003,7 +1010,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
               <label className={lbl}>Supplier</label>
               <input className={inp} list="r810-suppliers" value={d.supplier_name} onChange={(e) => pickSupplier(e.target.value)} placeholder="Select a supplier or enter a name" />
               <datalist id="r810-suppliers">{suppliers.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-              {d.supplier_name.trim() && !known && <p className="text-[11.5px] text-muted mt-1">Not in Suppliers yet. It is added by itself when this deal moves to inventory.</p>}
+              {d.supplier_name.trim() && !known && <p className="text-[11.5px] text-muted mt-1">Not in Suppliers yet. It is added when you save. If the phone or email is already on a supplier, the deal goes under that supplier.</p>}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div><label className={lbl}>Contact name</label><input className={inp} value={d.contact_name} onChange={(e) => set({ contact_name: e.target.value })} /></div>
@@ -1011,6 +1018,7 @@ function DraftForm({ initial, canEdit, onClose, onDone }: {
               <div><label className={lbl}>Phone</label><input className={inp} value={d.contact_phone} onChange={(e) => set({ contact_phone: e.target.value })} /></div>
               <div><label className={lbl}>Email</label><input className={inp} value={d.contact_email} onChange={(e) => set({ contact_email: e.target.value })} /></div>
             </div>
+            {d.supplier_name.trim() && !d.contact_phone.trim() && !d.contact_email.trim() && <p className="text-[11.5px] text-muted">Add a phone or an email and this deal can read Ready to send.</p>}
           </div>
 
           <div className="pt-5 border-t border-line-2 space-y-3">

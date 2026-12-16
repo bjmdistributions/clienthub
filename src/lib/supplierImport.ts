@@ -3,7 +3,7 @@ import type { Supplier, SupplierInput } from "./api";
 // R-634: reading a supplier spreadsheet (the template's columns, which Export also writes) and flagging any
 // row that exactly matches a saved supplier or an earlier row of the same file on company name, email or phone.
 
-const HEADERS: Record<string, keyof SupplierInput> = {
+const HEADERS: Record<string, Exclude<keyof SupplierInput, "more_emails" | "more_phones">> = {
   "company name": "name", company: "name", name: "name", supplier: "name", "supplier name": "name",
   "contact name": "contact_name", contact: "contact_name",
   email: "email", "email address": "email",
@@ -34,7 +34,7 @@ const normPhone = (s: string) => {
   return n.length >= 7 ? n : "";
 };
 
-export function parseSupplierRows(rows: string[][], existing: Pick<Supplier, "name" | "email" | "phone">[]): ImportRow[] {
+export function parseSupplierRows(rows: string[][], existing: Pick<Supplier, "name" | "email" | "phone" | "more_emails" | "more_phones">[]): ImportRow[] {
   const headerAt = rows.findIndex((r) => r.some((c) => HEADERS[normName(c)] === "name"));
   if (headerAt < 0) throw new Error("No Company name column was found. Use the supplier template's headers.");
   const cols = rows[headerAt].map((c) => HEADERS[normName(c)]);
@@ -46,6 +46,11 @@ export function parseSupplierRows(rows: string[][], existing: Pick<Supplier, "na
     if (phone && !seen.phone.has(phone)) seen.phone.set(phone, label);
   };
   for (const s of existing) remember(normName(s.name || ""), normEmail(s.email || ""), normPhone(s.phone || ""), s.name);
+  // R-830: a supplier's other emails and phones are its own too.
+  for (const s of existing) {
+    for (const m of s.more_emails || []) remember("", normEmail(m), "", s.name);
+    for (const m of s.more_phones || []) remember("", "", normPhone(m), s.name);
+  }
 
   const out: ImportRow[] = [];
   rows.slice(headerAt + 1).forEach((r, i) => {

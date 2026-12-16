@@ -10027,6 +10027,11 @@ pub struct Supplier {
     /// the "Never used" filter.
     pub last_contact: Option<String>,
     pub last_contact_kind: Option<String>,
+    /// R-830: other emails and phones for the same supplier, kept in `metadata`.
+    #[serde(default)]
+    pub more_emails: Vec<String>,
+    #[serde(default)]
+    pub more_phones: Vec<String>,
     pub avg_deal_amount: f64,
     /// Profit earned on the deals this supplier stocked, apportioned by their share of
     /// that deal's supplier payments. `total_revenue` is apportioned the same way so the
@@ -10098,6 +10103,11 @@ pub struct SupplierInput {
     pub payment_terms: Option<String>,
     pub typical_lead_time: Option<String>,
     pub notes: Option<String>,
+    /// R-830: the other emails and phones. Left out means untouched.
+    #[serde(default)]
+    pub more_emails: Option<Vec<String>>,
+    #[serde(default)]
+    pub more_phones: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -10162,8 +10172,53 @@ pub struct DealFlowNodeMap {
     pub price_alerts: Vec<PriceAlert>,
 }
 
+/// R-830: a supplier's other emails and phones, read from its `metadata`.
+fn supplier_more_contacts(metadata: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let v: Value = metadata.and_then(|m| serde_json::from_str(m).ok()).unwrap_or(Value::Null);
+    let list = |k: &str| -> Vec<String> {
+        v.get(k).and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    (list("more_emails"), list("more_phones"))
+}
+
+/// R-830: writes the other emails and phones sent with the supplier form into `metadata`, keeping
+/// whatever else is stored there. A list left out is kept; metadata of another kind is left alone.
+fn save_supplier_more_contacts(id: &str, input: &SupplierInput, now: &str) -> Result<(), String> {
+    if input.more_emails.is_none() && input.more_phones.is_none() { return Ok(()); }
+    let stored: Option<String> = {
+        let conn = pool().get().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT metadata FROM suppliers WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?
+    };
+    let mut v = match stored.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        None => json!({}),
+        Some(m) => match serde_json::from_str::<Value>(m).ok().filter(|v| v.is_object()) { Some(v) => v, None => return Ok(()) },
+    };
+    let clean = |list: &Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for item in list.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(item)) { out.push(item.to_string()); }
+        }
+        out
+    };
+    if let Some(e) = &input.more_emails { v["more_emails"] = json!(clean(e)); }
+    if let Some(p) = &input.more_phones { v["more_phones"] = json!(clean(p)); }
+    let next = v.to_string();
+    let mut cols = Map::new();
+    cols.insert("metadata".into(), Value::String(next.clone()));
+    cols.insert("updated_at".into(), Value::String(now.to_string()));
+    sync::record_upsert("suppliers", id, cols).map_err(|e| e.to_string())?;
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE suppliers SET metadata=?1 WHERE id=?2", rusqlite::params![next, id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn map_supplier_row(r: &rusqlite::Row) -> rusqlite::Result<Supplier> {
+    let (more_emails, more_phones) = supplier_more_contacts(r.get::<_, Option<String>>("metadata").ok().flatten().as_deref());
     Ok(Supplier {
+        more_emails,
+        more_phones,
         id: r.get("id")?,
         name: r.get("name")?,
         contact_name: r.get("contact_name")?,
@@ -10195,7 +10250,7 @@ pub async fn list_suppliers() -> Result<Vec<Supplier>, String> {
     let sql = format!(
         "SELECT s.id, s.name, s.contact_name, s.email, s.phone, s.address,
                 s.payment_method, s.payment_details, s.payment_terms, s.typical_lead_time,
-                s.notes, s.created_at, s.updated_at, COALESCE(s.archived, 0) as archived,
+                s.notes, s.created_at, s.updated_at, COALESCE(s.archived, 0) as archived, s.metadata,
                 COALESCE(stats.total_paid, 0.0) as total_paid,
                 COALESCE(stats.deal_count, 0) as deal_count,
                 stats.last_deal_date,
@@ -10222,7 +10277,7 @@ pub async fn get_supplier(id: String) -> Result<Supplier, String> {
     let sql = format!(
         "SELECT s.id, s.name, s.contact_name, s.email, s.phone, s.address,
                 s.payment_method, s.payment_details, s.payment_terms, s.typical_lead_time,
-                s.notes, s.created_at, s.updated_at, COALESCE(s.archived, 0) as archived,
+                s.notes, s.created_at, s.updated_at, COALESCE(s.archived, 0) as archived, s.metadata,
                 COALESCE(stats.total_paid, 0.0) as total_paid,
                 COALESCE(stats.deal_count, 0) as deal_count,
                 stats.last_deal_date,
@@ -10266,6 +10321,8 @@ pub async fn create_supplier(input: SupplierInput) -> Result<String, String> {
         "INSERT INTO suppliers (id,name,contact_name,email,phone,address,payment_method,payment_details,payment_terms,typical_lead_time,notes,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12)",
         rusqlite::params![id, input.name, input.contact_name, input.email, input.phone, input.address, input.payment_method, input.payment_details, input.payment_terms, input.typical_lead_time, input.notes, now],
     ).map_err(|e| e.to_string())?;
+    drop(conn);
+    save_supplier_more_contacts(&id, &input, &now)?;
     Ok(id)
 }
 
@@ -10320,6 +10377,8 @@ pub async fn update_supplier(id: String, input: SupplierInput) -> Result<(), Str
         "UPDATE suppliers SET name=?1,contact_name=?2,email=?3,phone=?4,address=?5,payment_method=?6,payment_details=?7,payment_terms=?8,typical_lead_time=?9,notes=?10,updated_at=?11 WHERE id=?12",
         rusqlite::params![input.name, input.contact_name, input.email, input.phone, input.address, input.payment_method, input.payment_details, input.payment_terms, input.typical_lead_time, input.notes, now, id],
     ).map_err(|e| e.to_string())?;
+    drop(conn);
+    save_supplier_more_contacts(&id, &input, &now)?;
     Ok(())
 }
 

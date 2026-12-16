@@ -192,6 +192,9 @@ export default function SuppliersView() {
     payment_terms:     s.payment_terms     || "",
     typical_lead_time: s.typical_lead_time || "",
     notes:             s.notes             || "",
+    // Kept as the pieces between commas, so the box shows what was typed; the save trims them.
+    more_emails:       (s.more_emails || []).map((m, i) => (i ? " " + m : m)),
+    more_phones:       (s.more_phones || []).map((m, i) => (i ? " " + m : m)),
   });
 
   // Opens the READ view. Editing is a deliberate second step — glancing at a
@@ -883,6 +886,8 @@ function SupplierPage({ s, history, payments, deals, onReloadDeals, onEdit, onUn
                 <Fact label="Name">{s.contact_name || <span className="text-faint">None on file</span>}</Fact>
                 <Fact label="Phone">{s.phone ? <a href={`tel:${s.phone}`} className="text-accent hover:text-accent-hover">{fmtPhone(s.phone)}</a> : <span className="text-faint">No phone</span>}</Fact>
                 <Fact label="Email">{s.email ? <a href={`mailto:${s.email}`} className="text-accent hover:text-accent-hover break-all">{s.email}</a> : <span className="text-faint">No email</span>}</Fact>
+                {(s.more_phones || []).map((p) => <Fact key={p} label="Other phone"><a href={`tel:${p}`} className="text-accent hover:text-accent-hover">{fmtPhone(p)}</a></Fact>)}
+                {(s.more_emails || []).map((m) => <Fact key={m} label="Other email"><a href={`mailto:${m}`} className="text-accent hover:text-accent-hover break-all">{m}</a></Fact>)}
                 <Fact label="Address">{s.address || <span className="text-faint">No address</span>}</Fact>
               </Facts>
             </ProfileCard>
@@ -968,6 +973,12 @@ function Form({ input, setInput }: { input: SupplierInput; setInput: (i: Supplie
           </Field>
           <Field label="Phone">
             <input type="tel" value={input.phone || ""} onChange={(e) => setInput({ ...input, phone: e.target.value })} className="field-input" />
+          </Field>
+          <Field label="Other emails">
+            <input value={(input.more_emails || []).join(",")} onChange={(e) => setInput({ ...input, more_emails: e.target.value.split(",") })} className="field-input" placeholder="More than one, with a comma between" />
+          </Field>
+          <Field label="Other phones">
+            <input value={(input.more_phones || []).join(",")} onChange={(e) => setInput({ ...input, more_phones: e.target.value.split(",") })} className="field-input" placeholder="More than one, with a comma between" />
           </Field>
         </div>
         <Field label="Address">
