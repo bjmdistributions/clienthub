@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { api, type DraftDeal, type DraftFeedSettings, type Supplier } from "../lib/api";
-import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw } from "lucide-react";
+import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle, Copy, Check, Upload, FileText, ChevronRight, RotateCcw, Trash2 } from "lucide-react";
 import { Button, PageActions, Tabs } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
@@ -18,6 +18,11 @@ import {
   roundCent,
   type CostMode,
 } from "../lib/draftPricing";
+
+const csvCell = (v: unknown) => {
+  const s = v == null ? "" : String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
 
 type Draft = {
   id: string; state: "pending" | "open" | "dropped"; supplier_id: string;
@@ -90,26 +95,42 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
   const [error, setError] = useState("");
   const [report, setReport] = useState("");
   const request = useRef(0);
+  const didAutoTab = useRef(false);
 
-  const load = async () => {
+  const load = async (silent = false) => {
     const current = ++request.current;
-    setLoading(true);
-    setError("");
+    if (!silent) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const lists = await Promise.all([api.listDraftDeals("pending"), api.listDraftDeals("open"), api.listDraftDeals("dropped")]);
       if (request.current !== current) return;
-      setDrafts(lists.flatMap(list => list.drafts.map(record => ({ ...formDraft(record, list.server), record }))));
-      setPicked(new Set());
+      const next = lists.flatMap(list => list.drafts.map(record => ({ ...formDraft(record, list.server), record })));
+      setDrafts(next);
+      if (!silent) setPicked(new Set());
+      if (!didAutoTab.current) {
+        didAutoTab.current = true;
+        if (lists[0].drafts.length > 0) setView("pending");
+      }
     } catch (e) {
-      if (request.current === current) setError(String(e));
+      if (request.current === current && !silent) setError(String(e));
     } finally {
-      if (request.current === current) setLoading(false);
+      if (request.current === current && !silent) setLoading(false);
     }
   };
   useEffect(() => { void load(); }, []);
 
+  const hasLoadingPhotos = drafts.some((d) => d.state !== "dropped" && Boolean(d.record.photos_loading));
+  useEffect(() => {
+    if (!hasLoadingPhotos) return;
+    const t = window.setInterval(() => { void load(true); }, 5000);
+    return () => window.clearInterval(t);
+  }, [hasLoadingPhotos]);
+
   const pending = drafts.filter((d) => d.state === "pending");
   const open = drafts.filter((d) => d.state === "open");
+  const activeDrafts = useMemo(() => drafts.filter((d) => d.state === "pending" || d.state === "open"), [drafts]);
   const counts = {
     pending: pending.length,
     all: open.length,
@@ -132,9 +153,14 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
       return !q || [d.name, d.category, d.supplier_name, d.contact_name, d.contact_phone, d.contact_email].some((f) => f.toLowerCase().includes(q));
     });
   }, [drafts, view, search]);
-  const pickedRows = shown.filter((d) => picked.has(d.id) && ready(d));
-  const sendable = shown.filter(ready);
+  const pickedRows = shown.filter((d) => picked.has(d.id));
+  const pickedReady = pickedRows.filter(ready);
+  const allPicked = shown.length > 0 && pickedRows.length === shown.length;
   const toggle = (id: string) => { const n = new Set(picked); if (n.has(id)) n.delete(id); else n.add(id); setPicked(n); };
+  const toggleAllShown = () => {
+    if (allPicked) setPicked(new Set());
+    else setPicked(new Set(shown.map((d) => d.id)));
+  };
 
   const decide = async (row: Row, approve: boolean) => {
     if (decidingId || busy) return;
@@ -148,6 +174,71 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
       toast(String(e), "error");
     } finally {
       setDecidingId(null);
+    }
+  };
+
+  const bulkTransition = async (rows: Row[], kind: "drop" | "approve" | "reopen") => {
+    if (busy || !rows.length) return;
+    if (kind === "drop") {
+      const label = rows.length === 1 ? "this draft" : `${rows.length} drafts`;
+      if (!confirm(`Move ${label} to Dropped? Dropped drafts are permanently deleted after 3 days.`)) return;
+    }
+    setBusy(true);
+    setReport("");
+    try {
+      const ids = rows.map(r => r.id);
+      const { results } = kind === "drop"
+        ? await api.batchDropDraftDeals(ids)
+        : kind === "approve"
+          ? await api.batchApproveDraftDeals(ids)
+          : await api.batchReopenDraftDeals(ids);
+      const okCount = results.filter(r => r.ok).length;
+      const fails = results.filter(r => !r.ok);
+      if (fails.length) {
+        setReport(fails.map(r => (rows.find(row => row.id === r.id)?.name || r.id) + ": " + (r.error || "Could not update draft")).join("\n"));
+      }
+      if (okCount > 0) {
+        const noun = okCount === 1 ? "1 draft" : `${okCount} drafts`;
+        toast(kind === "drop" ? `${noun} moved to Dropped` : kind === "approve" ? `${noun} approved into Draft deals` : `${noun} reopened`);
+      }
+      await load();
+    } catch (e) {
+      toast(String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportCsv = async () => {
+    const rows = activeDrafts;
+    if (!rows.length) { toast("No drafts to export"); return; }
+    const header = [
+      "state", "name", "category", "location", "quantity", "supplier_total", "unit_cost",
+      "markup_kind", "markup_value", "asking_price", "can_blast", "no_blast_reason",
+      "supplier", "contact_name", "contact_phone", "contact_email", "contact_role",
+      "photo_count", "file_count", "missing", "description", "notes", "created_at",
+    ];
+    const lines = [header.join(",")];
+    for (const d of rows) {
+      const uc = unitCost(d);
+      lines.push([
+        d.state, d.name, d.category, d.location, d.quantity || "",
+        d.supplier_total || "", uc ? roundCent(uc) : "",
+        d.markup_kind, d.markup_value || "", ask(d) || "",
+        d.can_blast ? "yes" : "no", d.no_blast_reason,
+        d.supplier_name, d.contact_name, d.contact_phone, d.contact_email, d.contact_role,
+        d.photos.length, d.files.length, missing(d).join("; "),
+        d.description, d.notes, d.record.created_at,
+      ].map(csvCell).join(","));
+    }
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const path = await saveDialog({ defaultPath: `draft-deals-${today}.csv`, filters: [{ name: "CSV", extensions: ["csv"] }] });
+      if (!path) return;
+      await writeFile(path, new TextEncoder().encode(lines.join("\n") + "\n"));
+      toast(`Exported ${rows.length} ${rows.length === 1 ? "draft" : "drafts"}`);
+    } catch (e) {
+      toast(String(e), "error");
     }
   };
 
@@ -172,12 +263,20 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
   return (
     <div>
       <PageActions>
-        <Button disabled={loading || busy} onClick={load}>Refresh</Button>
+        <Button disabled={loading || busy} onClick={() => void load()}>Refresh</Button>
+        <Button disabled={loading || !activeDrafts.length} icon={<Download size={14} />} onClick={() => void exportCsv()}>Export CSV</Button>
         {isAdmin && <Button icon={<KeyRound size={14} />} onClick={() => setUploadKey(true)}>Upload key</Button>}
         {canEdit && <Button variant="ink" icon={<Plus size={14} />} onClick={() => setEditing("new")}>New draft</Button>}
       </PageActions>
       {error && <p role="alert" className="text-danger-ink mb-3">Could not load drafts. {error}</p>}
       {report && <p role="alert" className="text-danger-ink whitespace-pre-wrap mb-3">{report}</p>}
+
+      {view !== "pending" && counts.pending > 0 && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 mb-3 rounded-xl border border-line bg-warning-bg text-warning-ink text-[13px]">
+          <span><strong>{counts.pending}</strong> {counts.pending === 1 ? "deal from the API is" : "deals from the API are"} waiting for approval.</span>
+          <button type="button" className="ui-link font-medium" onClick={() => { setView("pending"); setPicked(new Set()); }}>Review now</button>
+        </div>
+      )}
 
       <p className="text-[13px] text-muted mb-4">
         {view === "pending"
@@ -219,6 +318,28 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
               <p className="text-[13px] text-muted max-w-xs">{pending.length ? "Try clearing your search." : "New deals sent through the Draft deals API will show up here as cards for approval."}</p>
             </div>
           )}
+          {!loading && shown.length > 0 && canEdit && (
+            <div className="flex flex-wrap items-center gap-2.5 mb-3 px-3.5 py-2 rounded-xl border border-line bg-surface-2">
+              <label className="flex items-center gap-2 cursor-pointer text-[13px] font-medium text-ink">
+                <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={allPicked} onChange={toggleAllShown} aria-label="Select all pending approvals" />
+                {pickedRows.length > 0 ? `${pickedRows.length} selected` : `Select all (${shown.length})`}
+              </label>
+              {pickedRows.length > 0 && pickedRows.length < shown.length && (
+                <button type="button" onClick={() => setPicked(new Set(shown.map((d) => d.id)))} className="ui-link text-[13px]">Select all {shown.length}</button>
+              )}
+              <div className="flex-1" />
+              {pickedRows.length > 0 && (
+                <>
+                  <button type="button" disabled={busy} onClick={() => void bulkTransition(pickedRows, "drop")} className="ui-btn ui-btn-sm ui-btn-danger">
+                    <Trash2 size={12} /> Disapprove ({pickedRows.length})
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => void bulkTransition(pickedRows, "approve")} className="ui-btn ui-btn-sm ui-btn-ink">
+                    <Check size={12} /> Approve ({pickedRows.length})
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {!loading && shown.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {shown.map((d) => {
@@ -226,18 +347,28 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
                 const meta = [d.category, d.location].filter(Boolean).join(" · ");
                 const contact = [d.contact_name, d.contact_phone || d.contact_email].filter(Boolean).join(" · ");
                 const isBusy = decidingId === d.id;
+                const isSelected = picked.has(d.id);
+                const photoLoading = Boolean(d.record.photos_loading);
+                const photoFailed = !d.photos.length && (d.record.photos_failed ?? 0) > 0;
                 return (
-                  <div key={d.id} className="rounded-xl border border-line bg-surface overflow-hidden flex flex-col transition-colors hover:border-line-3">
+                  <div key={d.id} className={`rounded-xl border bg-surface overflow-hidden flex flex-col transition-colors ${isSelected ? "border-ink" : "border-line hover:border-line-3"}`}>
                     <div onClick={() => setEditing(d)} className="h-40 bg-surface-2 relative overflow-hidden cursor-pointer flex items-center justify-center">
                       {d.photos[0] ? (
                         <img src={d.photos[0]} alt={d.name} className="w-full h-full object-cover" />
                       ) : (
-                        <div className="flex flex-col items-center gap-1 text-faint">
+                        <div className="flex flex-col items-center gap-1 text-faint px-3 text-center" title={d.record.photos_error || undefined}>
                           <Package size={24} />
-                          <span className="text-[11.5px]">No photo</span>
+                          <span className="text-[11.5px]">
+                            {photoLoading ? "Loading photos…" : photoFailed ? "Photo link failed" : "No photo"}
+                          </span>
                         </div>
                       )}
                       <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                        {canEdit && (
+                          <label onClick={(e) => e.stopPropagation()} className="p-1 rounded-md bg-surface/90 border border-line grid place-items-center cursor-pointer">
+                            <input type="checkbox" className="accent-accent w-3.5 h-3.5 cursor-pointer" checked={isSelected} onChange={() => toggle(d.id)} aria-label={`Select ${d.name}`} />
+                          </label>
+                        )}
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-surface/90 text-ink border border-line">API · {d.created}</span>
                       </div>
                       <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
@@ -273,7 +404,9 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
                       </div>
                       <div className="mt-auto pt-1 flex flex-wrap items-center gap-1.5">
                         {!d.can_blast && <StatusPill className="border-transparent bg-danger-bg text-danger-ink">Not for blast</StatusPill>}
-                        {gaps.length > 0 && <span className="text-[11.5px] text-muted">Needs {gaps.join(", ")}</span>}
+                        {photoLoading && <span className="text-[11.5px] text-muted">Loading photos…</span>}
+                        {photoFailed && <span className="text-[11.5px] text-danger-ink" title={d.record.photos_error || undefined}>Photos failed</span>}
+                        {gaps.length > 0 && !photoLoading && <span className="text-[11.5px] text-muted">Needs {gaps.join(", ")}</span>}
                       </div>
                     </div>
                     {canEdit && (
@@ -332,30 +465,41 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
         `}</style>
         {pickedRows.length > 0 && (
           <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-t-xl bg-surface-2 border-b border-line">
-            <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked aria-label="Untick every draft" onChange={() => setPicked(new Set())} />
+            <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={allPicked} aria-label="Toggle select all drafts" onChange={toggleAllShown} />
             <span className="text-[14px] font-medium text-ink ml-1.5 tabular-nums">{pickedRows.length} selected</span>
-            {pickedRows.length < sendable.length && <button onClick={() => setPicked(new Set(sendable.map((d) => d.id)))} className="ui-link ml-1">Select all {sendable.length} ready</button>}
+            {!allPicked && <button type="button" onClick={() => setPicked(new Set(shown.map((d) => d.id)))} className="ui-link ml-1">Select all {shown.length}</button>}
+            <button type="button" onClick={() => setPicked(new Set())} className="ui-link ml-1">Clear</button>
             <div className="flex-1" />
-            <button disabled={busy || loading || !!error} onClick={() => setSending(pickedRows)} className="ui-btn ui-btn-sm ui-btn-ink"><MessageCircle size={12} /> Send to WhatsApp</button>
+            {view === "dropped" ? (
+              <button type="button" disabled={busy || loading} onClick={() => void bulkTransition(pickedRows, "reopen")} className="ui-btn ui-btn-sm ui-btn-ink"><RotateCcw size={12} /> Reopen ({pickedRows.length})</button>
+            ) : (
+              <>
+                <button type="button" disabled={busy || loading} onClick={() => void bulkTransition(pickedRows, "drop")} className="ui-btn ui-btn-sm ui-btn-danger"><Trash2 size={12} /> Drop ({pickedRows.length})</button>
+                {pickedReady.length > 0 && (
+                  <button type="button" disabled={busy || loading || !!error} onClick={() => setSending(pickedReady)} className="ui-btn ui-btn-sm ui-btn-ink"><MessageCircle size={12} /> Send to WhatsApp{pickedReady.length < pickedRows.length ? ` (${pickedReady.length} ready)` : ""}</button>
+                )}
+              </>
+            )}
           </div>
         )}
         {shown.length > 0 && (
           <div>
               {pickedRows.length === 0 && (
                 <div className={`${COLS} draft-head h-11 rounded-t-xl bg-surface-2 border-b border-line text-[12.5px] font-medium text-muted`}>
-                  <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={false} disabled={!canEdit || !sendable.length} aria-label="Tick every ready draft" onChange={() => setPicked(new Set(sendable.map((d) => d.id)))} />
+                  <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer" checked={false} disabled={!canEdit || !shown.length} aria-label="Select all drafts" onChange={toggleAllShown} />
                   <span>Deal</span><span className="pl-[9px]">Status</span><span>Units</span><span>Supplier cost</span><span>Listing price</span><span>Supplier contact</span><span />
                 </div>
               )}
               {shown.map((d) => {
                 const gaps = missing(d);
                 const meta = [d.category, d.location || d.created].filter(Boolean).join(" · ");
+                const photoLoading = Boolean(d.record.photos_loading);
+                const photoFailed = !d.photos.length && (d.record.photos_failed ?? 0) > 0;
                 return (
                   <div key={d.id} onClick={() => setEditing(d)} title="Open draft"
                     className={`${COLS} min-h-[74px] py-3 border-b border-line last:border-b-0 last:rounded-b-xl cursor-pointer transition-colors duration-[130ms] ${picked.has(d.id) ? "bg-surface-2" : "hover:bg-surface-2"}`}>
-                    <label onClick={(e) => e.stopPropagation()} className="-m-2.5 p-2.5 grid place-items-center cursor-pointer"
-                      title={ready(d) ? "Select" : d.state === "dropped" ? "Dropped" : gaps.length ? "Fill in what is missing first" : "Not for blast, so it is not sent on WhatsApp"}>
-                      <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer disabled:cursor-not-allowed" disabled={!canEdit || !ready(d)} checked={picked.has(d.id) && ready(d)} onChange={() => toggle(d.id)} aria-label={`Select ${d.name}`} />
+                    <label onClick={(e) => e.stopPropagation()} className="-m-2.5 p-2.5 grid place-items-center cursor-pointer" title="Select">
+                      <input type="checkbox" className="accent-accent w-4 h-4 cursor-pointer disabled:cursor-not-allowed" disabled={!canEdit} checked={picked.has(d.id)} onChange={() => toggle(d.id)} aria-label={`Select ${d.name}`} />
                     </label>
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-11 h-11 rounded-lg bg-surface-3 flex items-center justify-center overflow-hidden flex-shrink-0">
@@ -371,7 +515,9 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
                     </div>
                     <div className="flex flex-col items-start gap-0.5 min-w-0">
                       <DraftStatus draft={d} />
-                      {d.state === "open" && gaps.length > 0 && <span className="text-[12px] text-muted pl-[9px]">Needs {gaps.join(", ")}</span>}
+                      {d.state === "open" && photoLoading && <span className="text-[12px] text-muted pl-[9px]">Loading photos…</span>}
+                      {d.state === "open" && photoFailed && <span className="text-[12px] text-danger-ink pl-[9px]" title={d.record.photos_error || undefined}>Photos failed</span>}
+                      {d.state === "open" && !photoLoading && !photoFailed && gaps.length > 0 && <span className="text-[12px] text-muted pl-[9px]">Needs {gaps.join(", ")}</span>}
                       {d.state === "open" && !gaps.length && !d.can_blast && <span className="text-[12px] text-muted pl-[9px]">Move to Not for blast</span>}
                     </div>
                     <div className="text-[13px] text-ink tabular-nums truncate">{d.quantity ? d.quantity.toLocaleString("en-US") : <span className="text-muted">Not given</span>}</div>

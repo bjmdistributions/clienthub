@@ -3021,6 +3021,10 @@ export interface DraftDeal {
   dropped_at?: string | null;
   missing: ("price" | "photos" | "supplier_contact")[];
   stage: "missing_info" | "ready" | null;
+  photos_loading?: boolean;
+  photos_expected?: number;
+  photos_failed?: number;
+  photos_error?: string | null;
   lot: WhatsappLotInput & Record<string, unknown>;
   server?: string;
 }
@@ -5841,6 +5845,12 @@ export const api = {
     invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "drop", id, body: null }),
   reopenDraftDeal: (id: string) =>
     invoke<{ ok: boolean; draft: DraftDeal }>("draft_deals", { action: "reopen", id, body: null }),
+  batchDropDraftDeals: (ids: string[]) =>
+    invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "batch_drop", id: null, body: { ids } }),
+  batchApproveDraftDeals: (ids: string[]) =>
+    invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "batch_approve", id: null, body: { ids } }),
+  batchReopenDraftDeals: (ids: string[]) =>
+    invoke<{ ok: boolean; results: Array<{ id: string; ok: boolean; draft?: DraftDeal; error?: string }> }>("draft_deals", { action: "batch_reopen", id: null, body: { ids } }),
   draftFeedSettings: () =>
     invoke<DraftFeedSettings>("draft_deals", { action: "feed_settings", id: null, body: null }),
   draftFeedKey: () =>
