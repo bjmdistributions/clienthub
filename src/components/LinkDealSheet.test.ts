@@ -17,6 +17,14 @@ describe("R-756 deals a load can be linked to", () => {
     expect(out.map((d) => d.id)).toEqual(["b", "a"]);
   });
 
+  it("excludes the current deal when moving a load to another deal", () => {
+    const out = openDealsToLink([
+      deal({ id: "a", invoice_id: "i1", created_at: "2026-12-01" }),
+      deal({ id: "b", invoice_id: "i2", created_at: "2026-12-05" }),
+    ], "b");
+    expect(out.map((d) => d.id)).toEqual(["a"]);
+  });
+
   it("names a deal by buyer and invoice", () => {
     expect(dealLinkLabel(deal({}))).toBe("Test Buyer, Invoice 1001");
     expect(dealLinkLabel(deal({ client_name: null, name: null, invoice_number: null }))).toBe("Untitled deal");

@@ -1090,12 +1090,15 @@ export default function LogisticsBookingForm({
       if (dealId) setDealError(String(e)); else toast(String(e), "error");
     } finally { setDealBusy(false); }
   };
+  const oldInvoiceNote = booking.quote_invoiced_at
+    ? ` Its quote on ${booking.deal?.invoice_number ? `invoice ${booking.deal.invoice_number}` : "the old invoice"} stays on that invoice. Edit or remove that shipping line separately if needed.`
+    : "";
   const unlinkDeal = () => {
-    if (!confirm("Take this load off its deal? It keeps its quote, carrier and days, and leaves the deal's Deal Flow. You can link it to a deal again.")) return;
+    if (!confirm(`Take this load off its deal? It keeps its quote, carrier and days, and leaves the deal's Deal Flow. You can link it to a deal again.${oldInvoiceNote}`)) return;
     void setDeal("", "Taken off the deal");
   };
   const canLinkDeal = dealEdit && !!booking.standalone && booking.status !== "cancelled";
-  const canUnlinkDeal = dealEdit && !!booking.deal && booking.shipping_charge === "own" && !booking.quote_invoiced_at && booking.status !== "cancelled";
+  const canUnlinkDeal = dealEdit && !!booking.deal && booking.status !== "cancelled";
 
   /** R-551: a truck that brings a buy in opens the buy (Deal Flow, Inventory) where a deal's load opens its deal. */
   const openBuy = () => { if (booking.buy) leaveFor(() => { openBuyInDealFlow(booking.buy!.id); onClose(); }); };
@@ -1918,10 +1921,16 @@ export default function LogisticsBookingForm({
                     className="ui-btn ui-btn-sm border-transparent text-muted">
                     <Link2 size={14} /> Link to a deal
                   </button>}
-                  {canUnlinkDeal && <button type="button" onClick={unlinkDeal} disabled={dealBusy}
-                    className="ui-btn ui-btn-sm border-transparent text-muted">
-                    <Unlink size={14} /> Take it off this deal
-                  </button>}
+                  {canUnlinkDeal && <>
+                    <button type="button" onClick={() => { setDealError(""); setLinkingDeal(true); }} disabled={dealBusy}
+                      className="ui-btn ui-btn-sm border-transparent text-muted">
+                      <Link2 size={14} /> Move to another deal
+                    </button>
+                    <button type="button" onClick={unlinkDeal} disabled={dealBusy}
+                      className="ui-btn ui-btn-sm border-transparent text-muted">
+                      <Unlink size={14} /> Take it off this deal
+                    </button>
+                  </>}
                   <button type="button" onClick={remove}
                     className="ui-btn ui-btn-sm border-transparent text-muted hover:!text-danger-ink">
                     <Trash2 size={14} /> Remove booking
@@ -1951,8 +1960,17 @@ export default function LogisticsBookingForm({
         />
       )}
       {linkingDeal && (
-        <LinkDealSheet busy={dealBusy} error={dealError} onClose={() => setLinkingDeal(false)}
-          onPick={(d) => void setDeal(d.id, `Linked to ${dealLinkLabel(d)}`)} />
+        <LinkDealSheet
+          busy={dealBusy}
+          error={dealError}
+          excludeId={booking.deal?.id}
+          title={booking.deal ? "Move to another deal" : "Link to a deal"}
+          subtitle={booking.deal
+            ? `The load moves to that deal's Deal Flow and keeps its quote, carrier and days.${oldInvoiceNote}`
+            : undefined}
+          onClose={() => setLinkingDeal(false)}
+          onPick={(d) => void setDeal(d.id, `${booking.deal ? "Moved" : "Linked"} to ${dealLinkLabel(d)}`)}
+        />
       )}
       {invoiceSheet && (
         <InvoiceLineSheet
