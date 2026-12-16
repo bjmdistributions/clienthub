@@ -18996,7 +18996,7 @@ pub async fn list_tie_out_backlog() -> Result<Vec<Value>, String> {
     // money that never moved to be tied to a deal.
     let sql = concat!("SELECT bt.id, bt.posted_at, bt.direction, bt.amount, bt.description,
                       bt.counterparty_name, bt.account_id, bt.category, bt.reviewed,
-                      COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id), 0) AS allocated,
+                      COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id), 0) + COALESCE((SELECT SUM(fb.paid_amount) FROM freight_bookings fb WHERE fb.bank_txn_id=bt.id AND COALESCE(fb.deal_flow_id,'')='' AND COALESCE(fb.buy_id,'')='' AND COALESCE(fb.archived,0)=0),0) AS allocated,
                       COALESCE(bt.tie_out_hidden, 0)
                FROM bank_txn bt
                WHERE COALESCE(bt.counterparty_type,'') != 'loan'
@@ -19084,7 +19084,7 @@ fn bank_txn_list_rows(conn: &rusqlite::Connection, where_sql: &str, param: &str)
     let sql = format!(
         "SELECT bt.id, bt.posted_at, bt.amount, bt.direction, bt.description, bt.rail, bt.category,
                 bt.counterparty_name, bt.counterparty_type, bt.counterparty_id, bt.wire_ref, bt.reviewed, bt.account_id,
-                COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id), 0) AS allocated,
+                COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id), 0) + COALESCE((SELECT SUM(fb.paid_amount) FROM freight_bookings fb WHERE fb.bank_txn_id=bt.id AND COALESCE(fb.deal_flow_id,'')='' AND COALESCE(fb.buy_id,'')='' AND COALESCE(fb.archived,0)=0),0) AS allocated,
                 (SELECT COUNT(*) FROM bank_allocation a WHERE a.bank_txn_id=bt.id) AS alloc_count,
                 bt.balance, CASE WHEN json_valid(bt.raw_json) THEN json_extract(bt.raw_json, '$.dt') END,
                 -- The method a HUMAN confirmed (R-157/F1). Nullable column, flattened
@@ -19970,18 +19970,21 @@ pub async fn bank_txn_summary() -> Result<Value, String> {
     // The two refund categories are IN on purpose: a refund still belongs to a
     // deal (role refund_out / refund_in) and subtracts from that deal's profit,
     // so it must keep asking to be tied rather than reading as already booked.
+    // R-816: what a row paid to a load with no deal and no buy (`freight_bookings.bank_txn_id`) is spoken for like an
+    // allocation, here, in `bank_txn_list_rows` and in the tie-out backlog, so the row does not ask for a deal. The server's
+    // routes/bank.rs carries the same text (`LOAD_PAID_SQL`).
     let not_deal_money = "COALESCE(bt.category,'') IN ('','receipt','payment','merchandise','shipping','customs',\
                                                         'customer_refund','supplier_refund','cash_in','cash_out') \
                           AND COALESCE(bt.counterparty_type,'') != 'loan'";
     let unallocated_in = one(&format!(
         "SELECT COUNT(*) FROM bank_txn bt WHERE bt.direction='in' AND {} AND {}
-           AND COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id),0) < bt.amount - 0.01",
+           AND COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id),0) + COALESCE((SELECT SUM(fb.paid_amount) FROM freight_bookings fb WHERE fb.bank_txn_id=bt.id AND COALESCE(fb.deal_flow_id,'')='' AND COALESCE(fb.buy_id,'')='' AND COALESCE(fb.archived,0)=0),0) < bt.amount - 0.01",
         not_deal_money, crate::bank_flags::counted("bt"),
     ));
     // Money-out not yet tied to a deal (supplier payments / refunds out to reconcile).
     let unallocated_out = one(&format!(
         "SELECT COUNT(*) FROM bank_txn bt WHERE bt.direction='out' AND {} AND {}
-           AND COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id),0) < bt.amount - 0.01",
+           AND COALESCE((SELECT SUM(a.amount) FROM bank_allocation a WHERE a.bank_txn_id=bt.id),0) + COALESCE((SELECT SUM(fb.paid_amount) FROM freight_bookings fb WHERE fb.bank_txn_id=bt.id AND COALESCE(fb.deal_flow_id,'')='' AND COALESCE(fb.buy_id,'')='' AND COALESCE(fb.archived,0)=0),0) < bt.amount - 0.01",
         not_deal_money, crate::bank_flags::counted("bt"),
     ));
     // Not yet classified at all (no category) — the raw cleanup backlog.
@@ -32290,6 +32293,32 @@ mod r518_rules_skip_pending_tests {
         assert_eq!(rev("r518_retracted"), 0, "a retracted row is a person's to resolve");
         c.execute("DELETE FROM bank_txn WHERE id LIKE 'r518_%'", []).unwrap();
         c.execute("DELETE FROM txn_rule WHERE id='r518_rule'", []).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod r816_load_payment_tests {
+    use super::bank_txn_list_rows;
+    use crate::db::pool;
+
+    // R-816: a bank payment linked to a load with no deal is booked as shipping on no deal. Its money is spoken for, so
+    // the row does not ask for a deal; a payment linked to nothing still does.
+    #[test]
+    fn money_paid_to_a_load_with_no_deal_does_not_ask_for_a_deal() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        for id in ["r816_tied", "r816_free"] {
+            c.execute("INSERT INTO bank_txn (id, counterparty_name, description, direction, amount, posted_at, category, reviewed, raw_json) \
+                       VALUES (?1,'R816 Test Freight','ACH R816 TEST FREIGHT','out',2000.0,'2026-12-16','shipping',1,'{}')", [id]).unwrap();
+        }
+        c.execute("INSERT INTO freight_bookings (id, deal_flow_id, status, paid_amount, bank_txn_id, archived, created_at, updated_at) \
+                   VALUES ('r816_a','','delivered',1700.0,'r816_tied',0,'t','t'), ('r816_b','','booked',300.0,'r816_tied',0,'t','t'), \
+                          ('r816_gone','','booked',900.0,'r816_free',1,'t','t')", []).unwrap();
+        let left = |id: &str| bank_txn_list_rows(&c, "bt.id=?1", id).unwrap()[0]["unallocated"].as_f64().unwrap();
+        assert_eq!(left("r816_tied"), 0.0, "both loads together took the whole payment");
+        assert_eq!(left("r816_free"), 2000.0, "a removed load holds nothing, so the payment still asks for a deal");
+        c.execute("DELETE FROM freight_bookings WHERE id LIKE 'r816_%'", []).unwrap();
+        c.execute("DELETE FROM bank_txn WHERE id LIKE 'r816_%'", []).unwrap();
     }
 }
 

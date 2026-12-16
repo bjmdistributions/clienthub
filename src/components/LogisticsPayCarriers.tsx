@@ -278,10 +278,13 @@ export function PaidSummary({ b, today, className = "" }: { b: PaidFacts; today:
 export function PaidButtons({ state, bankLinked, amount, canLink, canChange, target, controls }: {
   state: PaidState; bankLinked?: string | null; amount?: number | null; canLink: boolean; canChange: boolean; target: PayTarget; controls: ReturnType<typeof usePaidControls>;
 }) {
-  // R-588: a load with no deal is marked paid by the team (no bank row to link), and undone the same way.
+  // R-588: a load with no deal is marked paid by the team, and undone the same way. R-816: or its bank payment is linked
+  // (booked as shipping on no deal), and unlinked.
   if (target.standalone) {
-    if (state === "unpaid" && canLink) return <div className="flex items-center gap-2 flex-wrap"><button type="button" onClick={() => controls.record(target)} disabled={controls.busy} className={primaryBtn}>Mark paid</button></div>;
-    if (state !== "unpaid" && state !== "hidden" && canChange) return <div className="flex items-center gap-2 flex-wrap"><button type="button" onClick={() => controls.undo(target)} disabled={controls.busy} className={ghostBtn}>Undo</button></div>;
+    if (state === "unpaid" && canLink) return <div className="flex items-center gap-2 flex-wrap"><button type="button" onClick={() => controls.link(target)} disabled={controls.busy} className={primaryBtn}>Link bank payment</button><button type="button" onClick={() => controls.record(target)} disabled={controls.busy} className={ghostBtn}>Mark paid</button></div>;
+    if (state !== "unpaid" && state !== "hidden" && canChange) return <div className="flex items-center gap-2 flex-wrap">{bankLinked === "linked"
+      ? <button type="button" onClick={() => controls.unlink(target)} disabled={controls.busy} className={ghostBtn}>Unlink</button>
+      : <button type="button" onClick={() => controls.undo(target)} disabled={controls.busy} className={ghostBtn}>Undo</button>}</div>;
     return null;
   }
   const show = payActions(state, bankLinked, amount, canLink, canChange);

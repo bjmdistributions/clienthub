@@ -203,7 +203,7 @@ export function paidView(b: PaidFacts, today: string, now?: Date): PaidView {
   if ((b.paid_at || "").trim()) bits.push(`on ${fmtDayLabel(b.paid_at, now)}`);
   if ((b.paid_method || "").trim()) bits.push(`by ${paidMethodWord(b.paid_method)}`);
   const ref = (b.paid_note || "").trim();
-  return { state, tone: "success", text: bits.join(" "), note: [b.standalone ? "Recorded by your team" : "Linked to the bank", ref ? `Reference ${ref}` : ""].filter(Boolean).join(" · "), noteTone: "success", zero: false };
+  return { state, tone: "success", text: bits.join(" "), note: [b.standalone && b.bank_linked !== "linked" ? "Recorded by your team" : "Linked to the bank", ref ? `Reference ${ref}` : ""].filter(Boolean).join(" · "), noteTone: "success", zero: false };
 }
 
 // ─── days and times ───────────────────────────────────────────────────────
