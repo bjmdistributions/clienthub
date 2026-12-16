@@ -15,6 +15,7 @@
                         "process:allow-restart",
                         "clipboard-manager:allow-write-text",
                         "clipboard-manager:allow-read-text",
-                        "drag:default"
+                        "drag:default",
+                        "fs:allow-write-file"
                     ]
 }
