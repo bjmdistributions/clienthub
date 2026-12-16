@@ -41,6 +41,7 @@ import { EclipseActions, EclipseReply } from "./companion/EclipseReply";
 import { EclipseFollowUps } from "./companion/EclipseFollowUps";
 import { EclipseProposalCard } from "./companion/EclipseProposalCard";
 import { EclipseLeadFinder } from "./companion/EclipseLeadFinder";
+import { EclipseSetupMenuItem } from "./companion/EclipseSetup";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
 import { saveEclipseReplyPdf } from "../lib/eclipsePdf";
 import StatusPill from "./StatusPill";
@@ -100,6 +101,16 @@ const QUICK_PROMPTS: {
   },
 ];
 
+// R-824: a Logistics-only account is offered loads and nothing else.
+const LOGISTICS_PROMPTS: typeof QUICK_PROMPTS = [
+  {
+    label: "Loads that need me",
+    hint: "No carrier booked, or a carrier not paid",
+    icon: "radar",
+    send: "Which loads need me today?",
+  },
+];
+
 function QuickIcon({ kind }: { kind: QuickActionIcon }) {
   switch (kind) {
     case "leads":
@@ -117,8 +128,12 @@ function QuickIcon({ kind }: { kind: QuickActionIcon }) {
   }
 }
 
-export function CompanionDock({ accountKey }: { accountKey: string }) {
+export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKey: string; logisticsOnly?: boolean }) {
   const [open, setOpen] = useState(false);
+  // R-822: the setup slides listen for this, to open the first time Eclipse is used.
+  useEffect(() => {
+    if (open) window.dispatchEvent(new CustomEvent("eclipse-opened"));
+  }, [open]);
   const [fullScreen, setFullScreen] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("chat");
   const [moreOpen, setMoreOpen] = useState(false);
@@ -756,7 +771,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                   <MessageSquare size={12} />
                   <span>Chat</span>
                 </button>
-                {pulse?.can_cold_calls !== false && (
+                {pulse?.can_cold_calls !== false && !logisticsOnly && (
                   <button
                     type="button"
                     onClick={() => {
@@ -773,7 +788,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                     <span>Leads</span>
                   </button>
                 )}
-                <button
+                {!logisticsOnly && <button
                   type="button"
                   onClick={() => {
                     setTab("followups");
@@ -792,7 +807,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                       {pulse?.counts?.due_followups}
                     </span>
                   )}
-                </button>
+                </button>}
               </div>
 
               {/* Overflow Menu for Secondary Tools */}
@@ -857,6 +872,7 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                       <Calendar size={13} />
                       <span>Upcoming Dates</span>
                     </button>
+                    <EclipseSetupMenuItem onPick={() => setMoreOpen(false)} />
                     {pulse?.is_owner && (
                       <>
                         <div className="my-1 border-t border-line" />
@@ -987,11 +1003,13 @@ export function CompanionDock({ accountKey }: { accountKey: string }) {
                               What do you want to get done?
                             </div>
                             <p className="text-[12.5px] text-muted m-0">
-                              Ask Eclipse to pull Cold Calls leads, enrich missing emails, or check deals and inventory.
+                              {logisticsOnly
+                                ? "Ask Eclipse about your loads: what has no carrier, what picks up today, who is not paid."
+                                : "Ask Eclipse to pull Cold Calls leads, enrich missing emails, or check deals and inventory."}
                             </p>
                           </div>
                           <div className="grid grid-cols-2 gap-2">
-                            {QUICK_PROMPTS.map((q) => (
+                            {(logisticsOnly ? LOGISTICS_PROMPTS : QUICK_PROMPTS).map((q) => (
                               <button
                                 key={q.label}
                                 type="button"

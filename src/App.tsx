@@ -45,6 +45,7 @@ import QuickLogModal from "./components/QuickLogModal";
 import UpdateNotification from "./components/UpdateNotification";
 import { ToastHost, toast } from "./components/Toast";
 import { CompanionDock } from "./components/CompanionDock";
+import { EclipseSetupHost } from "./components/companion/EclipseSetup";
 import { EclipseAskMenu } from "./components/companion/EclipseAskMenu";
 import CommandPalette from "./components/CommandPalette";
 import ShortcutsModal from "./components/ShortcutsModal";
@@ -1640,7 +1641,9 @@ export default function App() {
           onDone={() => { setReconnectHidden(false); pollNet(); }}
         />
       )}
-      {!logisticsOnly && <CompanionDock accountKey={`${me.id}:${me.email}`} />}
+      {/* R-824: a Logistics-only account has Eclipse too, kept to loads by the server. */}
+      <CompanionDock accountKey={`${me.id}:${me.email}`} logisticsOnly={logisticsOnly} />
+      <EclipseSetupHost accountKey={`${me.id}:${me.email}`} />
       {!logisticsOnly && <EclipseAskMenu />}
       <ToastHost />
     </div>

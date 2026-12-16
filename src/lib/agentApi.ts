@@ -242,6 +242,17 @@ export interface ProvidersStatus {
   };
 }
 
+/** R-822: what Eclipse's setup has saved for this account, and whether this account answers one at all. */
+export interface EclipseProfile {
+  /** company = the workspace owner; logistics = a Logistics-only account; none = everyone else. */
+  kind: "company" | "logistics" | "none";
+  can_edit: boolean;
+  /** Open the slides by themselves: nobody at this company has met Eclipse yet. */
+  first_time: boolean;
+  done: boolean;
+  answers: Record<string, string | string[]> | null;
+}
+
 async function agentRequest<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   if (hasTauri) {
@@ -316,6 +327,9 @@ export const agentApi = {
   followups: () => agentRequest<FollowUpsDue>("GET", "/api/agent/followups"),
   setFollowup: (clientId: string, day: string | null) =>
     agentRequest<{ ok: boolean }>("POST", `/api/agent/followups/${encodeURIComponent(clientId)}`, { date: day }),
+  profile: () => agentRequest<{ ok: boolean; profile: EclipseProfile }>("GET", "/api/agent/profile"),
+  saveProfile: (answers: Record<string, string | string[]>) =>
+    agentRequest<{ ok: boolean; profile: EclipseProfile }>("POST", "/api/agent/profile", { answers }),
   providers: () => agentRequest<ProvidersStatus>("GET", "/api/agent/providers"),
   saveProviders: (payload: Record<string, unknown>) =>
     agentRequest<{ ok: boolean; keys?: SavedAiKey[]; pool: ProvidersStatus["pool"] }>(
