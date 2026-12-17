@@ -184,6 +184,9 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       if ((e.target as HTMLElement | null)?.closest("[data-dock-tuck]")) return;
       const el = dockRef.current;
       if (!el) return;
+      // Prevent browser text selection / native drag from starting when dragging Eclipse
+      e.preventDefault();
+      const pointerId = e.pointerId;
       const rect = el.getBoundingClientRect();
       const startX = e.clientX;
       const startY = e.clientY;
@@ -191,13 +194,60 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       let lastDx = 0;
       let lastDy = 0;
 
+      const prevDocSelect = document.documentElement.style.userSelect;
+      const prevBodySelect = document.body.style.userSelect;
+      const prevDocWebkit = document.documentElement.style.getPropertyValue("-webkit-user-select");
+      const prevBodyWebkit = document.body.style.getPropertyValue("-webkit-user-select");
+
+      const blockSelect = (ev: Event) => {
+        ev.preventDefault();
+      };
+
+      const lockSelection = () => {
+        document.documentElement.style.userSelect = "none";
+        document.body.style.userSelect = "none";
+        document.documentElement.style.setProperty("-webkit-user-select", "none");
+        document.body.style.setProperty("-webkit-user-select", "none");
+        document.addEventListener("selectstart", blockSelect, true);
+        window.getSelection()?.removeAllRanges();
+        try {
+          el.setPointerCapture(pointerId);
+        } catch {
+          // ignore if pointer capture is unavailable
+        }
+      };
+
+      const unlockSelection = () => {
+        document.documentElement.style.userSelect = prevDocSelect;
+        document.body.style.userSelect = prevBodySelect;
+        if (prevDocWebkit) {
+          document.documentElement.style.setProperty("-webkit-user-select", prevDocWebkit);
+        } else {
+          document.documentElement.style.removeProperty("-webkit-user-select");
+        }
+        if (prevBodyWebkit) {
+          document.body.style.setProperty("-webkit-user-select", prevBodyWebkit);
+        } else {
+          document.body.style.removeProperty("-webkit-user-select");
+        }
+        document.removeEventListener("selectstart", blockSelect, true);
+        try {
+          if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      };
+
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
         if (!active) {
           if (Math.hypot(dx, dy) < 8) return;
           active = true;
+          lockSelection();
         }
+        ev.preventDefault();
         lastDx = dx;
         lastDy = dy;
         setDragOffset({ x: dx, y: dy });
@@ -210,11 +260,13 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
         }
       };
 
-      const finish = (cancelled: boolean) => {
+      const finish = (ev: PointerEvent | null, cancelled: boolean) => {
+        if (ev && ev.pointerId !== pointerId) return;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
         if (active) {
+          unlockSelection();
           suppressClickUntilRef.current = Date.now() + 350;
           if (!cancelled) {
             const centerX = rect.left + rect.width / 2 + lastDx;
@@ -230,8 +282,8 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
         setSnapPreview(null);
       };
 
-      const onUp = () => finish(false);
-      const onCancel = () => finish(true);
+      const onUp = (ev: PointerEvent) => finish(ev, false);
+      const onCancel = (ev: PointerEvent) => finish(ev, true);
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -785,6 +837,8 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       {/* Floating Corner Companion Launcher (draggable to any corner + arrow to push off-screen) */}
       <div
         ref={dockRef}
+        draggable={false}
+        onDragStart={(e) => e.preventDefault()}
         onPointerDown={handleDockPointerDown}
         onClickCapture={(e) => {
           if (Date.now() < suppressClickUntilRef.current) {
