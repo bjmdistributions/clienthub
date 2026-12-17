@@ -128,10 +128,14 @@ const looks: Record<string, any> = { a4: { color: "#AEAEB2" }, a9: { art: cardPi
       candidates: [
         { account_key: "harbor bank|1182", label: "Business Checking ··1182", institution: "Harbor Bank", type: "depository", balance: 48210.55, rows: 812 },
         { account_key: "label|old card ··0099", label: "Old Card ··0099", institution: "", type: "", balance: null, rows: 37 },
+        { account_key: "label|travel card ··5150", label: "Travel Card ··5150", institution: "", type: "", balance: null, rows: 1, removed: true },
       ],
     };
     case "personal_mark": return { moved: 37, not_moved: 0, kept: [{ id: "x" }] };
     case "personal_unmark": return { back: 10 };
+    // R-828: one charge stays because it is linked to a deal.
+    case "remove_card": return { removed: 41, personal_removed: 12, not_removed: 0,
+      linked: [{ id: "x1", posted_at: d(20), amount: 129.99, direction: "out", description: "LAKESIDE TICKETS GROUP ORDER" }] };
     // R-663 and R-665: sorting, the notice switch, the attention strip and the tax lines.
     case "personal_set_category": return null;
     case "personal_notify_get": return false;

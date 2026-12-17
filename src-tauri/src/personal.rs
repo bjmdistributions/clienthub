@@ -42,9 +42,13 @@ pub fn marks(conn: &rusqlite::Connection) -> Vec<Mark> {
         .collect()
 }
 
-/// The account keys (`bank_feed::account_key`: the bank and the last four) that are personal on this device.
+/// The account keys (`bank_feed::account_key`: the bank and the last four) that stay out of every business balance,
+/// check and list: those personal on this device, and (R-827) every card on the skip list, which every computer
+/// holds: a mark made on the owner's computer, or a removed card.
 pub fn account_keys(conn: &rusqlite::Connection) -> HashSet<String> {
-    marks(conn).into_iter().map(|m| m.account_key).collect()
+    let mut keys: HashSet<String> = marks(conn).into_iter().map(|m| m.account_key).collect();
+    keys.extend(crate::bank_feed::skipped_keys(conn));
+    keys
 }
 
 /// Whether a bank account (an entry of a Plaid item's account list) is personal. Every business balance, check and
@@ -284,7 +288,10 @@ pub async fn personal_overview() -> Result<Value, String> {
             "pending": r.get::<_, i64>(9)? != 0,
         }))).map(|it| it.filter_map(|x| x.ok()).collect()))
         .unwrap_or_default();
-    let marked = account_keys(&conn);
+    let marked: HashSet<String> = marks(&conn).into_iter().map(|m| m.account_key).collect();
+    // R-828: a removed card is offered again only while rows of it are still on the books (tied to a deal or bill
+    // when it was removed), so Remove card can take them once they are unlinked.
+    let removed = crate::bank_feed::skipped_keys(&conn);
     // Accounts that could be marked: every account a bank connected on this computer sends, then any other account
     // name on the books (a statement import), each once.
     let mut seen: HashSet<String> = HashSet::new();
@@ -298,11 +305,13 @@ pub async fn personal_overview() -> Result<Value, String> {
             if marked.contains(&key) || !seen.insert(key.clone()) { continue; }
             let label = crate::commands::plaid_account_label(&a);
             seen.insert(format!("label|{}", label.to_lowercase()));
+            let rows = business_rows(&conn, &label);
+            if removed.contains(&key) && rows == 0 { continue; }
             candidates.push(json!({
                 "account_key": key, "label": label, "institution": inst,
                 "type": a.get("type").and_then(|v| v.as_str()).unwrap_or(""),
                 "balance": a.get("balances").and_then(|b| b.get("current")).and_then(|v| v.as_f64()),
-                "rows": business_rows(&conn, &label),
+                "rows": rows, "removed": removed.contains(&key),
             }));
         }
     }
@@ -312,7 +321,8 @@ pub async fn personal_overview() -> Result<Value, String> {
     for (label, rows) in labels {
         let key = format!("label|{}", label.to_lowercase());
         if marked.contains(&key) || !seen.insert(key.clone()) { continue; }
-        candidates.push(json!({ "account_key": key, "label": label, "institution": "", "type": "", "balance": Value::Null, "rows": rows }));
+        candidates.push(json!({ "account_key": key, "label": label, "institution": "", "type": "", "balance": Value::Null, "rows": rows,
+                                "removed": removed.contains(&key) }));
     }
     Ok(json!({ "accounts": accounts, "txns": txns, "candidates": candidates }))
 }
@@ -343,6 +353,8 @@ pub async fn personal_mark(account_key: String, label: String, institution: Stri
     cols.insert("created_at".into(), json!(now));
     cols.insert("updated_at".into(), json!(now));
     write(&conn, "personal_accounts", &mark_id, &cols)?;
+    // R-827: every computer leaves it out of the books, not only the owner's.
+    crate::bank_feed::skip(&conn, &account_key, &label)?;
     // Its balance now, not at the next pull.
     if !institution.is_empty() {
         let lists: Vec<String> = conn.prepare("SELECT accounts_json FROM plaid_items WHERE COALESCE(institution,'')=?1")
@@ -447,11 +459,24 @@ fn move_account_rows(conn: &rusqlite::Connection, mark: &Mark, aliases: &std::co
 /// same bank holds no marks (the server sends them to the owner's devices only), and an older version knows nothing
 /// of Personal. So the owner's computer takes them back off: after every sync that brought rows in and after every
 /// check of the banks, any row on the books under a personal account's names moves to Personal, the same backed-up
-/// move Make personal does. Nothing happens on a device with no marks. Returns how many rows moved.
+/// move Make personal does. Returns how many rows moved.
+///
+/// R-827: on every computer, a question on the Not imported list about a card that is not business is closed (an
+/// older computer, or one from before the card was marked, asked it), and on the owner's computer every mark is put
+/// on the skip list every computer reads, so a mark made before R-827 reaches the other computers too.
 pub fn sweep(conn: &rusqlite::Connection) -> i64 {
     let marks = marks(conn);
-    if marks.is_empty() { return 0; }
+    for m in &marks {
+        if let Err(e) = crate::bank_feed::skip(conn, &m.account_key, &m.label) {
+            tracing::warn!("personal: a personal account was not put on the skip list: {e}");
+        }
+    }
     let aliases = crate::commands::account_alias_map();
+    let closed = close_questions(conn, &aliases);
+    if marks.is_empty() {
+        if closed > 0 { crate::netsync::push_now(); }
+        return 0;
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let moved: i64 = marks.iter().map(|m| move_account_rows(conn, m, &aliases, &now).0).sum();
     if moved > 0 {
@@ -459,6 +484,112 @@ pub fn sweep(conn: &rusqlite::Connection) -> i64 {
         crate::netsync::push_now();
     }
     moved
+}
+
+/// R-827 (Jack: "i just had a transaction say it wasnt on the books from my persoanl card"): closes every open
+/// question on the Not imported list about a card on the skip list, under any name its rows carry (`labels_of`), as
+/// `not_business`. Returns how many closed.
+pub fn close_questions(conn: &rusqlite::Connection, aliases: &std::collections::HashMap<String, String>) -> usize {
+    let skipped = crate::bank_feed::skipped(conn);
+    if skipped.is_empty() { return 0; }
+    let names: HashSet<String> = skipped.into_iter()
+        .flat_map(|(account_key, label)| labels_of(conn, &Mark { id: String::new(), key: String::new(), account_key, label }, aliases))
+        .collect();
+    let open: Vec<(String, String)> = conn.prepare("SELECT id, COALESCE(account_id,'') FROM bank_declined WHERE status='open'")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default();
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut closed = 0;
+    for (id, account) in open {
+        if !names.contains(&account) { continue; }
+        match crate::bank_declined::set_status(conn, &id, "not_business", "Ecliptr", &now) {
+            Ok(()) => closed += 1,
+            Err(e) => tracing::warn!("personal: a question about a card that is not business stayed open: {e}"),
+        }
+    }
+    closed
+}
+
+/// R-828 (Jack, 2026-12-16: "i need a way to remove cards", then "it would remove all transactions and data from
+/// system and wont pull in anymore from that card", and of charges tied to a deal or bill: "you should notify which
+/// exact are linked to it"). The card goes on the skip list first, so no computer brings anything more in from it
+/// while this runs or after. Then every row of it leaves the books under any name it carries, each backed up in full
+/// first (`bank_txn_deleted_backup`, reason `card_removed`; no backup, no removal). A row tied to a deal, refund,
+/// loan, purchase, expense or confirmed bill stays and is listed, exactly; an unconfirmed bill guess is rejected and
+/// the row goes. A personal card's Personal rows and its mark go too, backed up the same way (owner only), and the
+/// card's open questions close. The bank connection stays: it may carry business accounts.
+#[tauri::command]
+pub async fn remove_card(account_key: String, label: String) -> Result<Value, String> {
+    if account_key.trim().is_empty() || label.trim().is_empty() { return Err("Pick a card first.".into()); }
+    let mark = { let conn = pool().get().map_err(|e| e.to_string())?; marks(&conn).into_iter().find(|m| m.account_key == account_key) };
+    if mark.is_some() { owner_key_from_server().await?; }
+    up_to_date().await?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let conn = pool().get().map_err(|e| e.to_string())?;
+    crate::bank_feed::skip(&conn, &account_key, &label)?;
+    let aliases = crate::commands::account_alias_map();
+    let as_mark = Mark { id: String::new(), key: String::new(), account_key: account_key.clone(), label: label.clone() };
+    let (removed, not_removed, linked) = remove_book_rows(&conn, mark.as_ref().unwrap_or(&as_mark), &aliases, &now);
+    let personal_removed = match &mark { Some(m) => remove_personal_rows(&conn, m, &now), None => 0 };
+    close_questions(&conn, &aliases);
+    crate::netsync::push_now();
+    Ok(json!({ "removed": removed, "personal_removed": personal_removed, "not_removed": not_removed, "linked": linked }))
+}
+
+/// The card's rows off the books: (removed, could not be removed, the rows tied to business work, which stay).
+fn remove_book_rows(conn: &rusqlite::Connection, mark: &Mark, aliases: &std::collections::HashMap<String, String>, now: &str) -> (i64, i64, Vec<Value>) {
+    let mut ids: Vec<String> = Vec::new();
+    for name in labels_of(conn, mark, aliases) {
+        let found: Vec<String> = conn.prepare("SELECT id FROM bank_txn WHERE account_id=?1 ORDER BY posted_at")
+            .and_then(|mut st| st.query_map([&name], |r| r.get(0)).map(|it| it.filter_map(|x| x.ok()).collect()))
+            .unwrap_or_default();
+        ids.extend(found);
+    }
+    ids.sort();
+    ids.dedup();
+    let (mut removed, mut not_removed) = (0i64, 0i64);
+    let mut linked: Vec<Value> = Vec::new();
+    for bid in &ids {
+        let firm = crate::commands::bank_txn_is_firmly_linked(conn, bid);
+        if firm {
+            linked.push(conn.query_row(
+                "SELECT json_object('id',id,'posted_at',posted_at,'amount',amount,'direction',direction,'description',description) FROM bank_txn WHERE id=?1",
+                [bid], |r| r.get::<_, String>(0)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({ "id": bid })));
+            continue;
+        }
+        if crate::commands::bank_txn_is_linked(conn, bid) && crate::bills::reject_guesses_for_txn(conn, bid).is_err() { not_removed += 1; continue; }
+        let Ok(backup) = conn.query_row(crate::commands::BANK_TXN_BACKUP_SQL, [bid], |r| r.get::<_, String>(0)) else { not_removed += 1; continue };
+        if conn.execute(
+            "INSERT OR REPLACE INTO bank_txn_deleted_backup (id,row_json,survivor_id,reason,deleted_at) VALUES (?1,?2,'','card_removed',?3)",
+            rusqlite::params![bid, backup, now]).is_err() { not_removed += 1; continue; }
+        // Oplog first: a row deleted here but not recorded would come back on the next pull.
+        if sync::record_delete("bank_txn", bid).is_err() { not_removed += 1; continue; }
+        if conn.execute("DELETE FROM bank_txn WHERE id=?1", [bid]).unwrap_or(0) > 0 { removed += 1; }
+    }
+    (removed, not_removed, linked)
+}
+
+/// A personal card's Personal rows and its mark, each backed up first. Returns how many transactions went.
+fn remove_personal_rows(conn: &rusqlite::Connection, mark: &Mark, now: &str) -> i64 {
+    let backup_then_delete = |table: &str, id: &str, row_json: &str| -> bool {
+        conn.execute(
+            "INSERT OR REPLACE INTO bank_txn_deleted_backup (id,row_json,survivor_id,reason,deleted_at) VALUES (?1,?2,'',?3,?4)",
+            rusqlite::params![id, row_json, format!("card_removed:{table}"), now]).is_ok()
+            && sync::record_delete(table, id).is_ok()
+            && conn.execute(&format!("DELETE FROM {table} WHERE id=?1"), [id]).unwrap_or(0) > 0
+    };
+    let prefix = format!("{}.", mark.key);
+    let rows: Vec<(String, String)> = conn.prepare(
+        "SELECT id, json_object('id',id,'account_key',account_key,'account_label',account_label,'posted_at',posted_at,'amount',amount,                 'direction',direction,'description',description,'merchant',merchant,'category',category,'pending',pending,                 'raw_json',raw_json,'created_at',created_at,'updated_at',updated_at)            FROM personal_txns WHERE account_key=?1 AND substr(id,1,length(?2))=?2")
+        .and_then(|mut st| st.query_map(rusqlite::params![mark.account_key, prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default();
+    let gone = rows.iter().filter(|(id, row)| backup_then_delete("personal_txns", id, row)).count() as i64;
+    if let Ok(row) = conn.query_row(
+        "SELECT json_object('id',id,'account_key',account_key,'label',label,'institution',institution,'type',type,'created_at',created_at)            FROM personal_accounts WHERE id=?1", [&mark.id], |r| r.get::<_, String>(0)) {
+        backup_then_delete("personal_accounts", &mark.id, &row);
+    }
+    gone
 }
 
 /// Undo Make personal: the account's transactions go back to the business books, unbooked unless they were booked
@@ -523,6 +654,8 @@ pub async fn personal_unmark(account_key: String) -> Result<Value, String> {
     if sync::record_delete("personal_accounts", &mark_id).is_ok() {
         let _ = conn.execute("DELETE FROM personal_accounts WHERE id=?1", [&mark_id]);
     }
+    // R-827: off the skip list, so its transactions reach the books again on every computer.
+    crate::bank_feed::unskip(&conn, &account_key)?;
     crate::netsync::push_now();
     Ok(json!({ "back": back }))
 }
@@ -597,6 +730,7 @@ mod tests {
             c.execute("DELETE FROM personal_txns WHERE id LIKE 'k666.%'", []).unwrap();
             c.execute("DELETE FROM personal_accounts WHERE id LIKE 'k666.%'", []).unwrap();
             c.execute("DELETE FROM plaid_items WHERE id='pi_r666'", []).unwrap();
+            c.execute("DELETE FROM bank_feed WHERE id='skip:test bank|6660'", []).unwrap();
             c.execute("DELETE FROM bank_allocation WHERE bank_txn_id LIKE 'r666_%'", []).unwrap();
         };
         clean(&c);
@@ -642,6 +776,62 @@ mod tests {
         assert!(!on_books("r666_late") && on_books("r666_other"));
         assert_eq!(sweep(&c), 0, "nothing left to move");
         c.execute("DELETE FROM bank_txn_deleted_backup WHERE id LIKE 'r666_%'", []).unwrap();
+        clean(&c);
+    }
+
+    // R-827/R-828: a removed card's rows leave the books and Personal (each backed up), a row tied to a deal stays and
+    // is named, the card goes on the skip list, and an open question about it closes as not business.
+    #[test]
+    fn a_removed_card_leaves_the_books_and_personal_and_its_questions_close() {
+        let _db = crate::db::init_test_store();
+        let c = pool().get().unwrap();
+        let clean = |c: &rusqlite::Connection| {
+            for sql in ["DELETE FROM bank_txn WHERE id LIKE 'r828_%'", "DELETE FROM personal_txns WHERE id LIKE 'k828.%'",
+                        "DELETE FROM personal_accounts WHERE id LIKE 'k828.%'", "DELETE FROM bank_allocation WHERE bank_txn_id LIKE 'r828_%'",
+                        "DELETE FROM bank_declined WHERE id LIKE 'r828_%'", "DELETE FROM bank_txn_deleted_backup WHERE id LIKE 'r828_%' OR id LIKE 'k828.%'",
+                        "DELETE FROM bank_feed WHERE id='skip:test card co|8280'"] {
+                c.execute(sql, []).unwrap();
+            }
+        };
+        clean(&c);
+        let label = "Gold Card \u{00b7}\u{00b7}8280";
+        let row = |id: &str| {
+            c.execute("INSERT INTO bank_txn (id, account_id, posted_at, amount, direction, description, category, reviewed, source_format, imported_at, created_at, updated_at) \
+                       VALUES (?1, ?2, '2026-12-15', 13.99, 'out', 'TEST STREAMING', 'other', 0, 'plaid', '2026-12-15', '2026-12-15', '2026-12-15')",
+                rusqlite::params![id, label]).unwrap();
+        };
+        row("r828_plain");
+        row("r828_dealt");
+        c.execute("INSERT INTO bank_allocation (id, bank_txn_id, deal_flow_id, amount, role, created_at) VALUES ('r828_alloc','r828_dealt','deal-r828',13.99,'buyer_payment','2026-12-15')", []).unwrap();
+        c.execute("INSERT INTO personal_accounts (id, account_key, label) VALUES ('k828.test card co|8280','test card co|8280',?1)", [label]).unwrap();
+        c.execute("INSERT INTO personal_txns (id, account_key, account_label, posted_at, amount, direction, description) \
+                   VALUES ('k828.btpl_r828p','test card co|8280',?1,'2026-12-14',9.5,'out','TEST CAFE')", [label]).unwrap();
+        c.execute("INSERT INTO bank_declined (id, txn_id, source, reason, account_id, posted_at, amount, direction, status) \
+                   VALUES ('r828_q','btpl_r828q','plaid','missing',?1,'2026-12-15',13.99,'out','open')", [label]).unwrap();
+
+        crate::bank_feed::skip(&c, "test card co|8280", label).unwrap();
+        assert!(account_keys(&c).contains("test card co|8280"), "out of every business balance and check");
+        let aliases = std::collections::HashMap::new();
+        let m = marks(&c).into_iter().find(|m| m.key == "k828").unwrap();
+        let (removed, not_removed, linked) = remove_book_rows(&c, &m, &aliases, "2026-12-16T10:00:00Z");
+        assert_eq!((removed, not_removed), (1, 0));
+        assert_eq!(linked.len(), 1, "the row tied to a deal is named");
+        assert_eq!(linked[0]["id"], "r828_dealt");
+        let on_books = |id: &str| c.query_row("SELECT 1 FROM bank_txn WHERE id=?1", [id], |_| Ok(())).is_ok();
+        assert!(!on_books("r828_plain") && on_books("r828_dealt"));
+        assert_eq!(remove_personal_rows(&c, &m, "2026-12-16T10:00:00Z"), 1);
+        let left: i64 = c.query_row("SELECT COUNT(*) FROM personal_txns WHERE id LIKE 'k828.%'", [], |r| r.get(0)).unwrap();
+        let mark_left = c.query_row("SELECT 1 FROM personal_accounts WHERE id LIKE 'k828.%'", [], |_| Ok(())).is_ok();
+        assert_eq!((left, mark_left), (0, false));
+        let backed: i64 = c.query_row(
+            "SELECT COUNT(*) FROM bank_txn_deleted_backup WHERE (id='r828_plain' AND reason='card_removed') \
+               OR (id='k828.btpl_r828p' AND reason='card_removed:personal_txns') OR (id='k828.test card co|8280' AND reason='card_removed:personal_accounts')",
+            [], |r| r.get(0)).unwrap();
+        assert_eq!(backed, 3, "everything removed was backed up first");
+        assert_eq!(close_questions(&c, &aliases), 1);
+        let status: String = c.query_row("SELECT status FROM bank_declined WHERE id='r828_q'", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "not_business");
+        assert_eq!(close_questions(&c, &aliases), 0);
         clean(&c);
     }
 

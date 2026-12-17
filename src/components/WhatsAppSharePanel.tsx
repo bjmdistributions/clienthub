@@ -7,8 +7,9 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { toast } from "./Toast";
+import { FullCheck, SwapIcon } from "./ui";
 import {
-  ArrowLeft, Copy, Check, FileText, RefreshCw, X,
+  ArrowLeft, Copy, FileText, RefreshCw, X,
   FolderOpen, Plus, AlertCircle, MessageCircle, WifiOff, GripVertical,
 } from "lucide-react";
 
@@ -191,7 +192,8 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
             <button onClick={() => copy(message)}
               className={`flex items-center gap-1.5 mt-2 text-[12px] font-medium px-3 h-8 rounded-md transition-colors ${copied ? "text-success-ink" : "text-on-accent bg-accent hover:bg-accent-hover"}`}
               style={copied ? { background: "var(--t-s3)" } : undefined}>
-              {copied ? <><Check size={13} /> Copied to clipboard</> : <><Copy size={13} /> Copy message</>}
+              <SwapIcon active={copied} idle={<Copy size={13} />} size={13} />
+              {copied ? "Copied to clipboard" : "Copy message"}
             </button>
           </section>
 
@@ -283,7 +285,7 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
           <section>
             <span className="text-[12.5px] font-medium" style={{ color: "var(--t-tx4)" }}>How to send</span>
             <ol className="space-y-1.5 mt-2 text-[12px]" style={{ color: "var(--t-tx3)" }}>
-              <li className="flex items-center gap-2"><Check size={12} className="text-success-ink" /> Message copied to clipboard</li>
+              <li className="flex items-center gap-2"><FullCheck size={13} className="text-success-ink" /> Message copied to clipboard</li>
               <li>2. Open your group chat in the WhatsApp panel →</li>
               <li>3. Paste the message (Ctrl/Cmd + V)</li>
               <li>4. Drag the photos &amp; manifest above straight into the chat</li>

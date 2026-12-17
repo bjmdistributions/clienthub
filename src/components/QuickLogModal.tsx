@@ -65,11 +65,11 @@ export default function QuickLogModal({ onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] bg-black/25 backdrop-blur-[2px] animate-fade-in"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] bg-black/45 animate-fade-in"
       onClick={onClose}
     >
       <div
-        className="bg-surface rounded-2xl shadow-xl w-[500px] max-w-[92vw] max-h-[80vh] overflow-auto animate-fade-up"
+        className="ui-modal-in bg-surface rounded-2xl shadow-xl w-[500px] max-w-[92vw] max-h-[80vh] overflow-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

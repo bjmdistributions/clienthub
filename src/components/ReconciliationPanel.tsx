@@ -703,6 +703,7 @@ function PairedRow({ a, onUnpair, busy }: { a: DealAllocation; onUnpair: (id: st
       )}
       <button
         type="button"
+        data-no-hold={ofBuy && !sure ? "true" : undefined}
         onClick={() => (ofBuy && !sure ? setSure(true) : onUnpair(a.id))}
         disabled={busy}
         title={ofBuy ? "Take this payment off the buy: it comes off every order sold from it, not only this one" : "Unpair"}

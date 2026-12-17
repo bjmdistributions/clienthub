@@ -1334,6 +1334,7 @@ export default function ClientDetailView({ clientId, onBack, onEdit, onDeleted }
           </Button>
           <Button icon={<Pencil size={14} />} onClick={() => onEdit?.(client)}>Edit</Button>
           <button
+            data-no-hold="true"
             onClick={() => setConfirmDelete(true)}
             title="Delete client"
             aria-label="Delete client"

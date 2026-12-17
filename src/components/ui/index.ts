@@ -14,3 +14,6 @@ export { useCountUp, prefersReducedMotion, easeOutQuart } from "./motion";
 export { compact, mono, niceMax } from "./chartMath";
 export { default as AddressInput } from "./AddressInput";
 export type { AddressInputProps } from "./AddressInput";
+export { FullCheck, SwapIcon } from "./SwapIcon";
+export { default as Expand } from "./Expand";
+

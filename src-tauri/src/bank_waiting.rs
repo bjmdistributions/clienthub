@@ -149,8 +149,12 @@ pub fn shown(w: &Waiting, now: &chrono::DateTime<chrono::Utc>) -> bool {
 }
 
 pub fn load(conn: &Connection) -> Vec<Waiting> {
-    conn.query_row("SELECT value FROM settings WHERE key=?1", [KEY], |r| r.get::<_, String>(0)).ok()
-        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let list: Vec<Waiting> = conn.query_row("SELECT value FROM settings WHERE key=?1", [KEY], |r| r.get::<_, String>(0)).ok()
+        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // R-827: a card that is not business never waits for the books, so it never makes this computer take it over.
+    let skipped = crate::bank_feed::skipped_keys(conn);
+    if skipped.is_empty() { return list; }
+    list.into_iter().filter(|w| !skipped.contains(&w.key)).collect()
 }
 
 fn save(conn: &Connection, list: &[Waiting]) -> Result<(), String> {

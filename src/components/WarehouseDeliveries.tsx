@@ -739,7 +739,7 @@ function DeliveryScreen({ d, merge, setEditing, onBack, start, onFloor, openOnBu
             : sureRemove ? <>
               <button onClick={async () => { if (await update({ archived: true })) onBack(); }} className={WH_BTN_PRIMARY}>Remove it</button>
               <button onClick={() => setSureRemove(false)} className={WH_BTN_SECONDARY}>Keep it</button>
-            </> : <button onClick={() => setSureRemove(true)} className={WH_BTN_SECONDARY} title="It moves under Removed with its cases, and can be brought back">Remove</button>)}
+            </> : <button data-no-hold="true" onClick={() => setSureRemove(true)} className={WH_BTN_SECONDARY} title="It moves under Removed with its cases, and can be brought back">Remove</button>)}
         </div>
       </div>
 
@@ -952,8 +952,8 @@ function CaseEditor({ draft, setDraft, lines, idx, counts, cases, saved, order =
       <div className="flex flex-wrap items-center gap-2 mt-4">
         <button onClick={onSave} disabled={!total && !(draft.id && draft.kind === "box")} className={WH_BTN_PRIMARY}>{draft.id ? "Save changes" : draft.kind === "loose" ? "Save loose items" : "Save box"}</button>
         <button onClick={onClose} className={WH_BTN_SECONDARY}>{draft.id || !saved ? "Cancel" : "Done"}</button>
-        {onRemove && (sure ? <><button onClick={onRemove} className={WH_BTN_SECONDARY}>{draft.kind === "loose" ? "Remove these loose items" : `Remove box ${draft.number}`}</button><button onClick={() => setSure(false)} className={WH_BTN_SECONDARY}>Keep it</button></>
-          : <button onClick={() => setSure(true)} className={WH_BTN_SECONDARY} title="Its pairs come off the received counts. The other boxes keep their numbers.">Remove</button>)}
+        {onRemove && (sure ? <><button data-hold-delete="true" onClick={onRemove} className={WH_BTN_SECONDARY}>{draft.kind === "loose" ? "Remove these loose items" : `Remove box ${draft.number}`}</button><button onClick={() => setSure(false)} className={WH_BTN_SECONDARY}>Keep it</button></>
+          : <button data-no-hold="true" onClick={() => setSure(true)} className={WH_BTN_SECONDARY} title="Its pairs come off the received counts. The other boxes keep their numbers.">Remove</button>)}
         <span className="text-[12.5px] text-muted ml-auto tabular-nums">{order ? (draft.kind === "loose" ? "Loose on the pallet" : "In this box") : "Pairs in this case"}: <span className="text-ink font-semibold">{n0(total)}</span></span>
       </div>
     </div>

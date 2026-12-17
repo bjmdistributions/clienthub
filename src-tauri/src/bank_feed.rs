@@ -123,6 +123,42 @@ pub fn take_over(conn: &Connection, key: &str, label: &str) -> Result<(), String
     write(conn, &seen_id(key, &device_id()), "seen", key, label, &now)
 }
 
+/// R-827 (Jack, 2026-12-16: "why am i having personal account bleed into the bank transactions for business?"). A
+/// card that is not business: marked personal, or removed. The personal mark reaches only the owner's computers, so a
+/// computer without it took the card over (R-779) and Check against bank imported its charges back into the books.
+/// A `skip:<account>` row is the bank and last four only, synced to every computer, and every computer leaves that
+/// card out of the books, the waiting list and Check against bank. Turned off by kind, never deleted: a deleted id
+/// cannot come back through sync.
+fn skip_id(key: &str) -> String { format!("skip:{key}") }
+
+/// The account keys no computer brings into the books.
+pub fn skipped_keys(conn: &Connection) -> HashSet<String> {
+    conn.prepare("SELECT account_key FROM bank_feed WHERE kind='skip' AND account_key<>''")
+        .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default()
+}
+
+/// Every account on the skip list with the name it was put there under.
+pub fn skipped(conn: &Connection) -> Vec<(String, String)> {
+    conn.prepare("SELECT account_key, COALESCE(label,'') FROM bank_feed WHERE kind='skip' AND account_key<>''")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.filter_map(|x| x.ok()).collect()))
+        .unwrap_or_default()
+}
+
+/// Put a card on the skip list (nothing is written when it is already there).
+pub fn skip(conn: &Connection, key: &str, label: &str) -> Result<(), String> {
+    if key.trim().is_empty() || skipped_keys(conn).contains(key) { return Ok(()); }
+    write(conn, &skip_id(key), "skip", key, label, &chrono::Utc::now().to_rfc3339())
+}
+
+/// Take a card off the skip list: its transactions reach the books again from the next pull.
+pub fn unskip(conn: &Connection, key: &str) -> Result<(), String> {
+    if !skipped_keys(conn).contains(key) { return Ok(()); }
+    let label = conn.query_row("SELECT COALESCE(label,'') FROM bank_feed WHERE id=?1", [skip_id(key)], |r| r.get::<_, String>(0))
+        .unwrap_or_default();
+    write(conn, &skip_id(key), "skip_off", key, &label, &chrono::Utc::now().to_rfc3339())
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Decision { Feed, Claim, Standby }
 
@@ -229,6 +265,24 @@ pub fn report(conn: &Connection, mine: &[Account]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // R-827: the skip list is the bank and last four, on and off by kind, never deleted.
+    #[test]
+    fn a_card_goes_on_and_off_the_skip_list() {
+        let _db = crate::db::init_test_store();
+        let conn = crate::db::pool().get().unwrap();
+        conn.execute("DELETE FROM bank_feed WHERE id='skip:sample card co|1000'", []).unwrap();
+        skip(&conn, "sample card co|1000", "Gold Card ··1000").unwrap();
+        assert!(skipped_keys(&conn).contains("sample card co|1000"));
+        assert!(skipped(&conn).contains(&("sample card co|1000".to_string(), "Gold Card ··1000".to_string())));
+        unskip(&conn, "sample card co|1000").unwrap();
+        assert!(!skipped_keys(&conn).contains("sample card co|1000"));
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM bank_feed WHERE id='skip:sample card co|1000'", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1, "turned off, not deleted");
+        skip(&conn, "sample card co|1000", "Gold Card ··1000").unwrap();
+        assert!(skipped_keys(&conn).contains("sample card co|1000"), "on again under the same id");
+        conn.execute("DELETE FROM bank_feed WHERE id='skip:sample card co|1000'", []).unwrap();
+    }
 
     #[test]
     fn an_account_is_its_bank_and_its_last_four() {

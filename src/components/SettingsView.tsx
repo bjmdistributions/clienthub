@@ -41,7 +41,7 @@ import {
 } from "../lib/api";
 import StatusPill from "./StatusPill";
 import Switch from "./Switch";
-import { AddressInput, PageHeader, Button, Section, Row, Tabs } from "./ui";
+import { AddressInput, PageHeader, Button, Section, Row, SwapIcon, Tabs } from "./ui";
 import { buildNewsletterBody } from "../lib/newsletter";
 import { fmtAmount, parseAmount, parseCount } from "../lib/format";
 import { canViewLogistics, isAdmin, isLogisticsOnly } from "../lib/permissions";
@@ -1990,7 +1990,7 @@ function SendingCard() {
 
       <div className="flex items-center gap-2 flex-wrap mt-4">
         <button onClick={save} className="bg-accent hover:bg-accent-hover text-on-accent px-5 h-9 rounded-lg text-[13px] font-medium flex items-center gap-2 transition-colors">
-          {saved ? <Check size={13} /> : <Save size={13} />} {saved ? "Saved" : "Save"}
+          <SwapIcon active={saved} idle={<Save size={13} />} size={13} doneClassName="text-current" /> {saved ? "Saved" : "Save"}
         </button>
         <button onClick={testSmtp} disabled={smtpTest.status === "testing"}
           className="border border-line text-ink-2 px-4 h-9 rounded-lg text-[13px] font-medium flex items-center gap-2 hover:bg-surface-2 disabled:opacity-50 transition-colors">

@@ -181,9 +181,9 @@ export function FormsPanel() {
             <div className="text-[12px] text-accent truncate">ecliptr.app/f/{f.id.slice(0, 10)}…</div>
           </div>
           <div className="flex gap-2 flex-wrap">
-            <button onClick={() => copy(f.id)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">{copied === f.id ? "Copied" : "Copy link"}</button>
-            <button onClick={() => openEdit(f)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">Edit</button>
-            <button onClick={() => remove(f.id)} className="border border-line text-ink-2 hover:bg-surface-3 px-3 h-8 rounded-lg text-[12px] font-medium">Delete</button>
+            <button onClick={() => copy(f.id)} className="ui-btn ui-btn-sm">{copied === f.id ? "Copied" : "Copy link"}</button>
+            <button onClick={() => openEdit(f)} className="ui-btn ui-btn-sm">Edit</button>
+            <button onClick={() => remove(f.id)} className="ui-btn ui-btn-sm ui-btn-danger">Delete</button>
           </div>
         </div>
       ))}
