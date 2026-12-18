@@ -2974,4 +2974,21 @@ const MIGRATIONS: &[(u32, &str)] = &[
         ALTER TABLE warehouse_load_outs ADD COLUMN sold_on TEXT DEFAULT '';
         "#,
     ),
+    (
+        134,
+        // Freight Customer Portal: external customer load requests, customer contact details, and customer payment
+        // tracking on freight_bookings. Mirrored in clienthub-api schema.sql and sync.rs (deployed first).
+        r#"
+        ALTER TABLE freight_bookings ADD COLUMN portal_customer_id TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_name TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_company TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_email TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_phone TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_paid_at TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_paid_amount REAL;
+        ALTER TABLE freight_bookings ADD COLUMN customer_paid_method TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_paid_note TEXT DEFAULT '';
+        ALTER TABLE freight_bookings ADD COLUMN customer_paid_by TEXT DEFAULT '';
+        "#,
+    ),
 ];

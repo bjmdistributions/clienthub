@@ -902,7 +902,8 @@ export default function LogisticsBookingForm({
     // is missing). A load saved at the quote stage that is moved past it asks once what that skips from the booking gate,
     // then lets it through; the save sends `override` with the status. Declining leaves the status. It is asked again only
     // when the draft has been back at the quote stage.
-    if (pastQuote(s) && atQuoteStage(booking) && !(skipOk && pastQuote(from))) {
+    const portalReady = !!booking.is_customer_portal && booking.quote_amount != null && (!booking.portal_require_payment || !!booking.customer_paid);
+    if (pastQuote(s) && atQuoteStage(booking) && !portalReady && !(skipOk && pastQuote(from))) {
       const skipped = skipAsk(s, gate.missing, !dealEdit);
       if (skipped && !confirm(skipped)) return;
       setSkipOk(!!skipped);
@@ -1839,7 +1840,11 @@ export default function LogisticsBookingForm({
                 </label>
                 <select aria-label="Status" value={draft.status} onChange={(e) => pickStatus(e.target.value as FreightStatus)}
                   className="h-[34px] w-[150px] rounded-[10px] border border-line-3 bg-transparent text-[13px] text-ink px-2 focus:outline-none focus:border-ink">
-                  {STATUS_ORDER.map((s) => <option key={s} value={s} disabled={s !== draft.status && !statusAllowed(s, booking.status, dealEdit, booking.logistics_may_book !== false)}>{statusWord(s, lg)}</option>)}
+                  {STATUS_ORDER.map((s) => {
+                    const portalBookOk = !!booking.is_customer_portal && (!booking.portal_require_payment || !!booking.customer_paid) && booking.quote_amount != null;
+                    const allowed = statusAllowed(s, booking.status, dealEdit || portalBookOk, booking.logistics_may_book !== false);
+                    return <option key={s} value={s} disabled={s !== draft.status && !allowed}>{statusWord(s, lg)}</option>;
+                  })}
                 </select>
               </div>
             </header>
@@ -1859,6 +1864,10 @@ export default function LogisticsBookingForm({
                 <FileText size={14} /> {rateBusy ? "Making the PDF..." : "Export PDF"}
               </button>
             </div>
+
+            {booking.is_customer_portal && (
+              <CustomerPortalBanner booking={booking} canPay={mayPay} noMoney={noMoney} onUpdated={takeServerCopy} />
+            )}
 
             <div className="mt-3.5">
               <LoadTracker stages={stages} onGo={goStage} />
@@ -1990,3 +1999,98 @@ export default function LogisticsBookingForm({
   );
   return host ? createPortal(page, host) : page;
 }
+
+/** Freight Customer Portal banner on outside customer loads: contact info, payment status, and admin payment controls. */
+function CustomerPortalBanner({ booking, canPay, noMoney, onUpdated }: {
+  booking: FreightBooking; canPay: boolean; noMoney: boolean; onUpdated: (b: FreightBooking) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [amt, setAmt] = useState(() => (booking.quote_amount != null ? String(booking.quote_amount) : ""));
+  const [method, setMethod] = useState("Wire");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const markPaid = async () => {
+    setBusy(true);
+    try {
+      const parsed = amt.trim() ? Number(amt.replace(/[$,]/g, "")) : booking.quote_amount;
+      const updated = await api.logistics.setCustomerPayment(booking.id, {
+        paid: true,
+        amount: parsed != null && !isNaN(parsed) ? parsed : booking.quote_amount,
+        method: method.trim(),
+        note: note.trim(),
+      });
+      toast("Customer payment recorded");
+      setEditing(false);
+      onUpdated(updated);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    setBusy(false);
+  };
+
+  const undoPaid = async () => {
+    if (!confirm("Undo customer payment? This marks the load unpaid again.")) return;
+    setBusy(true);
+    try {
+      const updated = await api.logistics.setCustomerPayment(booking.id, { paid: false });
+      toast("Customer payment cleared");
+      onUpdated(updated);
+    } catch (e) {
+      toast(String(e), "error");
+    }
+    setBusy(false);
+  };
+
+  const who = [booking.customer_company, booking.customer_name, booking.customer_email, booking.customer_phone].filter(Boolean).join(" · ");
+  return (
+    <div className="rounded-xl border border-line bg-surface-2 px-4 py-3 mt-3 space-y-2">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[14px] font-medium text-ink">Customer load</span>
+            {!noMoney && (booking.customer_paid ? (
+              <StatusPill tone="success">
+                Paid{booking.customer_paid_amount != null ? ` ${fmtAmount(booking.customer_paid_amount)}` : ""}
+                {booking.customer_paid_at ? ` · ${fmtDay(booking.customer_paid_at)}` : ""}
+              </StatusPill>
+            ) : (
+              <StatusPill tone="warning">
+                {booking.portal_require_payment ? "Payment required before booking" : "Awaiting customer payment"}
+              </StatusPill>
+            ))}
+          </div>
+          {who && <div className="text-[13px] text-muted mt-0.5 break-words">{who}</div>}
+          {!noMoney && booking.customer_paid && (booking.customer_paid_method || booking.customer_paid_note) && (
+            <div className="text-[12.5px] text-muted mt-0.5">
+              {[booking.customer_paid_method && `Paid via ${booking.customer_paid_method}`, booking.customer_paid_note].filter(Boolean).join(" · ")}
+            </div>
+          )}
+        </div>
+        {canPay && !editing && (
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {booking.customer_paid ? (
+              <button type="button" onClick={undoPaid} disabled={busy} className={btnGhost}>Undo paid</button>
+            ) : (
+              <button type="button" onClick={() => { setAmt(booking.quote_amount != null ? String(booking.quote_amount) : ""); setEditing(true); }} disabled={busy} className={btnPrimary}>
+                Mark customer paid
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {canPay && editing && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-line">
+          <input className={inp} placeholder="Amount ($)" value={amt} onChange={(e) => setAmt(e.target.value)} aria-label="Customer payment amount" />
+          <input className={inp} placeholder="Method (Wire, Zelle, ACH)" value={method} onChange={(e) => setMethod(e.target.value)} aria-label="Payment method" />
+          <input className={inp} placeholder="Note / reference (optional)" value={note} onChange={(e) => setNote(e.target.value)} aria-label="Payment note" />
+          <div className="sm:col-span-3 flex items-center gap-2">
+            <button type="button" onClick={markPaid} disabled={busy} className={btnPrimary}>{busy ? "Saving..." : "Confirm paid"}</button>
+            <button type="button" onClick={() => setEditing(false)} disabled={busy} className={btnGhost}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

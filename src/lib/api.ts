@@ -4333,6 +4333,20 @@ export interface FreightBooking {
   buy?: { id: string; name: string; truck_no: number; trucks: number; supplier_name: string } | null;
   /** R-584: a load sent with no deal and no buy (New load). Paid by us, no invoice or customer to wait for. Absent on an older server. */
   standalone?: boolean;
+  /** Freight Customer Portal: external customer load metadata & customer payment state. */
+  is_customer_portal?: boolean;
+  portal_customer_id?: string;
+  customer_name?: string;
+  customer_company?: string;
+  customer_email?: string;
+  customer_phone?: string;
+  customer_paid?: boolean;
+  customer_paid_at?: string;
+  customer_paid_amount?: number | null;
+  customer_paid_method?: string;
+  customer_paid_note?: string;
+  customer_paid_by?: string;
+  portal_require_payment?: boolean;
 }
 /** R-458: one file on a booking. The bytes stay on the server, sealed. */
 export interface FreightFile { id: string; name: string; mime: string; size: number; by: string; at: string; kind?: FreightFileKind }
@@ -4353,7 +4367,9 @@ export type FreightBookingPatch = Partial<Omit<FreightBooking,
   "load_number" | "quoted_at" | "quoted_by_name" | "quote_invoiced_at" | "quote_invoiced_amount" | "sent_to_book_at" |
   "pickup_number_confirmed_at" | "pickup_number_confirmed_by" | "paperwork" | "bols" | "carrier_pay_method" | "deal_paid" | "bank_linked" |
   "invoice_sent" | "deal_invoice_number" | "shipping_charge" | "book_override_at" | "book_override_by" |
-  "markup_amount" | "markup_by_name" | "markup_at" | "markup_default_pct" | "markup_editable" | "can_set_markup"
+  "markup_amount" | "markup_by_name" | "markup_at" | "markup_default_pct" | "markup_editable" | "can_set_markup" |
+  "is_customer_portal" | "portal_customer_id" | "customer_name" | "customer_company" | "customer_email" | "customer_phone" |
+  "customer_paid" | "customer_paid_at" | "customer_paid_amount" | "customer_paid_method" | "customer_paid_note" | "customer_paid_by" | "portal_require_payment"
 >> & {
   today?: string;
   /** R-470: the only payment write left is taking back a typed payment that was never linked to the bank.
@@ -4380,6 +4396,8 @@ export interface LogisticsSettings {
   logistics_may_book?: boolean;
   /** R-584: the team may send a load with no deal (New load on Logistics). Off by default; absent on an older server. */
   loads_without_deal?: boolean;
+  /** Freight Customer Portal: require customer payment confirmation before booking outside customer loads. Off by default. */
+  portal_require_payment?: boolean;
   /** R-459: load and BOL numbering, like the invoice numbers. Absent on an older server. */
   load_prefix?: string; load_next_number?: number; bol_prefix?: string; bol_next_number?: number;
   /** R-475: what a rate confirmation prints: where carriers send freight bills (blank: the company email) and our MC
@@ -5460,6 +5478,10 @@ export const api = {
       /** Only the keys present are written (the server keeps the rest), so a block saves its own keys and never another's. */
       save: (s: Partial<LogisticsSettings>) => logisticsRequest<LogisticsSettings>("PUT", "/api/logistics/settings", s),
     },
+    portalLink: () => logisticsRequest<{ token: string; url: string; portal_require_payment: boolean }>("GET", "/api/logistics/portal-link"),
+    rotatePortalLink: () => logisticsRequest<{ token: string; url: string; portal_require_payment: boolean }>("POST", "/api/logistics/portal-link/rotate", {}),
+    setCustomerPayment: (id: string, body: { paid: boolean; amount?: number | null; paid_at?: string; method?: string; note?: string }) =>
+      logisticsRequest<FreightBooking>("POST", `/api/logistics/bookings/${encodeURIComponent(id)}/customer-payment`, body),
     /** R-485: the delivered loads of a range with their road routes, for the map. `today` is the local day, which the
      *  server reads for "this year". Needs access to load addresses; the server answers 403 otherwise. */
     map: (range: FreightMapRange, today: string) =>

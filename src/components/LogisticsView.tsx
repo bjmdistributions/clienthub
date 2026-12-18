@@ -134,7 +134,9 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
         ? "text-success-ink"
         : "text-ink";
   const onInv = isQuoteOnInvoice(b);
-  const showInvPill = !done && b.can_see_deal && !b.buy && b.quote_amount != null && !moneyHidden(b);
+  const showInvPill = !done && b.can_see_deal && !b.buy && !b.is_customer_portal && b.quote_amount != null && !moneyHidden(b);
+  const portalCust = b.is_customer_portal ? (b.customer_company || b.customer_name || b.customer_email || "") : "";
+  const whenLine = portalCust ? `${when} · ${portalCust}` : when;
   return (
     <button type="button" onClick={onOpen} style={{ boxShadow: `inset 4px 0 0 ${edge}, 0 0 0 1px rgb(var(--c-line))` }}
       className="w-full text-left flex flex-col gap-1 min-w-0 bg-surface rounded-xl pl-5 pr-4 py-3.5 transition-[background-color,transform] duration-[130ms] hover:bg-surface-3 hover:-translate-y-px active:translate-y-0">
@@ -146,9 +148,11 @@ function BoardCard({ b, onOpen, done, canPay }: { b: FreightBooking; onOpen: () 
       </span>
       {route && <span className="text-[17px] font-medium text-ink leading-snug break-words">{route}</span>}
       {lane && <span className="text-[15px] text-muted break-words">{lane}</span>}
-      <span className="text-[15px] text-muted break-words">{when}</span>
-      {(isHot(b) || unconfirmed || due !== null || needs.length > 0 || arriving || fresh || showInvPill) && (
+      <span className="text-[15px] text-muted break-words">{whenLine}</span>
+      {(b.is_customer_portal || isHot(b) || unconfirmed || due !== null || needs.length > 0 || arriving || fresh || showInvPill) && (
         <span className="flex flex-wrap gap-1.5 mt-1.5">
+          {b.is_customer_portal && <StatusPill tone="neutral">Customer load</StatusPill>}
+          {b.is_customer_portal && !moneyHidden(b) && b.customer_paid && <StatusPill tone="success">Customer paid</StatusPill>}
           {showInvPill && (
             onInv
               ? <StatusPill tone="success">On invoice</StatusPill>
@@ -397,6 +401,14 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
     : tab === "week" ? "Deliveries over the next two weeks, and the trucks booked each week."
     : undefined;
 
+  const sharePortalLink = async () => {
+    try {
+      const res = await api.logistics.portalLink();
+      await navigator.clipboard.writeText(res.url);
+      toast("Freight customer portal link copied");
+    } catch (e) { toast(String(e), "error"); }
+  };
+
   const header = (
     <PageHeader
       title="Logistics"
@@ -406,6 +418,7 @@ export default function LogisticsView({ me }: { me: Me | null | undefined }) {
           <Search size={14} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search load number, place, carrier, BOL or PRO" aria-label="Search bookings" style={{ width: "100%" }} />
         </label>
+        <Button onClick={sharePortalLink}>Share load form</Button>
         {canSend && <Button variant="ink" onClick={() => setSending({})}>New load</Button>}
       </>) : undefined}
       tabs={<Tabs label="Logistics views" value={tab} onChange={(id) => { setTab(id as typeof tab); if (id !== "carriers") setCarrierId(undefined); }} tabs={tabs} />}

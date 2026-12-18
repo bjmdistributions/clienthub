@@ -131,7 +131,7 @@ import { FeedbackPanel } from "./FeedbackPanel";
 import InvoicePreview from "./InvoicePreview";
 import NumberInput from "./NumberInput";
 import ShellLayoutEditor from "./ShellLayoutEditor";
-import { LogisticsFreightSetting, LogisticsMayBookSetting, LogisticsNoDealSetting, LogisticsNumberingSetting, LogisticsPaySettingsForm, LogisticsPayTrackerPanel, LogisticsRateConSetting, LogisticsRoutesSetting } from "./LogisticsPay";
+import { LogisticsFreightSetting, LogisticsMayBookSetting, LogisticsNoDealSetting, LogisticsNumberingSetting, LogisticsPaySettingsForm, LogisticsPayTrackerPanel, LogisticsPortalPaySetting, LogisticsRateConSetting, LogisticsRoutesSetting } from "./LogisticsPay";
 import { PayoutsLedgerPanel, PayRulesPanel, ruleLabel } from "./PayoutLedger";
 import { FormsPanel } from "./FormsPanel";
 import { GoogleCloudGuide } from "./GoogleCloudGuide";
@@ -5872,6 +5872,7 @@ function SplitsTab() {
         <LogisticsFreightSetting />
         <div className="border-t border-line mt-4 pt-4"><LogisticsMayBookSetting /></div>
         <div className="border-t border-line mt-4 pt-4"><LogisticsNoDealSetting /></div>
+        <div className="border-t border-line mt-4 pt-4"><LogisticsPortalPaySetting /></div>
         <div className="border-t border-line mt-4 pt-4"><LogisticsNumberingSetting /></div>
         <div className="border-t border-line mt-4 pt-4"><LogisticsRateConSetting /></div>
         <div className="border-t border-line mt-4 pt-4"><LogisticsRoutesSetting /></div>

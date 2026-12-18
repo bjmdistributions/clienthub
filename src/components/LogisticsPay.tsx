@@ -244,6 +244,63 @@ export function LogisticsNoDealSetting() {
   );
 }
 
+/** Freight Customer Portal: require customer payment confirmation before booking outside customer loads, plus copyable portal link. */
+export function LogisticsPortalPaySetting() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [url, setUrl] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const [s, p] = await Promise.all([api.logistics.settings.get(), api.logistics.portalLink().catch(() => null)]);
+      setOn(s.portal_require_payment === true);
+      if (p?.url) setUrl(p.url);
+      setErr("");
+    } catch (e) { setErr(String(e)); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const flip = async () => {
+    if (on === null) return;
+    const next = !on;
+    setBusy(true); setErr("");
+    try { const saved = await api.logistics.settings.save({ portal_require_payment: next }); setOn(saved.portal_require_payment === true); toast("Saved"); }
+    catch (e) { setErr(String(e)); }
+    setBusy(false);
+  };
+  const copyLink = async () => {
+    try {
+      const target = url || (await api.logistics.portalLink()).url;
+      setUrl(target);
+      await navigator.clipboard.writeText(target);
+      toast("Freight customer portal link copied");
+    } catch (e) { setErr(String(e)); }
+  };
+  if (on === null) {
+    return err
+      ? <div className="text-[13px] text-warning-ink" role="alert">{err} <button type="button" onClick={load} className="ui-link">Try again</button></div>
+      : <div className="text-[13px] text-muted">Loading...</div>;
+  }
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-ink">Require customer payment before booking outside loads</div>
+          <div className="text-[12px] text-muted mt-0.5">Off: logistics can book outside customer portal loads as soon as quoted. On: you must mark the customer paid before logistics can book.</div>
+        </div>
+        <Switch on={on} onClick={flip} disabled={busy} label="Require customer payment before booking outside loads" />
+      </div>
+      <div className="flex items-center justify-between gap-3 rounded-lg bg-surface-2 px-3 py-2.5">
+        <div className="min-w-0">
+          <div className="text-[12.5px] font-medium text-ink">Freight customer portal link</div>
+          <div className="text-[12px] text-muted truncate">{url || "Share with customers to request loads, save drafts, see their marked-up price, and pay."}</div>
+        </div>
+        <button type="button" onClick={copyLink} className="ui-btn ui-btn-sm flex-shrink-0">Copy link</button>
+      </div>
+      {err && <div className="text-[13px] text-danger-ink" role="alert">{err}</div>}
+    </div>
+  );
+}
+
 /** R-459: how load numbers and BOL numbers are made, like the invoice numbers: a prefix and the number the next
  *  one gets. The server mints them (the first load is LD-0001 and the first BOL BOL-0001 unless this says otherwise),
  *  so this only changes the counters. An admin's setting. */
