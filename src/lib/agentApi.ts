@@ -120,6 +120,7 @@ export interface ScheduleSnapshot {
     day: string;
     start_time: string;
     duration_min: number;
+    editable?: boolean;
   }[];
   booked_calls: {
     id: string;
@@ -323,6 +324,19 @@ export const agentApi = {
     detail?: string;
     client_name?: string;
   }) => agentRequest<{ ok: boolean; id: string }>("POST", "/api/agent/schedule", payload),
+  updateSchedule: (
+    id: string,
+    input: {
+      title: string;
+      day: string;
+      start_time?: string;
+      duration_min?: number;
+      detail?: string;
+      scope?: "company" | "personal";
+    }
+  ) => agentRequest<{ ok: boolean }>("POST", `/api/agent/schedule/${encodeURIComponent(id)}`, input),
+  archiveSchedule: (id: string) =>
+    agentRequest<{ ok: boolean }>("POST", `/api/agent/schedule/${encodeURIComponent(id)}/archive`),
   // R-776: the follow-ups due, and Done (day null) or Later (a new day) on one of them.
   followups: () => agentRequest<FollowUpsDue>("GET", "/api/agent/followups"),
   setFollowup: (clientId: string, day: string | null) =>

@@ -9,7 +9,8 @@ export type CompanionMood =
   | "thinking"
   | "speaking"
   | "celebrate"
-  | "sleeping";
+  | "sleeping"
+  | "dance";
 
 export interface CompanionAvatarProps {
   mood: CompanionMood;
@@ -20,6 +21,10 @@ export interface CompanionAvatarProps {
   interactive?: boolean;
   /** R-782: whether the eyes follow the mouse. By default the same as `interactive`. */
   gaze?: boolean;
+  /** Enable pointer-stroke petting & tap-to-dance interactions on this avatar. */
+  pettable?: boolean;
+  onPetChange?: (petting: boolean) => void;
+  onDance?: () => void;
   onClick?: () => void;
   className?: string;
   title?: string;
@@ -47,6 +52,7 @@ const MOOD_DEFAULT_LABELS: Record<CompanionMood, string> = {
   speaking: "Eclipse is speaking",
   celebrate: "Eclipse completed an action",
   sleeping: "Eclipse is resting",
+  dance: "Eclipse is dancing",
 };
 
 /**
@@ -61,6 +67,9 @@ export function CompanionAvatar({
   statusLabel,
   interactive = true,
   gaze,
+  pettable = false,
+  onPetChange,
+  onDance,
   onClick,
   className,
   title,
@@ -68,7 +77,20 @@ export function CompanionAvatar({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pointerActiveRef = useRef<boolean>(false);
   const cachedRectRef = useRef<{ cx: number; cy: number; ts: number } | null>(null);
+  const strokesRef = useRef<{ t: number; d: number }[]>([]);
+  const tapsRef = useRef<number[]>([]);
+  const lastPtrRef = useRef<{ x: number; y: number; id: number } | null>(null);
+  const petTimerRef = useRef<number | undefined>(undefined);
+  const danceTimerRef = useRef<number | undefined>(undefined);
+  const lastDanceNotifyRef = useRef<number>(0);
+  const isPettingRef = useRef<boolean>(false);
+  const onPetChangeRef = useRef(onPetChange);
+  onPetChangeRef.current = onPetChange;
+  const onDanceRef = useRef(onDance);
+  onDanceRef.current = onDance;
 
+  const [isPetting, setIsPetting] = useState<boolean>(false);
+  const [isDancing, setIsDancing] = useState<boolean>(false);
   const [blinking, setBlinking] = useState<boolean>(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -114,6 +136,115 @@ export function CompanionAvatar({
     };
   }, []);
 
+  const effectiveMood: CompanionMood =
+    mood === "thinking"
+      ? "thinking"
+      : isDancing || mood === "dance"
+        ? "dance"
+        : mood;
+
+  const setPettingState = useCallback((next: boolean) => {
+    if (isPettingRef.current !== next) {
+      isPettingRef.current = next;
+      setIsPetting(next);
+      onPetChangeRef.current?.(next);
+    }
+  }, []);
+
+  const activateDance = useCallback(() => {
+    setIsDancing(true);
+    if (danceTimerRef.current !== undefined) {
+      window.clearTimeout(danceTimerRef.current);
+    }
+    danceTimerRef.current = window.setTimeout(() => {
+      danceTimerRef.current = undefined;
+      setIsDancing(false);
+    }, 4200);
+    const now = performance.now();
+    if (now - lastDanceNotifyRef.current >= 300) {
+      lastDanceNotifyRef.current = now;
+      onDanceRef.current?.();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pettable) {
+      strokesRef.current = [];
+      tapsRef.current = [];
+      lastPtrRef.current = null;
+      if (petTimerRef.current !== undefined) {
+        window.clearTimeout(petTimerRef.current);
+        petTimerRef.current = undefined;
+      }
+      if (danceTimerRef.current !== undefined) {
+        window.clearTimeout(danceTimerRef.current);
+        danceTimerRef.current = undefined;
+      }
+      setPettingState(false);
+      setIsDancing(false);
+    }
+  }, [pettable, setPettingState]);
+
+  useEffect(() => {
+    return () => {
+      if (petTimerRef.current !== undefined) window.clearTimeout(petTimerRef.current);
+      if (danceTimerRef.current !== undefined) window.clearTimeout(danceTimerRef.current);
+    };
+  }, []);
+
+  const handlePetPointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pettable) return;
+    lastPtrRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  };
+
+  const handlePetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pettable) return;
+    lastPtrRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    const now = performance.now();
+    tapsRef.current = tapsRef.current.filter((t) => now - t <= 1400);
+    tapsRef.current.push(now);
+    if (tapsRef.current.length >= 3) {
+      tapsRef.current = [];
+      activateDance();
+    }
+  };
+
+  const handlePetPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pettable) return;
+    const prev = lastPtrRef.current;
+    if (!prev || prev.id !== e.pointerId) {
+      lastPtrRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      return;
+    }
+    const dist = Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
+    lastPtrRef.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    if (dist < 0.5 || dist > 100) return;
+
+    const now = performance.now();
+    const recent = strokesRef.current.filter((s) => now - s.t <= 1400);
+    recent.push({ t: now, d: dist });
+    strokesRef.current = recent;
+
+    const total = recent.reduce((sum, s) => sum + s.d, 0);
+    if (total > 12) {
+      setPettingState(true);
+      if (petTimerRef.current !== undefined) {
+        window.clearTimeout(petTimerRef.current);
+      }
+      petTimerRef.current = window.setTimeout(() => {
+        petTimerRef.current = undefined;
+        setPettingState(false);
+      }, 450);
+    }
+    if (total >= 75) {
+      activateDance();
+    }
+  };
+
+  const handlePetPointerLeave = () => {
+    lastPtrRef.current = null;
+  };
+
   // Keep speech micro-pill inside viewport horizontally regardless of corner placement
   const updatePillSide = useCallback(() => {
     const el = rootRef.current;
@@ -125,11 +256,11 @@ export function CompanionAvatar({
   useEffect(() => {
     if (!statusLabel) return;
     updatePillSide();
-  }, [statusLabel, mood, updatePillSide]);
+  }, [statusLabel, effectiveMood, updatePillSide]);
 
   // Natural randomized single / occasional double eye blinks every 3.5s - 7.0s
   useEffect(() => {
-    if (reducedMotion || !BLINKABLE_MOODS.has(mood)) {
+    if (reducedMotion || !BLINKABLE_MOODS.has(effectiveMood)) {
       setBlinking(false);
       return;
     }
@@ -175,7 +306,7 @@ export function CompanionAvatar({
       if (t2 !== undefined) window.clearTimeout(t2);
       if (t3 !== undefined) window.clearTimeout(t3);
     };
-  }, [mood, reducedMotion]);
+  }, [effectiveMood, reducedMotion]);
 
   // Mouse proximity eye tracking + gentle autonomous curious micro-glances in idle
   useEffect(() => {
@@ -187,7 +318,7 @@ export function CompanionAvatar({
       el.style.setProperty("--eca-gy", `${gy.toFixed(2)}px`);
     };
 
-    if (!(gaze ?? interactive) || reducedMotion || !TRACKABLE_MOODS.has(mood)) {
+    if (!(gaze ?? interactive) || reducedMotion || !TRACKABLE_MOODS.has(effectiveMood)) {
       pointerActiveRef.current = false;
       setGaze(0, 0);
       return;
@@ -195,8 +326,8 @@ export function CompanionAvatar({
 
     // R-771: the eyes follow the mouse anywhere in the window. R-782: they keep moving all the
     // way across a big screen (`gazeOffset`), travel further, and look at the box being typed in.
-    const MAX_GX = mood === "nudge" ? 3.0 : 5.0;
-    const MAX_GY = mood === "nudge" ? 2.3 : 3.8;
+    const MAX_GX = effectiveMood === "nudge" ? 3.0 : 5.0;
+    const MAX_GY = effectiveMood === "nudge" ? 2.3 : 3.8;
 
     const invalidateRect = () => {
       cachedRectRef.current = null;
@@ -265,7 +396,7 @@ export function CompanionAvatar({
     let cancelled = false;
 
     const scheduleCuriousGlance = () => {
-      if (mood !== "idle") return;
+      if (effectiveMood !== "idle") return;
       const wait = 4400 + Math.random() * 4200;
       glanceTimer = window.setTimeout(() => {
         if (cancelled) return;
@@ -297,7 +428,7 @@ export function CompanionAvatar({
       if (glanceResetTimer !== undefined) window.clearTimeout(glanceResetTimer);
       setGaze(0, 0);
     };
-  }, [interactive, gaze, mood, reducedMotion]);
+  }, [interactive, gaze, effectiveMood, reducedMotion]);
 
   const isClickable = Boolean(onClick) && interactive !== false;
   const showBadge = typeof badgeCount === "number" && badgeCount > 0;
@@ -310,10 +441,10 @@ export function CompanionAvatar({
   const ariaLabel =
     title ||
     (trimmedStatus
-      ? `${MOOD_DEFAULT_LABELS[mood]} — ${trimmedStatus}`
+      ? `${MOOD_DEFAULT_LABELS[effectiveMood]}: ${trimmedStatus}`
       : showBadge
-        ? `${MOOD_DEFAULT_LABELS[mood]} (${formattedBadge} notifications)`
-        : MOOD_DEFAULT_LABELS[mood]);
+        ? `${MOOD_DEFAULT_LABELS[effectiveMood]} (${formattedBadge} notifications)`
+        : MOOD_DEFAULT_LABELS[effectiveMood]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!isClickable || !onClick) return;
@@ -330,7 +461,9 @@ export function CompanionAvatar({
       ref={rootRef}
       className={rootClasses}
       style={{ width: `${size}px`, height: `${size}px` }}
-      data-mood={mood}
+      data-mood={effectiveMood}
+      data-pettable={pettable ? "true" : "false"}
+      data-petting={isPetting ? "true" : "false"}
       data-blinking={blinking ? "true" : "false"}
       data-clickable={isClickable ? "true" : "false"}
       data-compact={size < 38 ? "true" : "false"}
@@ -340,6 +473,11 @@ export function CompanionAvatar({
       aria-label={ariaLabel}
       title={title}
       onMouseEnter={trimmedStatus ? updatePillSide : undefined}
+      onPointerEnter={pettable ? handlePetPointerEnter : undefined}
+      onPointerDown={pettable ? handlePetPointerDown : undefined}
+      onPointerMove={pettable ? handlePetPointerMove : undefined}
+      onPointerLeave={pettable ? handlePetPointerLeave : undefined}
+      onPointerCancel={pettable ? handlePetPointerLeave : undefined}
       onClick={isClickable ? onClick : undefined}
       onKeyDown={isClickable ? handleKeyDown : undefined}
     >

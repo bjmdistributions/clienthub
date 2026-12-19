@@ -23,6 +23,8 @@ export function EclipseProposalCard({
   const isNewsletter = p.action_kind === "open_newsletter_outreach";
   const isImportLeads = p.action_kind === "import_cold_call_leads";
   const isEnrichLeads = p.action_kind === "enrich_cold_call_leads";
+  const isScheduleDate = p.action_kind === "schedule_calendar_date";
+  const isPersonalSchedule = isScheduleDate && pl.scope === "personal";
   const teamRecipient = typeof pl.recipient_name === "string" ? pl.recipient_name : "";
   const teamMessage = typeof pl.message === "string" ? pl.message : "";
   const isRoom = Boolean(pl.is_room);
@@ -146,7 +148,16 @@ export function EclipseProposalCard({
           )}
         </div>
       ) : (
-        <div className="text-[11.5px] text-muted whitespace-pre-wrap break-words">{p.summary}</div>
+        <div className="space-y-1.5">
+          {isPersonalSchedule && (
+            <div className="flex flex-wrap gap-1.5">
+              <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-surface-2 border border-line text-ink font-medium">
+                Private · Hidden from company
+              </span>
+            </div>
+          )}
+          <div className="text-[11.5px] text-muted whitespace-pre-wrap break-words">{p.summary}</div>
+        </div>
       )}
 
       {isNewsletter && onOpenNewsletter ? (

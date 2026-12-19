@@ -24,6 +24,7 @@ import {
   ChevronRight,
   MessageSquare,
   Bell,
+  Sparkles,
 } from "lucide-react";
 import { CompanionAvatar, type CompanionMood } from "./companion/CompanionAvatar";
 import {
@@ -298,10 +299,14 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
 
   const [pulse, setPulse] = useState<AgentPulse | null>(null);
   const [transientMood, setTransientMood] = useState<CompanionMood | null>(null);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stagePetting, setStagePetting] = useState(false);
+  const flashTimerRef = useRef<number | undefined>(undefined);
 
   // Chat state
   const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [proposals, setProposals] = useState<AgentProposal[]>([]);
   const [draft, setDraft] = useState("");
@@ -333,7 +338,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
   const [evTitle, setEvTitle] = useState("");
   const [evDay, setEvDay] = useState("");
   const [evTime, setEvTime] = useState("");
-  const [evScope, setEvScope] = useState<"company" | "personal">("company");
+  const [evScope, setEvScope] = useState<"company" | "personal">("personal");
 
   // Providers state (admin)
   const [provStatus, setProvStatus] = useState<ProvidersStatus | null>(null);
@@ -347,10 +352,26 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
 
   const flashMood = useCallback((m: CompanionMood, ms = 2200) => {
     setTransientMood(m);
-    window.setTimeout(() => {
+    if (flashTimerRef.current !== undefined) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = undefined;
       setTransientMood((prev) => (prev === m ? null : prev));
     }, ms);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== undefined) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerDance = useCallback(() => {
+    flashMood("dance", 4200);
+  }, [flashMood]);
 
   const refreshPulse = useCallback(async () => {
     try {
@@ -364,10 +385,13 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
   // Reset state whenever accountKey switches so two logins never share UI state.
   useEffect(() => {
     setThreads([]);
+    activeThreadIdRef.current = null;
     setActiveThreadId(null);
     setMessages([]);
     setProposals([]);
     setPulse(null);
+    setStageOpen(false);
+    setStagePetting(false);
     refreshPulse();
   }, [accountKey, refreshPulse]);
 
@@ -386,14 +410,17 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
   const askRef = useRef<(a: EclipseAction) => void>(() => {});
   useEffect(() => {
     const onAsk = (e: Event) => {
-      const d = (e as CustomEvent<{ send?: string; fill?: string }>).detail;
-      if (!d || (!d.send && !d.fill)) return;
+      const d = (e as CustomEvent<{ send?: string; fill?: string; prompt?: string }>).detail;
+      const prompt = d?.prompt?.trim();
+      const send = d?.send;
+      const fill = d?.fill ?? prompt;
       setSleeping(false);
       localStorage.setItem(SLEEP_KEY, "0");
       setTab("chat");
       setOpen(true);
+      if (!send && !fill) return;
       // The drawer has to be on screen before the message box can take the words.
-      window.setTimeout(() => askRef.current({ label: "", send: d.send, fill: d.fill }), 80);
+      window.setTimeout(() => askRef.current({ label: "", send, fill }), 80);
     };
     window.addEventListener("eclipse-ask", onAsk);
     return () => window.removeEventListener("eclipse-ask", onAsk);
@@ -407,22 +434,16 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
         setOpen((v) => !v);
       }
     };
-    const onAsk = (e: Event) => {
-      const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt?.trim();
-      setOpen(true);
-      if (prompt) setDraft(prompt);
-    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("eclipse-ask", onAsk);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("eclipse-ask", onAsk);
     };
   }, []);
 
   const loadThread = useCallback(async (tid: string) => {
     try {
       const data = await agentApi.thread(tid);
+      activeThreadIdRef.current = data.thread_id;
       setActiveThreadId(data.thread_id);
       setMessages(data.messages || []);
       setProposals(data.proposals || []);
@@ -431,17 +452,17 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
     }
   }, []);
 
-  const loadThreadsList = useCallback(async () => {
+  const loadThreadsList = useCallback(async (keepCurrent = false) => {
     try {
       const t = await agentApi.threads();
       setThreads(t.threads || []);
-      if (!activeThreadId && t.threads && t.threads.length > 0) {
+      if (!keepCurrent && !activeThreadIdRef.current && t.threads && t.threads.length > 0) {
         loadThread(t.threads[0].id);
       }
     } catch {
       // ignore
     }
-  }, [activeThreadId, loadThread]);
+  }, [loadThread]);
 
   const loadJournal = useCallback(async () => {
     try {
@@ -534,7 +555,8 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
     setMessages((prev) => [...prev, optimisticUser]);
     setSending(true);
     try {
-      const res = await agentApi.chat(msg, activeThreadId);
+      const res = await agentApi.chat(msg, activeThreadIdRef.current ?? activeThreadId);
+      activeThreadIdRef.current = res.thread_id;
       setActiveThreadId(res.thread_id);
       setMessages((prev) => [
         ...prev,
@@ -557,7 +579,13 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       } else {
         flashMood("speaking", 2000);
       }
-      loadThreadsList();
+      if (
+        res.tool_traces?.some((t) => t.tool === "schedule_calendar_date") ||
+        res.proposals?.some((p) => p.action_kind === "schedule_calendar_date")
+      ) {
+        window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
+      }
+      loadThreadsList(true);
       refreshPulse();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Eclipse request failed", "error");
@@ -594,6 +622,9 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       );
       if (approve) {
         flashMood("celebrate", 2600);
+        if (target?.action_kind === "schedule_calendar_date") {
+          window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
+        }
         if (target?.action_kind === "send_team_message") {
           const to = typeof target.payload?.recipient_name === "string"
             ? target.payload.recipient_name
@@ -730,10 +761,23 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
           ? "Added to Brief & Google Calendar sync"
           : "Added to your personal Brief"
       );
+      window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
       loadSchedule();
       refreshPulse();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not schedule date", "error");
+    }
+  };
+
+  const handleArchiveScheduleEvent = async (id: string) => {
+    try {
+      await agentApi.archiveSchedule(id);
+      toast("Event removed");
+      window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
+      loadSchedule();
+      refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not remove event", "error");
     }
   };
 
@@ -929,16 +973,47 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
             }
           >
             {/* Clean Minimal Header */}
-            <div className="px-4 py-3 border-b border-line bg-surface flex items-center gap-3 flex-shrink-0">
-              <CompanionAvatar mood={activeMood} size={36} interactive={false} gaze />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+            <div className="px-4 py-3 border-b border-line bg-surface flex flex-wrap items-center gap-3 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setStageOpen((v) => {
+                    if (v) setStagePetting(false);
+                    return !v;
+                  });
+                }}
+                title={stageOpen ? "Hide Eclipse stage" : "Tap to see & pet Eclipse"}
+                aria-label={stageOpen ? "Hide Eclipse stage" : "Tap to see & pet Eclipse"}
+                className={`rounded-full p-0.5 transition-all cursor-pointer flex-shrink-0 focus:outline-none focus:ring-2 focus:ring-accent/50 ${
+                  stageOpen ? "ring-2 ring-accent/60 bg-accent/5" : "hover:ring-2 hover:ring-line-3"
+                }`}
+              >
+                <CompanionAvatar mood={activeMood} size={38} interactive={false} gaze />
+              </button>
+              <div className="min-w-0 flex-1 basis-40">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[15px] font-semibold text-ink truncate">Eclipse</span>
                   {pulse?.directory_ready && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
                       Leads Ready
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageOpen((v) => {
+                        if (v) setStagePetting(false);
+                        return !v;
+                      });
+                    }}
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors ${
+                      stageOpen
+                        ? "border-accent bg-accent/10 text-ink"
+                        : "border-line bg-surface-2 text-muted hover:text-ink"
+                    }`}
+                  >
+                    {stageOpen ? "Hide" : "See Eclipse"}
+                  </button>
                 </div>
                 <div className="text-[12px] text-muted truncate">
                   {sending
@@ -953,6 +1028,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                   onClick={() => {
                     setTab("chat");
                     setMoreOpen(false);
+                    activeThreadIdRef.current = null;
                     setActiveThreadId(null);
                     setMessages([]);
                     setProposals([]);
@@ -978,6 +1054,8 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                   onClick={() => {
                     setFullScreen(false);
                     setMoreOpen(false);
+                    setStageOpen(false);
+                    setStagePetting(false);
                     setOpen(false);
                   }}
                   className="ui-ib"
@@ -1072,6 +1150,19 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                     <button
                       type="button"
                       onClick={() => {
+                        setStageOpen(true);
+                        setMoreOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-surface-2 ${
+                        stageOpen ? "text-ink font-medium" : "text-muted"
+                      }`}
+                    >
+                      <Sparkles size={13} />
+                      <span>See &amp; Pet Eclipse</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setTab("journal");
                         setMoreOpen(false);
                       }}
@@ -1148,6 +1239,52 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
               </div>
             </div>
 
+            {stageOpen && (
+              <div className="px-4 py-3 border-b border-line bg-side/50 flex flex-col items-center gap-2 flex-shrink-0">
+                <div className="w-full flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                    Eclipse Stage
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageOpen(false);
+                      setStagePetting(false);
+                    }}
+                    title="Close stage"
+                    aria-label="Close Eclipse stage"
+                    className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium text-muted hover:text-ink hover:bg-surface-2 transition-colors"
+                  >
+                    <X size={12} />
+                    <span>Close</span>
+                  </button>
+                </div>
+                <CompanionAvatar
+                  mood={activeMood}
+                  size={116}
+                  interactive={false}
+                  pettable
+                  gaze
+                  onPetChange={setStagePetting}
+                  onDance={triggerDance}
+                />
+                <div className="text-[12px] text-muted text-center">
+                  {activeMood === "dance"
+                    ? "Eclipse is dancing! Keep petting to keep the groove going."
+                    : stagePetting
+                      ? "He likes that... keep petting!"
+                      : "Pet or rub Eclipse to make him dance."}
+                </div>
+                <button
+                  type="button"
+                  onClick={triggerDance}
+                  className="px-3 h-7 rounded-full border border-line bg-surface hover:bg-surface-2 text-[12px] font-medium text-ink transition-colors"
+                >
+                  Pet
+                </button>
+              </div>
+            )}
+
             {shownBadge > 0 && waiting && (
               <div className="px-4 py-2 border-b border-line bg-surface-2/40 flex flex-wrap items-center gap-x-3 gap-y-1 flex-shrink-0">
                 <span className="text-[12px] text-muted flex-1 basis-40 min-w-0">
@@ -1172,6 +1309,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                       <button
                         type="button"
                         onClick={() => {
+                          activeThreadIdRef.current = null;
                           setActiveThreadId(null);
                           setMessages([]);
                           setProposals([]);
@@ -1645,17 +1783,19 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                     onChange={(e) => setEvScope(e.target.value as "company" | "personal")}
                     className="bg-surface rounded-lg border border-line px-2 h-7 text-[11.5px] text-ink"
                   >
-                    <option value="company">Company + GCal</option>
-                    <option value="personal">Personal Brief</option>
+                    <option value="personal">Personal (only you, hidden from company)</option>
+                    <option value="company">Company (shared + Google Calendar)</option>
                   </select>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[10.5px] text-muted">
-                    Company dates auto-sync to Google Calendar &amp; Brief
+                    {evScope === "personal"
+                      ? "Private to you · Hidden from company & Google Calendar"
+                      : "Company dates auto-sync to Google Calendar & Brief"}
                   </span>
                   <button
                     type="submit"
-                    className="px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium"
+                    className="px-3 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium flex-shrink-0"
                   >
                     Add Date
                   </button>
@@ -1666,16 +1806,35 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                 <div className="text-[11px] font-medium text-muted uppercase tracking-wider">
                   Upcoming Dates &amp; Follow-Ups (21d)
                 </div>
-                {schedule?.calendar_events.map((ev) => (
-                  <div key={ev.id} className="rounded-xl border border-line p-2.5 bg-surface flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-ink truncate">{ev.title}</div>
-                      <div className="text-[11px] text-muted">
-                        {ev.day} {ev.start_time ? `at ${ev.start_time} CT` : "(All day)"} · {ev.scope}
+                {schedule?.calendar_events.map((ev) => {
+                  const canRemove = ev.editable !== false && (ev.scope === "personal" || pulse?.is_admin);
+                  return (
+                    <div key={ev.id} className="rounded-xl border border-line p-2.5 bg-surface flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex-1 basis-40 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12.5px] font-medium text-ink truncate">{ev.title}</span>
+                          {ev.scope === "personal" && (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-surface-2 border border-line text-muted font-medium flex-shrink-0">
+                              Private
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted">
+                          {ev.day} {ev.start_time ? `at ${ev.start_time} CT` : "(All day)"} · {ev.scope}
+                        </div>
                       </div>
+                      {canRemove && (
+                        <button
+                          type="button"
+                          onClick={() => handleArchiveScheduleEvent(ev.id)}
+                          className="px-2 h-6 rounded-md border border-line text-[11px] text-muted hover:text-danger-ink hover:bg-surface-2 transition-colors flex-shrink-0"
+                        >
+                          Remove
+                        </button>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {schedule?.booked_calls.map((c) => (
                   <div key={c.id} className="rounded-xl border border-line p-2.5 bg-surface">
                     <div className="text-[12.5px] font-medium text-ink">Call: {c.name}</div>

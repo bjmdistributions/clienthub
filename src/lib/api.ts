@@ -3177,6 +3177,9 @@ export interface CalendarEventItem {
   assignee_id?: string;
   done: boolean;
   urgent: boolean;
+  scope?: "personal" | "company";
+  companion?: boolean;
+  editable?: boolean;
   target?: { tab: string; route: string; id: string };
   plan?: CalendarPlan;
 }

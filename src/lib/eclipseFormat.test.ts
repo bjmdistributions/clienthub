@@ -92,15 +92,56 @@ describe("formatEclipse", () => {
     const out = flat("| Invoice | Owed |\n| --- | --- |\nINV-101 | Acme | $6,500 owed");
     expect(out).not.toContain("|");
     expect(out).toContain("INV-101\nAcme\n$6,500 owed");
+    expect(flat("Private | Hidden from company")).toBe("Private | Hidden from company");
+  });
+
+  it("ignores triple-backtick fences and never spawns stray buttons for single words or event titles", () => {
+    const reply = [
+      "Scheduled `Dentist appointment` as `personal` on `Calendar`.",
+      "```json",
+      '{"status": "approved"}',
+      "```",
+    ].join("\n");
+    const parsed = formatEclipse(reply);
+    expect(parsed.actions).toEqual([]);
+    const text = flat(reply);
+    expect(text).not.toMatch(/^\s*json\s*$/m);
+    expect(text).toContain("Scheduled Dentist appointment as personal on Calendar.");
+  });
+
+  it("maps cold call tool names into clean action labels", () => {
+    const { actions } = formatEclipse("Run `get_cold_call_analytics` or `enrich_cold_call_leads`.");
+    expect(actions.map((a) => a.label)).toEqual([
+      "Cold Calls analytics",
+      "Enrich Cold Calls leads",
+    ]);
   });
 });
 
 describe("eclipseCommand", () => {
   it("refuses what is not something to ask", () => {
-    for (const no of ["org_secrets", "llama-3.1-8b-instant", "src/main.rs", "x = 1", "gsk_abc123", "", "a".repeat(61)]) {
+    for (const no of [
+      "org_secrets",
+      "llama-3.1-8b-instant",
+      "src/main.rs",
+      "x = 1",
+      "gsk_abc123",
+      "",
+      "a".repeat(61),
+      "personal",
+      "company",
+      "Calendar",
+      "event",
+      "approved",
+      "Help",
+      "Dentist appointment",
+    ]) {
       expect(eclipseCommand(no)).toBeNull();
     }
-    expect(eclipseCommand("Help")).toEqual({ label: "Help", send: "Help" });
+    expect(eclipseCommand("Check open invoices")).toEqual({
+      label: "Check open invoices",
+      send: "Check open invoices",
+    });
     expect(eclipseCommand("What can you do?")).toEqual({ label: "What can you do", send: "What can you do?" });
   });
 });

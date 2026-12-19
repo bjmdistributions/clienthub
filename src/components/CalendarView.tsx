@@ -11,8 +11,10 @@ import {
   ExternalLink,
   Flag,
   Lightbulb,
+  Lock,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
@@ -21,6 +23,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import { agentApi } from "../lib/agentApi";
 import {
   api,
   type CalendarEventItem,
@@ -164,6 +167,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
   const admin = isAdmin(me);
   const use24 = time24On();
   const [mode, setMode] = useState<CalendarMode>("week");
+  const [viewScope, setViewScope] = useState<"all" | "company" | "personal">("all");
   const [anchor, setAnchor] = useState<string>(() => {
     try {
       const stashed = localStorage.getItem(CALENDAR_OPEN_DAY_KEY);
@@ -193,6 +197,11 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
   // Active modals / popovers
   const [editingPlan, setEditingPlan] = useState<CalendarPlan | null>(null);
   const [creatingDay, setCreatingDay] = useState<string | null>(null);
+  const [personalModal, setPersonalModal] = useState<{
+    event?: CalendarEventItem;
+    day: string;
+    scope: "personal" | "company";
+  } | null>(null);
   const [inspectingEvent, setInspectingEvent] = useState<CalendarEventItem | null>(null);
 
   const range = useMemo(() => {
@@ -239,15 +248,24 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
   useEffect(() => {
     const t = window.setInterval(() => load(true), 60_000);
     const onFocus = () => load(true);
+    const onEclipseUpdate = () => load(true);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("eclipse-calendar-updated", onEclipseUpdate);
     return () => {
       window.clearInterval(t);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("eclipse-calendar-updated", onEclipseUpdate);
     };
   }, [load]);
 
   const today = data?.today || localDay();
-  const visibleEvents = useMemo(() => filterEvents(data?.events || [], filter), [data?.events, filter]);
+  const scopedEvents = useMemo(() => {
+    const all = data?.events || [];
+    if (viewScope === "personal") return all.filter((ev) => ev.scope === "personal");
+    if (viewScope === "company") return all.filter((ev) => ev.scope !== "personal");
+    return all;
+  }, [data?.events, viewScope]);
+  const visibleEvents = useMemo(() => filterEvents(scopedEvents, filter), [scopedEvents, filter]);
   const byDay = useMemo(() => groupEventsByDay(visibleEvents), [visibleEvents]);
   const wDays = useMemo(() => weekDays(anchor), [anchor]);
 
@@ -349,11 +367,19 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
     movePlanToBucket(id, bucket);
   };
 
-  const overduePlans = data?.overdue_plans || [];
-  const unbookedLoads = data?.attention?.unbooked_loads || [];
-  const pendingCalls = data?.attention?.pending_calls || [];
+  const overduePlans = viewScope === "personal" ? [] : data?.overdue_plans || [];
+  const unbookedLoads = viewScope === "personal" ? [] : data?.attention?.unbooked_loads || [];
+  const pendingCalls = viewScope === "personal" ? [] : data?.attention?.pending_calls || [];
   const weekIdeas = data?.week_ideas || [];
   const generalIdeas = data?.ideas || [];
+  const showJotPad = admin && jotOpen && viewScope !== "personal";
+  const openAddForDay = (day: string) => {
+    if (viewScope === "personal" || !admin) {
+      setPersonalModal({ day, scope: "personal" });
+    } else {
+      setCreatingDay(day);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -370,6 +396,21 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                 }`}
               >
                 {m === "week" ? "Week" : "Month"}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex flex-wrap rounded-lg border border-line bg-surface-2 p-0.5">
+            {(["all", "company", "personal"] as const).map((sc) => (
+              <button
+                key={sc}
+                type="button"
+                onClick={() => setViewScope(sc)}
+                className={`px-3 h-7 rounded-md text-[12.5px] font-medium transition-colors ${
+                  viewScope === sc ? "bg-surface text-ink shadow-sm" : "text-muted hover:text-ink"
+                }`}
+              >
+                {sc === "all" ? "All" : sc === "company" ? "Company" : "Personal"}
               </button>
             ))}
           </div>
@@ -399,7 +440,15 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
             <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
           </button>
 
-          {admin && (
+          <Button
+            size="sm"
+            variant={viewScope === "personal" || !admin ? "ink" : "outline"}
+            onClick={() => setPersonalModal({ day: selectedDay || today, scope: "personal" })}
+          >
+            <Plus size={14} /> Personal event
+          </Button>
+
+          {admin && viewScope !== "personal" && (
             <>
               <Button size="sm" variant="ink" onClick={() => setCreatingDay(selectedDay || today)}>
                 <Plus size={14} /> Add plan
@@ -423,31 +472,38 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
         </div>
       </PageActions>
 
-      {/* Sub-header: Range title, category filter pills, and Google Calendar status */}
+      {/* Sub-header: Range title, category filter pills, and Google Calendar / Personal status */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3 flex-wrap">
           <h2 className="m-0 text-[18px] font-semibold text-ink">
             {mode === "week" ? weekRangeHeading(anchor) : monthHeading(anchor)}
           </h2>
-          <div className="flex items-center gap-1 flex-wrap">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                className={`px-2.5 h-7 rounded-full text-[12px] font-medium transition-colors ${
-                  filter === f.id
-                    ? "bg-ink text-surface"
-                    : "bg-surface-2 text-muted hover:text-ink"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          {viewScope !== "personal" && (
+            <div className="flex items-center gap-1 flex-wrap">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  className={`px-2.5 h-7 rounded-full text-[12px] font-medium transition-colors ${
+                    filter === f.id
+                      ? "bg-ink text-surface"
+                      : "bg-surface-2 text-muted hover:text-ink"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {admin && data && (
+        {viewScope === "personal" ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-2 border border-line text-[12px] text-muted">
+            <Lock size={12} />
+            <span>Private to you · Hidden from company &amp; Google Calendar</span>
+          </span>
+        ) : admin && data ? (
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("navigate-tab", { detail: "settings" }))}
@@ -457,7 +513,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
             <span className={`w-2 h-2 rounded-full ${data.google_connected ? "bg-success-ink" : "bg-line-3"}`} />
             <span>{data.google_connected ? "Google Calendar synced" : "Connect Google Calendar"}</span>
           </button>
-        )}
+        ) : null}
       </div>
 
       {/* Needs Planning & Rollover Strip */}
@@ -529,7 +585,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
       )}
 
       {/* Main Split: Calendar Canvas + Admin Jot Pad */}
-      <div className={`grid gap-4 items-start ${admin && jotOpen ? "grid-cols-1 xl:grid-cols-[1fr_320px]" : "grid-cols-1"}`}>
+      <div className={`grid gap-4 items-start ${showJotPad ? "grid-cols-1 xl:grid-cols-[1fr_320px]" : "grid-cols-1"}`}>
         {/* Left: Week or Month Calendar */}
         <div className="min-w-0">
           {loading && !data ? (
@@ -583,19 +639,21 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                           {dt.getDate()}
                         </span>
                       </div>
-                      {admin && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setCreatingDay(day);
-                          }}
-                          title={`Add plan on ${friendlyDay(day, today)}`}
-                          className="w-6 h-6 rounded-md flex items-center justify-center text-faint hover:text-ink hover:bg-surface-3 transition-colors"
-                        >
-                          <Plus size={13} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openAddForDay(day);
+                        }}
+                        title={
+                          viewScope === "personal" || !admin
+                            ? `Add personal event on ${friendlyDay(day, today)}`
+                            : `Add plan on ${friendlyDay(day, today)}`
+                        }
+                        className="w-6 h-6 rounded-md flex items-center justify-center text-faint hover:text-ink hover:bg-surface-3 transition-colors"
+                      >
+                        <Plus size={13} />
+                      </button>
                     </div>
 
                     {/* Events list */}
@@ -611,6 +669,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                             ev={ev}
                             use24={use24}
                             admin={admin}
+                            showPrivateBadge={viewScope === "all"}
                             onDragStart={ev.kind === "plan" && admin ? () => setDragPlanId(ev.id) : undefined}
                             onDragEnd={() => {
                               setDragPlanId(null);
@@ -690,15 +749,15 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                           >
                             {parseIsoDay(day).getDate()}
                           </span>
-                          {admin && isSelected && (
+                          {isSelected && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setCreatingDay(day);
+                                openAddForDay(day);
                               }}
                               className="w-5 h-5 rounded flex items-center justify-center text-muted hover:text-ink hover:bg-surface-3"
-                              title="Add plan"
+                              title={viewScope === "personal" || !admin ? "Add personal event" : "Add plan"}
                             >
                               <Plus size={12} />
                             </button>
@@ -733,6 +792,11 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                                 </span>
                               )}
                               <span className="truncate">{ev.title}</span>
+                              {viewScope === "all" && ev.scope === "personal" && (
+                                <span className="text-[9.5px] px-1 rounded bg-surface-2 border border-line text-muted flex-shrink-0">
+                                  Private
+                                </span>
+                              )}
                             </div>
                           ))}
                           {dayEvents.length > 3 && (
@@ -749,13 +813,11 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
 
               {/* Selected Day Detail Bar below Month Grid */}
               <div className="rounded-xl border border-line bg-surface p-4">
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                   <div className="text-[14px] font-semibold text-ink">{friendlyDay(selectedDay, today)}</div>
-                  {admin && (
-                    <Button size="sm" onClick={() => setCreatingDay(selectedDay)}>
-                      <Plus size={13} /> Add plan on this day
-                    </Button>
-                  )}
+                  <Button size="sm" onClick={() => openAddForDay(selectedDay)}>
+                    <Plus size={13} /> {viewScope === "personal" || !admin ? "Add personal event" : "Add plan on this day"}
+                  </Button>
                 </div>
                 {(byDay[selectedDay] || []).length === 0 ? (
                   <p className="text-[13px] text-muted m-0">Nothing scheduled on this day.</p>
@@ -767,6 +829,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
                         ev={ev}
                         use24={use24}
                         admin={admin}
+                        showPrivateBadge={viewScope === "all"}
                         onToggleDone={
                           ev.kind === "plan" && admin ? (e) => togglePlanDone(ev.id, !ev.done, e) : undefined
                         }
@@ -784,7 +847,7 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
         </div>
 
         {/* Right: Admin Weekly Jot Pad & Ideas Parking Lot */}
-        {admin && jotOpen && (
+        {showJotPad && (
           <aside className="rounded-xl border border-line bg-surface p-3.5 space-y-3 sticky top-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -1006,13 +1069,40 @@ export default function CalendarView({ me }: { me: Me | null | undefined }) {
         />
       )}
 
-      {/* Business Event Inspector Modal */}
+      {/* Personal / Companion Event Modal */}
+      {personalModal && (
+        <PersonalEventModal
+          initial={personalModal}
+          today={today}
+          canCompany={admin || personalModal.event?.scope === "company"}
+          onClose={() => setPersonalModal(null)}
+          onSaved={async () => {
+            setPersonalModal(null);
+            await load(true);
+          }}
+        />
+      )}
+
+      {/* Business & Companion Event Inspector Modal */}
       {inspectingEvent && (
         <EventInspectorModal
           ev={inspectingEvent}
           today={today}
           use24={use24}
+          admin={admin}
           onClose={() => setInspectingEvent(null)}
+          onEdit={(ev) => {
+            setInspectingEvent(null);
+            setPersonalModal({
+              event: ev,
+              day: ev.day,
+              scope: ev.scope === "company" ? "company" : "personal",
+            });
+          }}
+          onRemoved={async () => {
+            setInspectingEvent(null);
+            await load(true);
+          }}
         />
       )}
     </div>
@@ -1023,6 +1113,7 @@ function EventCard({
   ev,
   use24,
   admin,
+  showPrivateBadge = false,
   onDragStart,
   onDragEnd,
   onToggleDone,
@@ -1031,6 +1122,7 @@ function EventCard({
   ev: CalendarEventItem;
   use24: boolean;
   admin: boolean;
+  showPrivateBadge?: boolean;
   onDragStart?: () => void;
   onDragEnd?: () => void;
   onToggleDone?: (e: React.MouseEvent) => void;
@@ -1077,6 +1169,11 @@ function EventCard({
               </span>
             )}
             <span className="text-[12.5px] font-medium leading-snug break-words">{ev.title}</span>
+            {showPrivateBadge && ev.scope === "personal" && (
+              <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-surface-2 border border-line text-muted font-medium flex-shrink-0">
+                Private
+              </span>
+            )}
           </div>
           {ev.subtitle && (
             <div className="text-[11px] opacity-75 truncate mt-0.5">{ev.subtitle}</div>
@@ -1381,17 +1478,198 @@ function PlanModal({
   );
 }
 
+function PersonalEventModal({
+  initial,
+  today,
+  canCompany,
+  onClose,
+  onSaved,
+}: {
+  initial: { event?: CalendarEventItem; day: string; scope: "personal" | "company" };
+  today: string;
+  canCompany: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const editing = initial.event;
+  const [title, setTitle] = useState(editing?.title || "");
+  const [day, setDay] = useState(editing?.day || initial.day || today);
+  const [startTime, setStartTime] = useState(editing?.time || "");
+  const [detail, setDetail] = useState(editing?.notes || "");
+  const [scope, setScope] = useState<"personal" | "company">(initial.scope);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !day.trim() || busy) return;
+    setBusy(true);
+    try {
+      if (editing) {
+        await agentApi.updateSchedule(editing.id, {
+          title: title.trim(),
+          day: day.trim(),
+          start_time: startTime.trim(),
+          detail: detail.trim(),
+          scope,
+        });
+        toast("Event updated");
+      } else {
+        await agentApi.addSchedule({
+          kind: "event",
+          scope,
+          title: title.trim(),
+          day: day.trim(),
+          start_time: startTime.trim(),
+          detail: detail.trim(),
+        });
+        toast(scope === "personal" ? "Personal event added" : "Company event added");
+      }
+      onSaved();
+    } catch (err: any) {
+      toast(String(err?.message || err || "Could not save event"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-2xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <CalendarIcon size={16} className="text-accent flex-shrink-0" />
+            <h3 className="m-0 text-[16px] font-semibold text-ink truncate">
+              {editing ? "Edit event" : scope === "personal" ? "New personal event" : "New event"}
+            </h3>
+          </div>
+          <button type="button" onClick={onClose} className="ui-ib">
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={save} className="space-y-3.5">
+          <div>
+            <label className="block text-[12px] font-medium text-muted mb-1">Title</label>
+            <input
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g., Dentist appointment"
+              className="w-full h-9 px-3 rounded-lg border border-line-3 bg-surface-2/60 text-[13.5px] text-ink focus:outline-none focus:border-ink"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-muted mb-1">Date</label>
+              <input
+                type="date"
+                value={day}
+                onChange={(e) => setDay(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-line-3 bg-surface-2/60 text-[13px] text-ink"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-muted mb-1">Time (Central, optional)</label>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-line-3 bg-surface-2/60 text-[13px] text-ink"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-muted mb-1">Notes (optional)</label>
+            <textarea
+              rows={2}
+              value={detail}
+              onChange={(e) => setDetail(e.target.value)}
+              placeholder="Location, prep notes, or details..."
+              className="w-full p-2.5 rounded-lg border border-line-3 bg-surface-2/60 text-[13px] text-ink focus:outline-none focus:border-ink resize-y"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-muted mb-1">Visibility</label>
+            {canCompany ? (
+              <select
+                value={scope}
+                onChange={(e) => setScope(e.target.value as "personal" | "company")}
+                className="w-full h-9 px-2.5 rounded-lg border border-line-3 bg-surface-2/60 text-[13px] text-ink"
+              >
+                <option value="personal">Personal (only visible to you)</option>
+                <option value="company">Company (shared + Google Calendar)</option>
+              </select>
+            ) : (
+              <div className="flex items-center gap-1.5 rounded-lg border border-line bg-surface-2/60 px-3 py-2 text-[12.5px] text-muted">
+                <Lock size={13} />
+                <span>Personal (only visible to you)</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 h-9 rounded-lg border border-line text-[13px] text-ink-2 hover:bg-surface-2"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!title.trim() || !day.trim() || busy}
+              className="px-4 h-9 rounded-lg bg-accent text-on-accent text-[13px] font-medium hover:opacity-90 disabled:opacity-40"
+            >
+              {busy ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function EventInspectorModal({
   ev,
   today,
   use24,
+  admin,
   onClose,
+  onEdit,
+  onRemoved,
 }: {
   ev: CalendarEventItem;
   today: string;
   use24: boolean;
+  admin: boolean;
   onClose: () => void;
+  onEdit: (ev: CalendarEventItem) => void;
+  onRemoved: () => void;
 }) {
+  const [removing, setRemoving] = useState(false);
+  const isCompanion = ev.key.startsWith("companion:") || Boolean(ev.companion);
+  const canEditCompanion = isCompanion && ev.editable !== false && (ev.scope === "personal" || admin);
+
+  const handleRemove = async () => {
+    if (removing) return;
+    setRemoving(true);
+    try {
+      await agentApi.archiveSchedule(ev.id);
+      toast("Event removed");
+      onRemoved();
+    } catch (err: any) {
+      toast(String(err?.message || err || "Could not remove event"), "error");
+    } finally {
+      setRemoving(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={onClose}>
       <div
@@ -1412,6 +1690,9 @@ function EventInspectorModal({
         </div>
 
         {ev.subtitle && <p className="m-0 text-[13px] text-ink-2 leading-relaxed">{ev.subtitle}</p>}
+        {isCompanion && ev.notes && ev.notes !== ev.subtitle && (
+          <p className="m-0 text-[13px] text-muted whitespace-pre-wrap leading-relaxed">{ev.notes}</p>
+        )}
 
         {typeof ev.amount === "number" && (
           <div className="rounded-lg bg-surface-2 px-3 py-2 flex items-center justify-between text-[13px]">
@@ -1426,12 +1707,45 @@ function EventInspectorModal({
           </div>
         )}
 
-        <div className="text-[12px] text-faint flex items-center gap-1.5 pt-1">
-          <Clock size={12} />
-          <span>Live date from Ecliptr. Change the record itself to move this date.</span>
-        </div>
+        {isCompanion ? (
+          <div className="text-[12px] text-muted flex items-center gap-1.5 pt-1">
+            {ev.scope === "personal" ? <Lock size={12} /> : <Clock size={12} />}
+            <span>
+              {ev.scope === "personal"
+                ? "Personal · Visible only to you (not on company or Google Calendar)"
+                : "Company · Shared workspace event"}
+            </span>
+          </div>
+        ) : (
+          <div className="text-[12px] text-faint flex items-center gap-1.5 pt-1">
+            <Clock size={12} />
+            <span>Live date from Ecliptr. Change the record itself to move this date.</span>
+          </div>
+        )}
 
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line">
+          {canEditCompanion && (
+            <>
+              <button
+                type="button"
+                disabled={removing}
+                onClick={handleRemove}
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-danger-ink/30 bg-danger-bg/40 text-[13px] font-medium text-danger-ink hover:bg-danger-bg/70 disabled:opacity-50"
+              >
+                <Trash2 size={13} />
+                <span>{removing ? "Removing..." : "Remove"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={removing}
+                onClick={() => onEdit(ev)}
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-line text-[13px] font-medium text-ink hover:bg-surface-2 disabled:opacity-50"
+              >
+                <Pencil size={13} />
+                <span>Edit</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onClose}

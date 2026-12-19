@@ -39,10 +39,51 @@ const TOOLS: Record<string, EclipseAction> = {
   add_items_to_invoice: { label: "Add warehouse stock to invoice", fill: "Add " },
   list_team_members: { label: "Team members", send: "Who is on my team?" },
   propose_team_message: { label: "Message a team member", fill: "Send a message to " },
+  get_cold_call_analytics: { label: "Cold Calls analytics", send: "Give me our Cold Calls analytics, meaningful replies, and bounced leads" },
+  inspect_cold_call_replies: { label: "Inspect Cold Calls replies", send: "Review meaningful Cold Calls replies" },
+  audit_cold_call_bounces: { label: "Audit Cold Calls bounces", send: "Audit Cold Calls bounces and delivery blocks" },
+  find_cold_call_leads: { label: "Find Cold Calls leads", fill: "Find leads for " },
+  enrich_cold_call_leads: { label: "Enrich Cold Calls leads", send: "Enrich my No Email cold call leads with verified work emails" },
 };
 
 const MAX_ACTIONS = 8;
 const MAX_COMMAND_LENGTH = 60;
+const COMMAND_LEAD_WORDS = new Set([
+  "ask",
+  "assess",
+  "check",
+  "find",
+  "show",
+  "list",
+  "schedule",
+  "add",
+  "create",
+  "draft",
+  "scan",
+  "search",
+  "prepare",
+  "audit",
+  "inspect",
+  "enrich",
+  "recommend",
+  "match",
+  "open",
+  "send",
+  "message",
+  "update",
+  "review",
+  "what",
+  "who",
+  "where",
+  "how",
+  "when",
+  "which",
+  "why",
+  "is",
+  "are",
+  "do",
+  "can",
+]);
 
 /** What a backticked span is: a command (with its button), or just words to print plainly. */
 export function eclipseCommand(raw: string): EclipseAction | null {
@@ -57,10 +98,12 @@ export function eclipseCommand(raw: string): EclipseAction | null {
     if (!/^[A-Za-z][A-Za-z '&-]*:?$/.test(start)) return null;
     return { label: start.replace(/:$/, ""), fill: `${start} ` };
   }
-  // A plain phrase of two or more words, or one word of letters only. A model id, a file
-  // name, a table name or a snippet of code is not a command.
+  // A plain phrase of two or more words starting with a clear command/question lead word.
+  // Single words, arbitrary nouns, event titles, ids, or code snippets stay plain inline text.
   if (!/^[A-Za-z][A-Za-z0-9 ,'&?!-]*$/.test(v)) return null;
-  if (!v.includes(" ") && !/^[A-Za-z]+$/.test(v)) return null;
+  if (!v.includes(" ")) return null;
+  const firstWord = v.split(" ")[0].toLowerCase();
+  if (!COMMAND_LEAD_WORDS.has(firstWord)) return null;
   return { label: v.replace(/[?!]+$/, ""), send: v };
 }
 
@@ -118,11 +161,12 @@ export function formatEclipse(reply: string): { blocks: EclipseBlock[]; actions:
   };
   for (const rawLine of (reply ?? "").replace(/\r\n?/g, "\n").split("\n")) {
     const line = rawLine.trim();
-    if (!line || /^([-*_])\1{2,}$/.test(line) || (/^\|?[\s:-]+\|[\s|:-]*$/.test(line) && line.includes("-"))) {
+    if (!line || /^```[a-zA-Z0-9_-]*\s*$/.test(line) || /^([-*_])\1{2,}$/.test(line) || (/^\|?[\s:-]+\|[\s|:-]*$/.test(line) && line.includes("-"))) {
       flush();
       continue;
     }
-    if (line.includes(" | ") || (line.startsWith("|") && line.endsWith("|") && line.split("|").length >= 4)) {
+    const pipeCount = (line.match(/\|/g) || []).length;
+    if ((line.includes(" | ") && pipeCount >= 2) || (line.startsWith("|") && line.endsWith("|") && line.split("|").length >= 4)) {
       const cells = line.replace(/^\|+|\|+$/g, "").split("|").map((s) => s.trim()).filter(Boolean);
       if (cells.length >= 2) {
         flush();

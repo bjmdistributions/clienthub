@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronLeft, FileDown, Plus, RefreshCw } from "lucide-react";
+import { ArrowUp, ChevronLeft, FileDown, Plus, RefreshCw, X } from "lucide-react";
 import {
   agentApi,
   type AgentMessage,
@@ -38,6 +38,9 @@ export function EclipseChatPane({
 }: EclipseChatPaneProps) {
   const [pulse, setPulse] = useState<AgentPulse | null>(null);
   const [transientMood, setTransientMood] = useState<CompanionMood | null>(null);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stagePetting, setStagePetting] = useState(false);
+  const flashTimerRef = useRef<number | undefined>(undefined);
   const [threads, setThreads] = useState<AgentThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -51,10 +54,26 @@ export function EclipseChatPane({
 
   const flashMood = useCallback((m: CompanionMood, ms = 2200) => {
     setTransientMood(m);
-    window.setTimeout(() => {
+    if (flashTimerRef.current !== undefined) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = undefined;
       setTransientMood((prev) => (prev === m ? null : prev));
     }, ms);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== undefined) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerDance = useCallback(() => {
+    flashMood("dance", 4200);
+  }, [flashMood]);
 
   const refreshPulse = useCallback(async () => {
     try {
@@ -148,6 +167,12 @@ export function EclipseChatPane({
       } else {
         flashMood("speaking", 2000);
       }
+      if (
+        res.tool_traces?.some((t) => t.tool === "schedule_calendar_date") ||
+        res.proposals?.some((p) => p.action_kind === "schedule_calendar_date")
+      ) {
+        window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
+      }
       loadThreadsList();
       refreshPulse();
     } catch (e) {
@@ -182,6 +207,9 @@ export function EclipseChatPane({
       );
       if (approve) {
         flashMood("celebrate", 2600);
+        if (proposal.action_kind === "schedule_calendar_date") {
+          window.dispatchEvent(new CustomEvent("eclipse-calendar-updated"));
+        }
         if (proposal.action_kind === "send_team_message") {
           const to = typeof proposal.payload?.recipient_name === "string"
             ? proposal.payload.recipient_name
@@ -255,8 +283,8 @@ export function EclipseChatPane({
   return (
     <div className="chat flex flex-col h-full min-h-0">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line bg-surface flex-shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-line bg-surface flex-shrink-0">
+        <div className="flex items-center gap-2.5 flex-1 basis-40 min-w-0">
           {!wide && onBack && (
             <button
               type="button"
@@ -266,9 +294,42 @@ export function EclipseChatPane({
               <ChevronLeft size={14} /> Chat
             </button>
           )}
-          <CompanionAvatar mood={activeMood} size={40} interactive={false} />
+          <button
+            type="button"
+            onClick={() => {
+              setStageOpen((v) => {
+                if (v) setStagePetting(false);
+                return !v;
+              });
+            }}
+            title={stageOpen ? "Hide Eclipse stage" : "Tap to see & pet Eclipse"}
+            aria-label={stageOpen ? "Hide Eclipse stage" : "Tap to see & pet Eclipse"}
+            className={`rounded-full p-0.5 transition-all cursor-pointer flex-shrink-0 focus:outline-none focus:ring-2 focus:ring-accent/50 ${
+              stageOpen ? "ring-2 ring-accent/60 bg-accent/5" : "hover:ring-2 hover:ring-line-3"
+            }`}
+          >
+            <CompanionAvatar mood={activeMood} size={40} interactive={false} />
+          </button>
           <div className="min-w-0">
-            <div className="text-[16px] font-semibold text-ink truncate">Eclipse</div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="text-[16px] font-semibold text-ink truncate">Eclipse</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageOpen((v) => {
+                    if (v) setStagePetting(false);
+                    return !v;
+                  });
+                }}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors ${
+                  stageOpen
+                    ? "border-accent bg-accent/10 text-ink"
+                    : "border-line bg-surface-2 text-muted hover:text-ink"
+                }`}
+              >
+                {stageOpen ? "Hide" : "See Eclipse"}
+              </button>
+            </div>
             <div className="text-[13px] text-muted truncate">
               {pulse?.status_label || "Ask about your business, or have it message your team"}
             </div>
@@ -301,6 +362,52 @@ export function EclipseChatPane({
           </button>
         </div>
       </div>
+
+      {stageOpen && (
+        <div className="px-4 py-3 border-b border-line bg-side/50 flex flex-col items-center gap-2 flex-shrink-0">
+          <div className="w-full flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted">
+              Eclipse Stage
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setStageOpen(false);
+                setStagePetting(false);
+              }}
+              title="Close stage"
+              aria-label="Close Eclipse stage"
+              className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[11px] font-medium text-muted hover:text-ink hover:bg-surface-2 transition-colors"
+            >
+              <X size={12} />
+              <span>Close</span>
+            </button>
+          </div>
+          <CompanionAvatar
+            mood={activeMood}
+            size={116}
+            interactive={false}
+            pettable
+            gaze
+            onPetChange={setStagePetting}
+            onDance={triggerDance}
+          />
+          <div className="text-[12px] text-muted text-center">
+            {activeMood === "dance"
+              ? "Eclipse is dancing! Keep petting to keep the groove going."
+              : stagePetting
+                ? "He likes that... keep petting!"
+                : "Pet or rub Eclipse to make him dance."}
+          </div>
+          <button
+            type="button"
+            onClick={triggerDance}
+            className="px-3 h-7 rounded-full border border-line bg-surface hover:bg-surface-2 text-[12px] font-medium text-ink transition-colors"
+          >
+            Pet
+          </button>
+        </div>
+      )}
 
       {/* Messages */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-4 min-h-0">
