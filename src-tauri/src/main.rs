@@ -1547,6 +1547,9 @@ fn main() {
             // Logistics (R-400)
             freight::logistics_request,
             brief_mail::brief_request,
+            inbox_push::smart_inbox_request,
+            inbox_push::smart_inbox_desktop_sync,
+            inbox_push::smart_inbox_desktop_send,
             outreach::outreach_request,
             outreach::outreach_export,
             payout_ledger::payouts_request,

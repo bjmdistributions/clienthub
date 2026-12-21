@@ -8,10 +8,11 @@ describe("sections", () => {
   it("places every screen in exactly one section", () => {
     const ids = ALL_TABS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(40);
+    expect(ids.length).toBe(41);
   });
 
   it("maps the screens the way the mockups group them", () => {
+    expect(sectionOfTab("inbox")?.id).toBe("inbox");
     expect(sectionOfTab("calendar")?.id).toBe("calendar");
     expect(sectionOfTab("dealflow")?.id).toBe("deals");
     expect(sectionOfTab("purchaseorder")?.id).toBe("deals");
@@ -39,6 +40,7 @@ describe("sections", () => {
 
   it("draws the shell header only for sections that group several screens", () => {
     expect(shellDrawsHeader("dashboard")).toBe(false);
+    expect(shellDrawsHeader("inbox")).toBe(false);
     expect(shellDrawsHeader("logistics")).toBe(false);
     expect(shellDrawsHeader("settings")).toBe(false);
     expect(shellDrawsHeader("financials")).toBe(true);
@@ -68,7 +70,7 @@ describe("sections", () => {
 
   it("orders the sidebar as chosen, drops ids it does not know and appends the rest in default order", () => {
     const got = layoutSections({ sections: ["money", "gone", "deals"], hidden: [], tabs: {} }).map((s) => s.id);
-    expect(got).toEqual(["money", "deals", "home", "calendar", "invoices", "clients", "inventory", "logistics", "insights", "more", "settings", "members"]);
+    expect(got).toEqual(["money", "deals", "home", "inbox", "calendar", "invoices", "clients", "inventory", "logistics", "insights", "more", "settings", "members"]);
   });
 
   it("orders a section's screens as chosen and appends the ones not listed", () => {
@@ -140,7 +142,7 @@ describe("sections", () => {
   it("moves sections above More, renames them and only removes your own", () => {
     let l = addSection(EMPTY, "mine", "Suppliers");
     l = moveSection(l, "mine", 1);
-    expect(layoutSections(l).map((s) => s.id).slice(0, 3)).toEqual(["home", "mine", "calendar"]);
+    expect(layoutSections(l).map((s) => s.id).slice(0, 4)).toEqual(["home", "mine", "inbox", "calendar"]);
     expect(moveSection(l, "more", 0)).toBe(l);
     expect(moveSection(l, "mine", 1)).toBe(l);
 

@@ -1,6 +1,6 @@
 import {
   Boxes, Briefcase, Building2, Calendar, ChartColumn, ClipboardList, DollarSign, Ellipsis, Factory, FileText, Folder,
-  Handshake, House, Mail, MapPin, Megaphone, MessagesSquare, Package, Phone, Receipt, Repeat, ShoppingCart, SlidersHorizontal, Star,
+  Handshake, House, Inbox, Mail, MapPin, Megaphone, MessagesSquare, Package, Phone, Receipt, Repeat, ShoppingCart, SlidersHorizontal, Star,
   Store, Tag, Truck, Users, Warehouse, Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -9,6 +9,7 @@ import type { SectionDef, SectionId } from "./sections";
 /** The icon of each built-in sidebar section. Plain lucide, 16px, never inside a tile. */
 export const SECTION_ICONS: Record<SectionId, LucideIcon> = {
   home: House,
+  inbox: Inbox,
   calendar: Calendar,
   invoices: FileText,
   deals: Repeat,

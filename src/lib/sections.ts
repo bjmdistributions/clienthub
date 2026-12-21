@@ -7,7 +7,7 @@
 // tab bar and no shell header; the screen draws its own PageHeader.
 
 export type TabId =
-  | "dashboard" | "calendar" | "clients" | "tiers" | "completed" | "dealflow" | "suppliers" | "coldcalls" | "inventory"
+  | "dashboard" | "inbox" | "calendar" | "clients" | "tiers" | "completed" | "dealflow" | "suppliers" | "coldcalls" | "inventory"
   | "draftdeals" | "warehouse" | "renewals" | "lotengine" | "showpacking" | "manifest" | "invoices"
   | "quotes" | "releaseletter" | "clientreceipt" | "purchaseorder" | "newsletter" | "analytics"
   | "brief" | "automation" | "globe" | "notes" | "documents" | "approvals" | "portals" | "checkup"
@@ -15,7 +15,7 @@ export type TabId =
   | "settings" | "members";
 
 // R-648: Purchases is no longer a section. Every purchase order is a load in Warehouse > Loads; a saved layout naming it drops it.
-export type SectionId = "home" | "calendar" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings" | "members";
+export type SectionId = "home" | "inbox" | "calendar" | "invoices" | "deals" | "clients" | "inventory" | "logistics" | "money" | "insights" | "more" | "settings" | "members";
 
 export interface TabDef { id: TabId; label: string }
 export interface SectionDef {
@@ -30,6 +30,7 @@ export interface SectionDef {
 
 export const SECTIONS: SectionDef[] = [
   { id: "home", label: "Home", tabs: [{ id: "dashboard", label: "Home" }] },
+  { id: "inbox", label: "Inbox", tabs: [{ id: "inbox", label: "Inbox" }] },
   { id: "calendar", label: "Calendar", tabs: [{ id: "calendar", label: "Calendar" }] },
   // R-605: Invoices is its own sidebar item again, right above Deals (Jack: "put the invoice back above deals").
   { id: "invoices", label: "Invoices", tabs: [{ id: "invoices", label: "Invoices" }] },
@@ -112,7 +113,7 @@ export function landingTab(section: SectionDef, visible: (id: TabId) => boolean,
 /** The screens that draw their own PageHeader when they are alone in their section. Every other screen
  *  fills the shell's action slot (<PageActions>), so the shell draws its title and slot even when the
  *  screen is alone (Invoices, R-605, or any screen you put in a section of its own, R-684). */
-const SELF_HEADED: string[] = ["dashboard", "logistics", "settings"];
+const SELF_HEADED: string[] = ["dashboard", "inbox", "logistics", "settings"];
 
 /** Whether the shell draws its own header (section title, action slot and tab bar) for a screen, in the
  *  section it sits in (the default map unless the layout's section is passed). A section that groups

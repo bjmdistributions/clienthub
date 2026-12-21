@@ -92,8 +92,10 @@ const SettingsView  = lazy(() => import("./components/SettingsView"));
 const MembersPanel  = lazy(() => import("./components/MembersPanel"));
 const DashboardView = lazy(() => import("./components/DashboardView"));
 // R-449: Bills draws its Spending and True profit charts with recharts, so it stays out of the entry chunk.
-const BillsView     = lazy(() => import("./components/BillsView"));
-const CalendarView  = lazy(() => import("./components/CalendarView"));
+const BillsView      = lazy(() => import("./components/BillsView"));
+const CalendarView   = lazy(() => import("./components/CalendarView"));
+const SmartInboxView = lazy(() => import("./components/SmartInboxView"));
+import { smartInbox } from "./lib/smartInbox";
 
 // Shown while a lazy chunk is read off local disk. It repeats the overlay the
 // globe draws over its own dark ground while it initialises, in the same place,
@@ -562,6 +564,17 @@ export default function App() {
   // R-449: overdue bills, for the Bills row's count. Same people who can open the screen.
   const [billsOverdue, setBillsOverdue] = useState(0);
   const billsAllowed = !!me && !logisticsOnly && (isAdmin(me) || can(me, "financials:view"));
+  const [smartInboxCount, setSmartInboxCount] = useState(0);
+  useEffect(() => {
+    if (!me?.id) { setSmartInboxCount(0); return; }
+    let live = true;
+    const pull = () => {
+      smartInbox.bootstrap().then((b) => { if (live) setSmartInboxCount(b.folders.needs_reply || 0); }).catch(() => {});
+    };
+    pull();
+    const timer = window.setInterval(pull, 120_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [me?.id]);
   // Sign out is two-step: the first click arms it, the second one goes. It sits in
   // the footer next to the collapse control, one stray click from a row you press all
   // day, and a mis-click drops every unsynced local edit behind a re-auth.
@@ -922,7 +935,8 @@ export default function App() {
   const visible = (id: Tab): boolean =>
     // R-400: a Logistics-only account sees its own screen and Settings (appearance and
     // profile only, see SettingsView). Everyone else sees Logistics when they may see deals.
-    logisticsOnly ? (isLogisticsOnlyTab(id) || id === "settings" || id === "members")
+    logisticsOnly ? (isLogisticsOnlyTab(id) || id === "inbox" || id === "settings" || id === "members")
+    : id === "inbox" ? !!me
     : id === "logistics" || id === "bols" ? canViewLogistics(me) // R-459: our own BOLs ride the same switch as the loads
     : id === "platform" ? (superadmin || localSuper)
     : id === "datasafety" ? (superadmin || localSuper) // secret integrity console
@@ -984,6 +998,7 @@ export default function App() {
   /** The number a screen carries (unread, overdue, drafts), or null. Gated like the screen itself. */
   const tabCount = (id: Tab): { n: number; tone: CountTone } | null => {
     if (!visible(id)) return null;
+    if (id === "inbox") return smartInboxCount > 0 ? { n: smartInboxCount, tone: "calm" } : null;
     if (id === "approvals") return apTotal > 0 ? { n: apTotal, tone: bellUrgent ? "urgent" : "calm" } : null;
     if (id === "newsletter") return draftCount > 0 ? { n: draftCount, tone: "draft" } : null;
     if (id === "bills") return billsOverdue > 0 ? { n: billsOverdue, tone: "urgent" } : null;
@@ -1155,6 +1170,7 @@ export default function App() {
       // already on screen, so only the content area swaps, and any screen made lazy later is covered too.
       <Suspense fallback={paneFallback}>
         {t === "dashboard"  && <DashboardView onNavigate={(to) => setTab(to, true)} me={me} />}
+        {t === "inbox"      && <SmartInboxView me={me} onCountChange={setSmartInboxCount} />}
         {t === "calendar"   && <CalendarView me={me} />}
         {t === "notes"      && <NotesView me={me?.display_name || ""} isAdmin={isAdmin(me)} />}
         {t === "approvals"  && <ApprovalsView me={me} notices={notices} />}
