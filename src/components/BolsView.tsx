@@ -110,7 +110,7 @@ function PartyFields({ title, value, onChange, canNames, canAddresses, withConta
           <input className={inp} value={value.name} onChange={(e) => set("name", e.target.value)} placeholder={canNames ? "" : "Hidden by your permissions"} />
         </Field>
         <Field label="Address" wide>
-          <AddressInput className={inp} value={value.address} onChange={(v) => set("address", v)} suggest={canNames && canAddresses} placeholder={canAddresses ? "Street, city, state ZIP" : "Hidden by your permissions"} />
+          <AddressInput className={inp} value={value.address} onChange={(v) => set("address", v)} suggest={canNames && canAddresses} remoteSuggest={canAddresses} hintName={value.name} placeholder={canAddresses ? "Street, city, state ZIP" : "Hidden by your permissions"} />
         </Field>
         {withContact && (
           <>

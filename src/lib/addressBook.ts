@@ -3,10 +3,11 @@ import { addressParts } from "./fullAddress";
 import { resolveState } from "./location";
 import { capitalIfLower, tidyAddress } from "./tidy";
 
-// R-703: the places Ecliptr already knows, offered under every address box as it is typed in. Nothing is looked up
-// outside the app (Jack: "Ecliptr only"): a new address is typed in full once, tidied, and offered from then on.
+// R-703 + live US street-address autocomplete: combines the places Ecliptr already knows (buyers,
+// suppliers, carriers, earlier loads, your own address) with live server-backed US street lookup
+// (/api/logistics/address-suggest, Pelias primary with Photon fallback).
 
-/** One place to offer: who it is, its address on one line, and where Ecliptr has it from ("Buyer", "Load L-1042"). */
+/** One place to offer: who it is, its address on one line, and where Ecliptr has it from ("Buyer", "Load L-1042", "US address"). */
 export interface KnownPlace { name: string; address: string; from: string }
 
 type ClientLike = { name: string; company?: string | null; street_address?: string | null; city?: string | null; state?: string | null; zip_code?: string | null };
@@ -39,10 +40,22 @@ export function buildBook(src: { own?: Named | null; clients?: ClientLike[]; sup
   return out;
 }
 
+/** Separate glued pastes like `10BSalisbury` -> `10B Salisbury` before word matching. */
+export function normalizeTypedQuery(typed: string): string {
+  return (typed || "")
+    .replace(/(\d+[A-Z])([A-Z][a-z]{2,})/g, "$1 $2")
+    .replace(/(\d)([A-Z][a-z]{2,})/g, "$1 $2")
+    .replace(/[,\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const addrKey = (address: string) => tidyAddress(address).toLowerCase().replace(/[^a-z0-9]/g, "");
+
 /** The places whose name or address holds every word typed, best first (a name or street that starts with what was
  *  typed comes first). Nothing under two characters, and never the address already in the box. */
 export function matchPlaces(book: KnownPlace[], typed: string, limit = 6): KnownPlace[] {
-  const q = typed.toLowerCase().replace(/[,\r\n]+/g, " ").trim();
+  const q = normalizeTypedQuery(typed).toLowerCase();
   if (q.length < 2) return [];
   const words = q.split(/\s+/);
   const same = tidyAddress(typed).toLowerCase();
@@ -53,6 +66,44 @@ export function matchPlaces(book: KnownPlace[], typed: string, limit = 6): Known
     .sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
     .slice(0, limit)
     .map((x) => x.p);
+}
+
+/** Places to show immediately when focusing an empty (or 1-char) address box. If a companion
+ *  company name (`hintName`, e.g. "BJM") is already typed, matching saved places are promoted first. */
+export function focusPlaces(book: KnownPlace[], hintName?: string, limit = 6): KnownPlace[] {
+  if (!book.length) return [];
+  const hint = normalizeTypedQuery(hintName ?? "").toLowerCase();
+  if (hint.length >= 2) {
+    const words = hint.split(/\s+/);
+    const byHint = book.filter((p) => {
+      const hay = `${p.name} ${p.address}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    });
+    if (byHint.length) {
+      const seen = new Set(byHint.map((p) => addrKey(p.address)));
+      const rest = book.filter((p) => !seen.has(addrKey(p.address)));
+      return [...byHint, ...rest].slice(0, limit);
+    }
+  }
+  return book.slice(0, limit);
+}
+
+/** Combine Ecliptr's saved places (first) with live US street-address suggestions, deduplicated by
+ *  normalized address and never echoing the exact address already in the box. */
+export function mergeSuggestions(local: KnownPlace[], remote: KnownPlace[], typed: string, limit = 8): KnownPlace[] {
+  const sameKey = typed.trim() ? addrKey(typed) : "";
+  const seen = new Set<string>();
+  const out: KnownPlace[] = [];
+  for (const list of [local, remote]) {
+    for (const p of list) {
+      const k = addrKey(p.address);
+      if (!k || k === sameKey || seen.has(k)) continue;
+      seen.add(k);
+      out.push(p);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
 }
 
 /** A buyer's street box when it is left: a whole address pasted into it is spread over the four boxes, else the
@@ -80,4 +131,27 @@ export function loadAddressBook(): Promise<KnownPlace[]> {
   ]).then(([own, clients, suppliers, carriers, loads]) => buildBook({ own, clients, suppliers, carriers, loads }));
   cache = { at: Date.now(), book };
   return book;
+}
+
+const remoteCache = new Map<string, { at: number; items: KnownPlace[] }>();
+
+/** Ask the server for live US street-address suggestions (Pelias with Photon fallback).
+ *  Returns `[]` offline or on error so typing never stalls. */
+export async function searchExternalAddresses(typed: string, limit = 6): Promise<KnownPlace[]> {
+  const q = normalizeTypedQuery(typed);
+  if (q.length < 3) return [];
+  const key = `${limit}|${q.toLowerCase()}`;
+  const hit = remoteCache.get(key);
+  if (hit && Date.now() - hit.at < 120_000) return hit.items;
+  try {
+    const res = await api.logistics.addressSuggest(q, limit);
+    const items: KnownPlace[] = (res?.suggestions ?? [])
+      .map((s) => ({ name: (s.name || "").trim(), address: tidyAddress(s.address || ""), from: "US address" }))
+      .filter((s) => !!s.address);
+    if (remoteCache.size > 100) remoteCache.clear();
+    remoteCache.set(key, { at: Date.now(), items });
+    return items;
+  } catch {
+    return [];
+  }
 }

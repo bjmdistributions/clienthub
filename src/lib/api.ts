@@ -4542,7 +4542,7 @@ export interface FreightPrefill {
 }
 /** R-651: one place Send to logistics offers to fill in, and what came with it the last time it was used. */
 export interface FreightPlace {
-  source: "deal" | "load";
+  source: "deal" | "load" | "own";
   load_number: string;
   day: string;
   name: string;
@@ -4553,6 +4553,16 @@ export interface FreightPlace {
   notes: string;
   equipment: string;
   accessorials: string;
+}
+/** Live US street-address autocomplete suggestion from /api/logistics/address-suggest. */
+export interface RemoteAddressSuggestion {
+  address: string;
+  street: string;
+  city: string;
+  state: string;
+  zip: string;
+  name: string;
+  source: string;
 }
 /** R-651: a deal's Send to logistics form saved before it is sent. `body` is the form as typed. */
 export interface FreightDraft {
@@ -5470,6 +5480,12 @@ export const api = {
     },
     /** R-459: find a load, a BOL or a carrier by number or name. At most eight of each. */
     search: (q: string) => logisticsRequest<LogisticsSearchResults>("GET", `/api/logistics/search?q=${queryText(q)}`),
+    /** Live US street-address autocomplete (Pelias primary with Photon fallback). */
+    addressSuggest: (q: string, limit = 6) =>
+      logisticsRequest<{ suggestions: RemoteAddressSuggestion[] }>(
+        "GET",
+        `/api/logistics/address-suggest?q=${queryText(q)}&limit=${limit}`,
+      ),
     /** R-415: who fills in the freight. Anyone the Logistics routes let in reads it; saving is an admin's. */
     /** R-538: the person's own choices for the Logistics screens (24-hour time), kept on the server. */
     me: {

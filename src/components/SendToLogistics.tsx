@@ -200,6 +200,7 @@ const FILL_WORDS: Record<Kind, { pickup: string; delivery: string; pickupOn: str
 /** `onRecord` ("On the deal"), or the load it came from and its day. */
 function sourceWord(p: FreightPlace, onRecord: string): string {
   if (p.source === "deal") return p.load_number ? `${onRecord}, last used on ${p.load_number}` : onRecord;
+  if (p.source === "own") return p.load_number ? `Your address, last used on ${p.load_number}` : "Your address";
   return [p.load_number, fmtDayLabel(p.day)].filter(Boolean).join(", ");
 }
 
@@ -621,6 +622,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                         <Field label="Address" need={required("pickup_address") && !form.pickup_address.trim()} bad={bad("pickup_address")} wide
                           under={addressNote(form.pickup_address) ? <div className="text-[12px] text-muted mt-1">{addressNote(form.pickup_address)}</div> : null}>
                           <AddressInput multiline className={`${cls("pickup_address")} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label="Pickup address" value={form.pickup_address}
+                            hintName={form.pickup_name}
                             onChange={(v) => set({ pickup_address: v })}
                             onPick={(p) => setForm((f) => ({ ...f, pickup_address: p.address, pickup_name: f.pickup_name.trim() ? f.pickup_name : p.name }))} />
                         </Field>
@@ -657,6 +659,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                             <Field label="Address" need={!!s.name.trim() && !s.address.trim()} bad={bad(`stop:${i}`)} wide
                               under={addressNote(s.address) ? <div className="text-[12px] text-muted mt-1">{addressNote(s.address)}</div> : null}>
                               <AddressInput multiline className={`${cls(`stop:${i}`)} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label={`Pickup ${i + 2} address`} value={s.address}
+                                hintName={s.name}
                                 onChange={(v) => setStop(i, { address: v })}
                                 onPick={(p) => setStop(i, { address: p.address, ...(s.name.trim() ? {} : { name: p.name }) })} />
                             </Field>
@@ -687,6 +690,7 @@ export default function SendToLogistics({ flow, buy, live = 0, billed = null, mo
                         <Field label="Address" need={required("delivery_address") && !form.delivery_address.trim()} bad={bad("delivery_address")} wide
                           under={addressNote(form.delivery_address) ? <div className="text-[12px] text-muted mt-1">{addressNote(form.delivery_address)}</div> : null}>
                           <AddressInput multiline className={`${cls("delivery_address")} h-auto py-2`} placeholder={ADDRESS_HINT} aria-label="Delivery address" value={form.delivery_address}
+                            hintName={form.delivery_name}
                             onChange={(v) => set({ delivery_address: v })}
                             onPick={(p) => setForm((f) => ({ ...f, delivery_address: p.address, delivery_name: f.delivery_name.trim() ? f.delivery_name : p.name }))} />
                         </Field>

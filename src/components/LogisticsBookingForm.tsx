@@ -1124,7 +1124,9 @@ export default function LogisticsBookingForm({
     <Field label={label} hint={opts?.hint} wide={opts?.wide}>
       {k.endsWith("_address") ? (
         <AddressInput multiline className={`${inp} h-auto py-2`} value={draft[k]} placeholder={opts?.placeholder}
-          suggest={booking.can_see_names && booking.can_see_addresses} onChange={(v) => set(k, v)} />
+          suggest={booking.can_see_names && booking.can_see_addresses} remoteSuggest={booking.can_see_addresses}
+          hintName={k === "pickup_address" ? draft.pickup_name : k === "delivery_address" ? draft.delivery_name : undefined}
+          onChange={(v) => set(k, v)} />
       ) : opts?.type === "time" && mil ? (
         <TimeBox key={k} className={inp} value={draft[k]} initial={badTimes.current.get(k)} onValue={(v) => set(k, v)} onBad={markBad(k)} />
       ) : (
@@ -1166,7 +1168,8 @@ export default function LogisticsBookingForm({
     <Field label={label} wide={wide} hint={k === "address" ? addressNote(draft.stops[i].address) : undefined}>
       {k === "address" ? (
         <AddressInput multiline className={`${inp} h-auto py-2`} value={String(draft.stops[i][k] ?? "")} placeholder={ADDRESS_HINT}
-          suggest={booking.can_see_names && booking.can_see_addresses} onChange={(v) => setStop(i, k, v)} />
+          suggest={booking.can_see_names && booking.can_see_addresses} remoteSuggest={booking.can_see_addresses}
+          hintName={draft.stops[i].name} onChange={(v) => setStop(i, k, v)} />
       ) : (
         <input className={inp} value={String(draft.stops[i][k] ?? "")} onChange={(e) => setStop(i, k, e.target.value)}
           onFocus={k === "window" ? windowFocus : undefined}

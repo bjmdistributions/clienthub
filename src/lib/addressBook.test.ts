@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildBook, joinAddress, matchPlaces, splitStreet, tidyState } from "./addressBook";
+import { buildBook, focusPlaces, joinAddress, matchPlaces, mergeSuggestions, normalizeTypedQuery, splitStreet, tidyState } from "./addressBook";
 
-// R-703. Every value here is invented.
+// R-703 + live address autocomplete. Every value here is invented.
 describe("addressBook", () => {
   const book = buildBook({
     own: { name: "Harbor Pallet Co", address: "9 depot rd, reno nv 89501" },
@@ -30,6 +30,27 @@ describe("addressBook", () => {
     expect(matchPlaces(book, "nowhere")).toEqual([]);
     // The address already in the box is not offered back.
     expect(matchPlaces(book, "12 quay rd elko nv 89801")).toEqual([]);
+  });
+
+  it("splits glued pastes like 10BSalisbury and promotes company hint matches on focus", () => {
+    expect(normalizeTypedQuery("2205 Northwood Dr Unit 10BSalisbury, MD, 21801")).toBe("2205 Northwood Dr Unit 10B Salisbury MD 21801");
+    expect(focusPlaces(book, "Vale")[0].name).toBe("Vale Goods");
+    expect(focusPlaces(book, "")[0].name).toBe("Harbor Pallet Co");
+  });
+
+  it("merges saved Ecliptr places ahead of live US street suggestions without duplicates", () => {
+    const merged = mergeSuggestions(
+      [{ name: "Harbor Pallet Co", address: "9 Depot Rd, Reno, NV 89501", from: "Your address" }],
+      [
+        { name: "", address: "9 Depot Rd, Reno, NV 89501", from: "US address" },
+        { name: "", address: "9 Depot Ave, Reno, NV 89501", from: "US address" },
+      ],
+      "9 Depot",
+    );
+    expect(merged).toEqual([
+      { name: "Harbor Pallet Co", address: "9 Depot Rd, Reno, NV 89501", from: "Your address" },
+      { name: "", address: "9 Depot Ave, Reno, NV 89501", from: "US address" },
+    ]);
   });
 
   it("joins and splits a buyer's four boxes", () => {
