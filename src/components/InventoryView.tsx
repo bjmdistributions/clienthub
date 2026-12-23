@@ -25,6 +25,7 @@ import { toast } from "./Toast";
 import { copyText, COPY_FAILED } from "../lib/clipboard";
 import NumberInput from "./NumberInput";
 import { FromPicker, useSendFromOptions } from "./FromPicker";
+import { EclipseWhatsappLoadsButton } from "./companion/EclipseWhatsappLoadsModal";
 
 type StatusFilter = "all" | "available" | "reserved" | "sold" | "archived";
 type SortKey = "newest" | "profit" | "margin" | "value" | "stale";
@@ -600,6 +601,7 @@ export default function InventoryView() {
 
       {/* Band A: the shell draws the title, so the lot count rides as a quiet line and the buttons go in its actions slot */}
       <PageActions>
+            <EclipseWhatsappLoadsButton onApplied={load} />
             <Button onClick={() => setPasting(true)} title="Paste a supplier load message: it fills the form for you" icon={<Clipboard size={14} />}>Paste a load</Button>
             <Button onClick={() => setImporting(true)} title="Add many lots at once from a spreadsheet" icon={<FileSpreadsheet size={14} />}>Import</Button>
             <Button variant="ink" onClick={startAdd} icon={<Plus size={14} />}>Add lot</Button>

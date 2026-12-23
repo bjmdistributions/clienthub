@@ -33,6 +33,7 @@ import { toast } from "./Toast";
 import NumberInput from "./NumberInput";
 // R-225: one list, one screen — see the note at the top of LotsView.
 import LotsView from "./LotsView";
+import { EclipseMsrpCheckBox } from "./companion/EclipseMsrpCheckBox";
 import {
   AlertTriangle,
   ArrowRight,
@@ -311,7 +312,7 @@ export default function LotEngineView({ me }: { me?: Me | null }) {
           {tab === "auto" && facets && (
             <AutoLotsTab key={sheet.id} sheet={sheet} facets={facets} onChanged={refreshFacets} />
           )}
-          {tab === "retail" && <RetailTab key={sheet.id} sheetId={sheet.id} onChanged={refreshFacets} />}
+          {tab === "retail" && <RetailTab key={sheet.id} sheetId={sheet.id} sheetName={sheet.name} onChanged={refreshFacets} />}
           {tab === "quality" && <QualityTab sheetId={sheet.id} />}
           {tab === "barcodes" && <BarcodesTab sheetId={sheet.id} />}
           {tab === "lots" && (
@@ -1564,7 +1565,7 @@ function Stat({ label, value, accent }: { label: string; value: string; accent?:
  * It is applied where the stacks are loaded, so the pool totals, the ranking, every lot and
  * all three exports move together rather than just this screen.
  */
-function RetailTab({ sheetId, onChanged }: { sheetId: string; onChanged: () => void }) {
+function RetailTab({ sheetId, sheetName, onChanged }: { sheetId: string; sheetName?: string; onChanged: () => void }) {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<LotProduct[] | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -1620,12 +1621,29 @@ function RetailTab({ sheetId, onChanged }: { sheetId: string; onChanged: () => v
         and every figure that mentions the product moves with it: the pool, the ranking, your
         saved lots and all three exports. Clear the box to go back to the sheet's own price.
       </p>
-      <input
-        className={`${inp} max-w-[320px] mb-3`}
-        placeholder="Search a description, barcode or brand"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-      />
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+        <input
+          className={`${inp} max-w-[320px]`}
+          placeholder="Search a description, barcode or brand"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+        {rows && rows.length > 0 && (
+          <div className="w-full">
+            <EclipseMsrpCheckBox
+              targetId={sheetId}
+              targetLabel={sheetName || "Lot sheet"}
+              items={rows.map((p) => ({
+                title: p.title,
+                brand: p.brand || "",
+                upc: p.upc,
+                qty: p.units,
+                msrp: p.msrp,
+              }))}
+            />
+          </div>
+        )}
+      </div>
 
       {!rows && <div className="h-32 rounded-xl bg-surface-2 animate-pulse" />}
       {rows && rows.length === 0 && (

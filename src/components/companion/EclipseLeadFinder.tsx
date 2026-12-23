@@ -15,6 +15,7 @@ import {
   type LeadSearchReport,
 } from "../../lib/agentApi";
 import { toast } from "../Toast";
+import { EclipseDeepVerifyButton } from "./EclipseDeepVerifyButton";
 
 const PRESETS: { label: string; query: string; list: string }[] = [
   {
@@ -474,6 +475,10 @@ export function EclipseLeadFinder({
                 </>
               )}
             </button>
+            <EclipseDeepVerifyButton
+              mode={enrichMode === "bounced" ? "bounced" : "noemail"}
+              limit={enrichLimit}
+            />
           </div>
 
           {enrichReport && (

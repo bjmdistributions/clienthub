@@ -7,6 +7,7 @@ import { toast } from "./Toast";
 import { Check, ChevronLeft, Upload } from "lucide-react";
 import { Button, Kpi, PageActions, Tabs } from "./ui";
 import { colLetter, fromRoles, headingRow, num, Pick, Picks, PICKS, read, setPick, signature, toRoles } from "../lib/manifestGrid";
+import { EclipseMsrpCheckBox } from "./companion/EclipseMsrpCheckBox";
 
 /**
  * Manifest analyzer, R-653. Drop a manifest and it opens as the spreadsheet it is. Jack clicks the
@@ -287,6 +288,19 @@ export default function ManifestView(_: { onNavigate: (t: any) => void }) {
             <button className={`ui-opt ${mine ? "on" : ""}`} onClick={() => setMine(true)} disabled={!picked}>Just my columns</button>
           </div>
         </div>
+
+        {r.lines.some((l) => (l.each ?? 0) > 0) && (
+          <EclipseMsrpCheckBox
+            targetId={open.saved?.id ?? open.path ?? undefined}
+            targetLabel={open.title || "Manifest"}
+            items={r.lines.map((l) => ({
+              title: l.name,
+              brand: l.brand,
+              qty: l.qty ?? 1,
+              msrp: l.each ?? 0,
+            }))}
+          />
+        )}
 
         {mine ? (
           <div className="overflow-x-auto">

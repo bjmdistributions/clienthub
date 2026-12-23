@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import type { FreightBooking } from "../../lib/api";
 import type { AgentProposal } from "../../lib/agentApi";
 import { CompanionAvatar } from "./CompanionAvatar";
+import { EclipseDeepVerifyButton } from "./EclipseDeepVerifyButton";
 import { EclipseFreightRatesBox } from "./EclipseFreightRatesBox";
+import { EclipseMsrpCheckBox } from "./EclipseMsrpCheckBox";
 import { EclipseProposalCard } from "./EclipseProposalCard";
 
 describe("Eclipse NOCA companion upgrades", () => {
@@ -110,5 +112,48 @@ describe("Eclipse NOCA companion upgrades", () => {
       React.createElement(EclipseFreightRatesBox, { booking: dummyBooking }),
     );
     expect(html).toBe("");
+  });
+
+  it("renders EclipseMsrpCheckBox when candidate items exist and hides when empty", () => {
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(EclipseMsrpCheckBox, {
+        targetLabel: "Empty Manifest",
+        items: [],
+      }),
+    );
+    expect(emptyHtml).toBe("");
+
+    const filledHtml = renderToStaticMarkup(
+      React.createElement(EclipseMsrpCheckBox, {
+        targetId: "manifest-1",
+        targetLabel: "Spring Footwear",
+        items: [
+          {
+            title: "Nike Air Max 90",
+            brand: "Nike",
+            qty: 10,
+            msrp: 130,
+          },
+        ],
+      }),
+    );
+    expect(filledHtml).toContain("Eclipse: Check Real MSRPs");
+  });
+
+  it("renders EclipseDeepVerifyButton for noemail and bounced modes", () => {
+    const noEmailHtml = renderToStaticMarkup(
+      React.createElement(EclipseDeepVerifyButton, {
+        mode: "noemail",
+        limit: 25,
+      }),
+    );
+    expect(noEmailHtml).toContain("Eclipse: Deep-Verify Websites");
+
+    const bouncedHtml = renderToStaticMarkup(
+      React.createElement(EclipseDeepVerifyButton, {
+        mode: "bounced",
+      }),
+    );
+    expect(bouncedHtml).toContain("Eclipse: Deep-Verify Websites");
   });
 });

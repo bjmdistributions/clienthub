@@ -15,6 +15,7 @@ import {
   AI_CATEGORY_LABEL, ANSWERED_HOW, KIND_LABEL, OVERSEAS_CHECKS, isBouncedOrBlocked, isOverseas, OUTCOMES, OUTCOME_LABEL, REACH, REPLY_TAG, STATUSES, STATUS_LABEL, TOKENS, attemptLine, emailedLine, inReach, MAIL, mailLines, mailOf, nextLine, noEmail, rollout,
   COLD_LEAD_OPEN_KEY, outreach, rate, saidLine, sendable, type DraftEmail, type ImportAnswer, type LeadListName, type Lead, type LeadDetail, type LeadList, type LeadStatus, type MailStage, type OutreachReply, type PumpState, type Skipped,
 } from "../lib/outreach";
+import { EclipseDeepVerifyButton } from "./companion/EclipseDeepVerifyButton";
 
 // R-546 Cold calls: warehouses and would-be suppliers being cold called and emailed, kept apart from
 // clients and suppliers until Make supplier. The phone has the same screen. A cold email is never sent by
@@ -359,7 +360,7 @@ export default function ColdCallsView() {
 
           {view === "overseas" ? <OverseasList leads={overseas} onOpen={setOpenId} onAdd={() => setForm({ kind: "overseas" })} />
           : view === "replies" ? <Replies settings={data.settings} onOpenLead={setOpenId} onChanged={load} onSettings={() => setSettingsOpen(true)} />
-          : view === "bounced" ? <BouncedList leads={leads} onOpen={setOpenId} onEdit={(l) => setForm(l)} />
+          : view === "bounced" ? <BouncedList leads={leads} onOpen={setOpenId} onEdit={(l) => setForm(l)} onChanged={load} />
           : view === "map" ? <ColdCallsMap leads={leads} onOpen={setOpenId} listLabel={pickedList || "all"} />
           : view === "text" ? <TextList leads={leads} onOpen={setOpenId} onChanged={load} />
           : view === "noemail" ? <NoEmailList leads={leads} logisticsEnabled={Boolean(data.logistics_share_enabled)} onOpen={setOpenId} onChanged={load} /> : <>
@@ -827,7 +828,7 @@ function TextList({ leads, onOpen, onChanged }: { leads: Lead[]; onOpen: (id: st
 }
 
 /** Dedicated separated list of all bounced, blocked, and failed emails so dead/rejected addresses stay out of active outreach. */
-function BouncedList({ leads, onOpen, onEdit }: { leads: Lead[]; onOpen: (id: string) => void; onEdit: (l: Lead) => void }) {
+function BouncedList({ leads, onOpen, onEdit, onChanged }: { leads: Lead[]; onOpen: (id: string) => void; onEdit: (l: Lead) => void; onChanged?: () => void }) {
   const [kind, setKind] = useState<"all" | "blocked" | "bounced" | "failed">("all");
   const [q, setQ] = useState("");
   const pool = useMemo(() => leads.filter(isBouncedOrBlocked), [leads]);
@@ -873,6 +874,12 @@ function BouncedList({ leads, onOpen, onEdit }: { leads: Lead[]; onOpen: (id: st
           </button>
         )}
       </div>
+
+      {pool.length > 0 && (
+        <div className="mb-4">
+          <EclipseDeepVerifyButton mode="bounced" onApplied={onChanged} />
+        </div>
+      )}
 
       {pool.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1023,6 +1030,11 @@ function NoEmailList({ leads, logisticsEnabled, onOpen, onChanged }: { leads: Le
           )}
         </div>
       </div>
+      {pool.length > 0 && (
+        <div className="mb-4">
+          <EclipseDeepVerifyButton mode="noemail" onApplied={onChanged} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 mb-2">
         {chips.map(([k, lb, n]) => (
           <button key={k} onClick={() => { setWhich(k); setTicked(new Set()); }} className={`ui-opt ${which === k ? "on" : ""}`}>
