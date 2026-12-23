@@ -8,6 +8,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { toast } from "./Toast";
 import { FullCheck, SwapIcon } from "./ui";
+import { agentApi } from "../lib/agentApi";
+import { CompanionAvatar } from "./companion/CompanionAvatar";
 import {
   ArrowLeft, Copy, FileText, RefreshCw, X,
   FolderOpen, Plus, AlertCircle, MessageCircle, WifiOff, GripVertical,
@@ -35,6 +37,9 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
   // dragged — the OS drag needs the real file — so we gate the chips on this instead of
   // dragging raw DB paths that silently fail.
   const [mediaFiles, setMediaFiles] = useState<LotMediaFiles | null>(null);
+  const [stageOpen, setStageOpen] = useState(false);
+  const [stageRecipients, setStageRecipients] = useState("");
+  const [stageBusy, setStageBusy] = useState(false);
   const paneRef = useRef<HTMLDivElement>(null);
   const waRef = useRef(wa);
   waRef.current = wa;
@@ -189,12 +194,77 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
             <textarea value={message} onChange={(e) => setMessage(e.target.value)} spellCheck={false}
               className="w-full h-[180px] rounded-lg p-3 text-[13px] font-mono resize-none focus:outline-none focus:ring-2 focus:ring-accent/30"
               style={{ background: "var(--t-input-bg)", border: "1px solid var(--t-input-border)", color: "var(--t-tx1)" }} />
-            <button onClick={() => copy(message)}
-              className={`flex items-center gap-1.5 mt-2 text-[12px] font-medium px-3 h-8 rounded-md transition-colors ${copied ? "text-success-ink" : "text-on-accent bg-accent hover:bg-accent-hover"}`}
-              style={copied ? { background: "var(--t-s3)" } : undefined}>
-              <SwapIcon active={copied} idle={<Copy size={13} />} size={13} />
-              {copied ? "Copied to clipboard" : "Copy message"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              <button onClick={() => copy(message)}
+                className={`flex items-center gap-1.5 text-[12px] font-medium px-3 h-8 rounded-md transition-colors ${copied ? "text-success-ink" : "text-on-accent bg-accent hover:bg-accent-hover"}`}
+                style={copied ? { background: "var(--t-s3)" } : undefined}>
+                <SwapIcon active={copied} idle={<Copy size={13} />} size={13} />
+                {copied ? "Copied to clipboard" : "Copy message"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStageOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 h-8 rounded-md border border-line bg-surface-2 hover:bg-surface-3 text-ink transition-colors whitespace-nowrap"
+              >
+                <CompanionAvatar mood={stageBusy ? "working" : "idle"} size={18} interactive={false} />
+                <span>Eclipse: Stage in WhatsApp</span>
+              </button>
+            </div>
+            {stageOpen && (
+              <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5 space-y-2">
+                <input
+                  value={stageRecipients}
+                  onChange={(e) => setStageRecipients(e.target.value)}
+                  placeholder="Recipients or VIP groups (comma-separated)"
+                  aria-label="WhatsApp recipients or VIP groups"
+                  className="w-full rounded-md border border-line bg-surface px-2.5 h-8 text-[12px] text-ink placeholder:text-muted focus:outline-none focus:border-accent"
+                />
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={stageBusy}
+                    onClick={() => setStageOpen(false)}
+                    className="px-2.5 h-7 rounded-md text-[12px] text-muted hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stageBusy}
+                    onClick={async () => {
+                      setStageBusy(true);
+                      try {
+                        const recipients = stageRecipients
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        await agentApi.startTask({
+                          skill_kind: "whatsapp_stage_lot",
+                          target_id: lotIds[0] || "",
+                          title: `Stage ${lots.length || lotIds.length} lot(s) in WhatsApp`,
+                          input: { lot_ids: lotIds, recipients, message },
+                        });
+                        toast(
+                          "Eclipse is staging your photos, manifest, and pitch — review the card in Eclipse to send.",
+                          "success"
+                        );
+                        setStageOpen(false);
+                      } catch (e) {
+                        toast(
+                          e instanceof Error ? e.message : "Could not stage WhatsApp send",
+                          "error"
+                        );
+                      } finally {
+                        setStageBusy(false);
+                      }
+                    }}
+                    className="px-3 h-7 rounded-md bg-accent text-on-accent text-[12px] font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {stageBusy ? "Staging..." : "Stage with Eclipse"}
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Upload media — only surfaces when something is missing */}

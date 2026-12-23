@@ -281,7 +281,8 @@ html.dark[data-accent] .eca-root {
 .eca-root[data-mood="idle"] .eca-eyes-standard,
 .eca-root[data-mood="nudge"] .eca-eyes-standard,
 .eca-root[data-mood="listening"] .eca-eyes-standard,
-.eca-root[data-mood="thinking"] .eca-eyes-standard {
+.eca-root[data-mood="thinking"] .eca-eyes-standard,
+.eca-root[data-mood="working"] .eca-eyes-standard {
   opacity: 1;
 }
 
@@ -518,6 +519,67 @@ html.dark[data-accent] .eca-root {
   87%  { transform: translate(22px, -7.8px) scale(0.68); opacity: 0; }
   91%  { transform: translate(26.5px, -6.2px) scale(0.76); opacity: 0.65; }
   100% { transform: translate(33px, 0px) scale(0.92); opacity: 0.95; }
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MOOD 4B: "working" — Active orbiting corona/moons, scanning gaze, accent aura pulse
+   ════════════════════════════════════════════════════════════════════════════ */
+
+.eca-root[data-mood="working"] .eca-float {
+  animation: eca-work-hover 2.2s ease-in-out infinite;
+}
+
+.eca-root[data-mood="working"] .eca-corona-spin {
+  animation-duration: 3.4s;
+}
+
+.eca-root[data-mood="working"] .eca-diamond-glint {
+  opacity: 0.96;
+  animation-duration: 1.5s;
+}
+
+.eca-root[data-mood="working"] .eca-aura {
+  animation: eca-work-aura 1.8s ease-in-out infinite;
+}
+
+.eca-root[data-mood="working"] .eca-eye-left,
+.eca-root[data-mood="working"] .eca-eye-right {
+  transform: scale(1.05, 0.84);
+}
+
+.eca-root[data-mood="working"] .eca-eyes-standard {
+  animation: eca-work-scan 2.4s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.eca-root[data-mood="working"] .eca-orbit-layer {
+  opacity: 1;
+}
+
+.eca-root[data-mood="working"] .eca-moon-1 {
+  animation: eca-moon-orbit-3d 1.85s linear infinite;
+}
+
+.eca-root[data-mood="working"] .eca-moon-2 {
+  animation: eca-moon-orbit-3d 1.85s linear -0.62s infinite;
+}
+
+.eca-root[data-mood="working"] .eca-moon-3 {
+  animation: eca-moon-orbit-3d 1.85s linear -1.24s infinite;
+}
+
+@keyframes eca-work-hover {
+  0%, 100% { transform: translateY(-0.6px); }
+  50%      { transform: translateY(-3.2px); }
+}
+
+@keyframes eca-work-scan {
+  0%, 100% { transform: translate(-2.6px, -0.2px); }
+  50%      { transform: translate(2.6px, -0.2px); }
+}
+
+@keyframes eca-work-aura {
+  0%, 100% { transform: scale(0.98); opacity: 0.68; }
+  50%      { transform: scale(1.13); opacity: 0.98; }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -926,6 +988,7 @@ html.dark[data-accent] .eca-root {
 }
 
 .eca-root[data-mood="nudge"] .eca-status-pill,
+.eca-root[data-mood="working"] .eca-status-pill,
 .eca-root:hover .eca-status-pill,
 .eca-root:focus-visible .eca-status-pill {
   opacity: 1;
@@ -970,19 +1033,26 @@ html.calm .eca-root[data-mood="nudge"] .eca-nudge-ring-2 {
   opacity: 0;
 }
 html.calm .eca-root[data-mood="thinking"] .eca-moon-1,
+html.calm .eca-root[data-mood="working"] .eca-moon-1,
 html.calm .eca-root[data-mood="dance"] .eca-moon-1 {
   transform: translate(31px, 3px) scale(1);
   opacity: 0.95;
 }
 html.calm .eca-root[data-mood="thinking"] .eca-moon-2,
+html.calm .eca-root[data-mood="working"] .eca-moon-2,
 html.calm .eca-root[data-mood="dance"] .eca-moon-2 {
   transform: translate(-2px, 10.5px) scale(1.12);
   opacity: 1;
 }
 html.calm .eca-root[data-mood="thinking"] .eca-moon-3,
+html.calm .eca-root[data-mood="working"] .eca-moon-3,
 html.calm .eca-root[data-mood="dance"] .eca-moon-3 {
   transform: translate(-31px, 2px) scale(0.95);
   opacity: 0.9;
+}
+html.calm .eca-root[data-mood="working"] .eca-aura {
+  opacity: 0.9;
+  transform: scale(1.08);
 }
 html.calm .eca-root[data-mood="celebrate"] .eca-spark-1,
 html.calm .eca-root[data-mood="dance"] .eca-spark-1 { transform: translate(-24px, -18px) scale(0.95); opacity: 0.9; }
@@ -1036,19 +1106,26 @@ html.calm .eca-root[data-petting="true"] .eca-body-motion {
     opacity: 0;
   }
   .eca-root[data-mood="thinking"] .eca-moon-1,
+  .eca-root[data-mood="working"] .eca-moon-1,
   .eca-root[data-mood="dance"] .eca-moon-1 {
     transform: translate(31px, 3px) scale(1);
     opacity: 0.95;
   }
   .eca-root[data-mood="thinking"] .eca-moon-2,
+  .eca-root[data-mood="working"] .eca-moon-2,
   .eca-root[data-mood="dance"] .eca-moon-2 {
     transform: translate(-2px, 10.5px) scale(1.12);
     opacity: 1;
   }
   .eca-root[data-mood="thinking"] .eca-moon-3,
+  .eca-root[data-mood="working"] .eca-moon-3,
   .eca-root[data-mood="dance"] .eca-moon-3 {
     transform: translate(-31px, 2px) scale(0.95);
     opacity: 0.9;
+  }
+  .eca-root[data-mood="working"] .eca-aura {
+    opacity: 0.9;
+    transform: scale(1.08);
   }
   .eca-root[data-mood="celebrate"] .eca-spark-1,
   .eca-root[data-mood="dance"] .eca-spark-1 { transform: translate(-24px, -18px) scale(0.95); opacity: 0.9; }

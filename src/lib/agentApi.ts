@@ -9,7 +9,7 @@ export interface AgentPulse {
   user_name: string;
   badge_count: number;
   urgent: boolean;
-  mood: "idle" | "nudge";
+  mood: "idle" | "nudge" | "working";
   status_label: string;
   is_admin?: boolean;
   /** R-774: the Ecliptr owner, the only one who sees the AI Keys tab. */
@@ -21,6 +21,20 @@ export interface AgentPulse {
     total_slots: number;
     healthy_slots: number;
   };
+  skills?: {
+    freight_portal_rates: boolean;
+    whatsapp_lot_sync: boolean;
+    deep_lead_qualifier: boolean;
+    manifest_msrp_check: boolean;
+    fmcsa_carrier_verify: boolean;
+  };
+  worker?: {
+    online: boolean;
+    label: string;
+    last_seen: string;
+  };
+  active_tasks?: number;
+  active_task_label?: string;
   counts: {
     pending_proposals: number;
     active_goals: number;
@@ -32,6 +46,49 @@ export interface AgentPulse {
     active_deal_flows: number;
     waiting_email_replies: number;
   };
+}
+
+export interface FreightPortalConfig {
+  id: string;
+  name: string;
+  url: string;
+  notes?: string;
+  enabled: boolean;
+}
+
+export interface EclipseSkillsStatus {
+  freight_portal_rates: boolean;
+  freight_portals: FreightPortalConfig[];
+  whatsapp_lot_sync: boolean;
+  whatsapp_allowed_groups: string[];
+  deep_lead_qualifier: boolean;
+  manifest_msrp_check: boolean;
+  fmcsa_carrier_verify: boolean;
+  worker?: { online: boolean; label: string; last_seen: string };
+}
+
+export interface AgentArtifact {
+  label: string;
+  kind: string;
+  data_url?: string;
+  url?: string;
+}
+
+export interface AgentTask {
+  id: string;
+  skill_kind: string;
+  target_id: string;
+  title: string;
+  status: "pending" | "running" | "awaiting_approval" | "succeeded" | "failed" | "cancelled" | string;
+  progress_label: string;
+  progress_step: number;
+  progress_total: number;
+  input: Record<string, unknown>;
+  result: Record<string, unknown>;
+  proposal_id?: string | null;
+  error_text?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AgentThreadSummary {
@@ -54,6 +111,9 @@ export interface AgentProposal {
   summary: string;
   payload: Record<string, unknown>;
   status: "pending" | "approved" | "dismissed" | string;
+  precondition_hash?: string;
+  stale?: boolean;
+  artifacts?: AgentArtifact[];
   created_at: string;
 }
 
@@ -272,8 +332,38 @@ async function agentRequest<T>(method: "GET" | "POST", path: string, body?: unkn
   return data as T;
 }
 
+let pulseCache: { data: AgentPulse; ts: number } | null = null;
+let pulseInflight: Promise<AgentPulse> | null = null;
+
+export function invalidatePulseCache(): void {
+  pulseCache = null;
+}
+
+export async function cachedPulse(maxAgeMs = 30_000): Promise<AgentPulse> {
+  const now = Date.now();
+  if (pulseCache && now - pulseCache.ts < maxAgeMs) {
+    return pulseCache.data;
+  }
+  if (pulseInflight) return pulseInflight;
+  pulseInflight = agentRequest<AgentPulse>("GET", "/api/agent/pulse")
+    .then((p) => {
+      pulseCache = { data: p, ts: Date.now() };
+      return p;
+    })
+    .finally(() => {
+      pulseInflight = null;
+    });
+  return pulseInflight;
+}
+
 export const agentApi = {
-  pulse: () => agentRequest<AgentPulse>("GET", "/api/agent/pulse"),
+  pulse: async () => {
+    const p = await agentRequest<AgentPulse>("GET", "/api/agent/pulse");
+    pulseCache = { data: p, ts: Date.now() };
+    return p;
+  },
+  cachedPulse,
+  invalidatePulseCache,
   threads: () => agentRequest<{ threads: AgentThreadSummary[] }>("GET", "/api/agent/threads"),
   createThread: (title?: string) =>
     agentRequest<{ ok: boolean; thread_id: string; title: string }>("POST", "/api/agent/threads", {
@@ -291,12 +381,59 @@ export const agentApi = {
       message,
       ...(threadId ? { thread_id: threadId } : {}),
     }),
-  resolveProposal: (proposalId: string, approve: boolean) =>
+  resolveProposal: (proposalId: string, approve: boolean, selectedIndex?: number) =>
     agentRequest<{ ok: boolean; status: string; id: string; result?: unknown }>(
       "POST",
       `/api/agent/proposals/${encodeURIComponent(proposalId)}/resolve`,
-      { approve }
+      selectedIndex !== undefined ? { approve, selected_index: selectedIndex } : { approve }
     ),
+  skills: () => agentRequest<EclipseSkillsStatus>("GET", "/api/agent/skills"),
+  saveSkills: async (cfg: Partial<EclipseSkillsStatus>) => {
+    const res = await agentRequest<EclipseSkillsStatus & { ok?: boolean }>(
+      "POST",
+      "/api/agent/skills",
+      cfg
+    );
+    pulseCache = null;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("eclipse-skills-updated", { detail: res }));
+    }
+    return res;
+  },
+  tasks: (params?: { target_id?: string; skill_kind?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.target_id) qs.set("target_id", params.target_id);
+    if (params?.skill_kind) qs.set("skill_kind", params.skill_kind);
+    const q = qs.toString();
+    return agentRequest<{ tasks: AgentTask[] }>("GET", `/api/agent/tasks${q ? `?${q}` : ""}`);
+  },
+  startTask: async (body: {
+    skill_kind: string;
+    target_id?: string;
+    title?: string;
+    thread_id?: string;
+    input?: Record<string, unknown>;
+  }) => {
+    const res = await agentRequest<{ ok: boolean; task: AgentTask; proposal?: AgentProposal }>(
+      "POST",
+      "/api/agent/tasks",
+      body
+    );
+    if (res?.ok && typeof window !== "undefined") {
+      pulseCache = null;
+      window.dispatchEvent(new CustomEvent("eclipse-task-started", { detail: res.task }));
+    }
+    return res;
+  },
+  cancelTask: async (id: string) => {
+    const res = await agentRequest<{ ok: boolean; task?: AgentTask }>(
+      "POST",
+      `/api/agent/tasks/${encodeURIComponent(id)}/cancel`,
+      {}
+    );
+    pulseCache = null;
+    return res;
+  },
   journal: (scope: "all" | "personal" | "company" = "all", q = "") =>
     agentRequest<{ journal_entries: JournalEntry[]; company_sticky_notes: StickyNoteSummary[] }>(
       "GET",

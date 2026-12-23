@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ClipboardPaste, Plus, Search, Truck, X } from "lucide-react";
 import { api, type CarrierPayMethod, type FreightCarrier, type FreightCarrierDetail, type FreightCarrierInput } from "../lib/api";
+import { agentApi, type AgentTask } from "../lib/agentApi";
 import { fmtAmount } from "../lib/format";
 import {
   PAY_METHODS, canEditCarriers, canSeePayDetails, carrierByName, carrierFacts, carrierIds, filterCarriers, offerSaveCarrier, payMethodLabel, termsWord,
@@ -12,6 +13,7 @@ import NumberInput from "./NumberInput";
 import StatusPill from "./StatusPill";
 import { AddressInput, Button } from "./ui";
 import { toast } from "./Toast";
+import { CompanionAvatar } from "./companion/CompanionAvatar";
 
 /** R-530: "Dallas, TX" from a carrier's address, or nothing when it does not name a city and state. */
 const cityOf = (address: string): string => { const l = laneOf(address); return l && l.city ? formatLocation(l.city, l.state) : ""; };
@@ -192,6 +194,94 @@ export function CarrierCard({ carrier, onClose, onChanged, onOpenLoad, startEdit
   const canEdit = canEditCarriers(me), canDetails = canSeePayDetails(me);
   const [c, setC] = useState(carrier);
   const [editing, setEditing] = useState(!!startEditing);
+  const [fmcsaAllowed, setFmcsaAllowed] = useState(true);
+  const [fmcsaTask, setFmcsaTask] = useState<AgentTask | null>(null);
+  const [fmcsaBusy, setFmcsaBusy] = useState(false);
+  const [savingFmcsa, setSavingFmcsa] = useState(false);
+
+  const hasIds = Boolean((c.mc_number || "").trim() || (c.dot_number || "").trim());
+
+  const syncSkillFlag = useCallback(async (force = false) => {
+    try {
+      const p = force ? await agentApi.pulse() : await agentApi.cachedPulse(30_000);
+      setFmcsaAllowed(p.skills?.fmcsa_carrier_verify !== false);
+    } catch {
+      // Keep default visibility if pulse fails
+    }
+  }, []);
+
+  const loadFmcsaTask = useCallback(async () => {
+    if (!hasIds) return;
+    try {
+      const res = await agentApi.tasks({ target_id: c.id, skill_kind: "fmcsa_carrier_verify" });
+      setFmcsaTask((res.tasks || [])[0] ?? null);
+    } catch {
+      // Ignore quiet load error
+    }
+  }, [c.id, hasIds]);
+
+  useEffect(() => {
+    void syncSkillFlag(false);
+    const onSkills = () => void syncSkillFlag(true);
+    window.addEventListener("eclipse-skills-updated", onSkills);
+    return () => window.removeEventListener("eclipse-skills-updated", onSkills);
+  }, [syncSkillFlag]);
+
+  useEffect(() => {
+    if (hasIds && fmcsaAllowed) {
+      void loadFmcsaTask();
+    }
+  }, [hasIds, fmcsaAllowed, loadFmcsaTask]);
+
+  const fmcsaRunning = fmcsaTask?.status === "pending" || fmcsaTask?.status === "running";
+  useEffect(() => {
+    if (!fmcsaRunning) return;
+    const id = window.setInterval(() => {
+      void loadFmcsaTask();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [fmcsaRunning, loadFmcsaTask]);
+
+  const verifyFmcsa = async () => {
+    if (fmcsaBusy || fmcsaRunning) return;
+    setFmcsaBusy(true);
+    try {
+      const res = await agentApi.startTask({
+        skill_kind: "fmcsa_carrier_verify",
+        target_id: c.id,
+        title: `Verify FMCSA for ${c.name}`,
+        input: {
+          carrier_id: c.id,
+          mc_number: c.mc_number,
+          dot_number: c.dot_number,
+          carrier_name: c.name,
+        },
+      });
+      if (res.task) setFmcsaTask(res.task);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not start FMCSA check", "error");
+    } finally {
+      setFmcsaBusy(false);
+    }
+  };
+
+  const applyFmcsaProposal = async () => {
+    if (!fmcsaTask?.proposal_id || savingFmcsa) return;
+    setSavingFmcsa(true);
+    try {
+      await agentApi.resolveProposal(fmcsaTask.proposal_id, true);
+      toast("FMCSA check saved to carrier");
+      const fresh = await api.logistics.carriers.get(c.id).catch(() => null);
+      if (fresh) setC(fresh);
+      onChanged();
+      void loadFmcsaTask();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not save FMCSA verification", "error");
+    } finally {
+      setSavingFmcsa(false);
+    }
+  };
+
   const archive = async () => {
     if (!confirm(`Archive ${c.name}? Loads that used it keep the name. It leaves the carrier list.`)) return;
     try { await api.logistics.carriers.archive(c.id); toast("Carrier archived"); onChanged(); onClose(); }
@@ -203,6 +293,12 @@ export function CarrierCard({ carrier, onClose, onChanged, onOpenLoad, startEdit
       onSaved={(s) => { setC(s); setEditing(false); onChanged(); if (startEditing) onClose(); }} />;
   }
   const ids = carrierIds(c);
+  const fmcsaRes = (fmcsaTask?.result || {}) as Record<string, unknown>;
+  const authStatus = typeof fmcsaRes.authority_status === "string" ? fmcsaRes.authority_status : "";
+  const insStatus = typeof fmcsaRes.insurance_status === "string" ? fmcsaRes.insurance_status : "";
+  const safetyRating = typeof fmcsaRes.safety_rating === "string" ? fmcsaRes.safety_rating : "";
+  const fmcsaWorking = fmcsaBusy || fmcsaRunning;
+
   return (
     <Modal title={c.name} sub={ids || undefined} onClose={onClose} wide
       footer={<>
@@ -210,6 +306,51 @@ export function CarrierCard({ carrier, onClose, onChanged, onOpenLoad, startEdit
         {canEdit && <button onClick={() => setEditing(true)} className={modalGhost}>Edit carrier</button>}
         <button onClick={onClose} className={modalPrimary}>Close</button>
       </>}>
+      {hasIds && fmcsaAllowed && (
+        <div className="rounded-xl border border-line bg-surface-2/60 px-3 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={fmcsaWorking}
+              onClick={() => void verifyFmcsa()}
+              className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-line bg-surface hover:bg-surface-3 text-[12.5px] font-medium text-ink transition-colors disabled:opacity-60 whitespace-nowrap"
+            >
+              <CompanionAvatar mood={fmcsaWorking ? "working" : "idle"} size={18} interactive={false} />
+              <span>
+                {fmcsaWorking
+                  ? fmcsaTask?.progress_label || "Checking FMCSA..."
+                  : "Eclipse: Verify FMCSA"}
+              </span>
+            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {authStatus && (
+                <StatusPill tone={/active|authorized|valid|ok/i.test(authStatus) ? "success" : "warning"}>
+                  Authority: {authStatus}
+                </StatusPill>
+              )}
+              {insStatus && (
+                <StatusPill tone={/active|valid|on file|ok|insured/i.test(insStatus) ? "success" : "warning"}>
+                  Insurance: {insStatus}
+                </StatusPill>
+              )}
+              {safetyRating && <StatusPill tone="neutral">Safety: {safetyRating}</StatusPill>}
+              {fmcsaTask?.status === "awaiting_approval" && fmcsaTask.proposal_id && (
+                <button
+                  type="button"
+                  disabled={savingFmcsa}
+                  onClick={() => void applyFmcsaProposal()}
+                  className="px-2.5 h-7 rounded-lg bg-accent text-on-accent text-[11.5px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {savingFmcsa ? "Saving..." : "Save to Carrier"}
+                </button>
+              )}
+            </div>
+          </div>
+          {fmcsaTask?.status === "failed" && fmcsaTask.error_text && (
+            <div className="text-[12px] text-danger-ink">{fmcsaTask.error_text}</div>
+          )}
+        </div>
+      )}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
         <Fact label="Contact">{c.contact_name || "-"}</Fact>
         <Fact label="Phone">{c.phone || "-"}</Fact>

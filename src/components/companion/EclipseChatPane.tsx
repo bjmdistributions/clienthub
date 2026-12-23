@@ -75,15 +75,23 @@ export function EclipseChatPane({
     flashMood("dance", 4200);
   }, [flashMood]);
 
+  const prevActiveTasksRef = useRef<number>(0);
+
   const refreshPulse = useCallback(async () => {
     try {
       const p = await agentApi.pulse();
+      const prevTasks = prevActiveTasksRef.current;
+      const nextTasks = p.active_tasks ?? 0;
+      prevActiveTasksRef.current = nextTasks;
       setPulse(p);
       onPulseUpdate?.(p);
+      if (prevTasks > 0 && nextTasks === 0) {
+        flashMood("nudge", 2600);
+      }
     } catch {
       // Quiet when offline.
     }
-  }, [onPulseUpdate]);
+  }, [onPulseUpdate, flashMood]);
 
   const loadThread = useCallback(async (tid: string) => {
     try {
@@ -113,9 +121,25 @@ export function EclipseChatPane({
         loadThread(list[0].id);
       }
     });
+    const onTaskStarted = () => {
+      void refreshPulse();
+    };
+    window.addEventListener("eclipse-task-started", onTaskStarted);
+    return () => {
+      window.removeEventListener("eclipse-task-started", onTaskStarted);
+    };
     // Only on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const activeTasksCount = pulse?.active_tasks ?? 0;
+  useEffect(() => {
+    if (activeTasksCount <= 0) return;
+    const id = window.setInterval(() => {
+      void refreshPulse();
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [activeTasksCount, refreshPulse]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -126,6 +150,7 @@ export function EclipseChatPane({
   const activeMood: CompanionMood = (() => {
     if (sending) return "thinking";
     if (transientMood) return transientMood;
+    if (activeTasksCount > 0) return "working";
     if (pulse && pulse.badge_count > 0) return "nudge";
     return "idle";
   })();
@@ -196,10 +221,14 @@ export function EclipseChatPane({
     });
   };
 
-  const handleResolveProposal = async (proposal: AgentProposal, approve: boolean) => {
+  const handleResolveProposal = async (
+    proposal: AgentProposal,
+    approve: boolean,
+    selectedIndex?: number
+  ) => {
     setResolvingId(proposal.id);
     try {
-      await agentApi.resolveProposal(proposal.id, approve);
+      await agentApi.resolveProposal(proposal.id, approve, selectedIndex);
       setProposals((prev) =>
         prev.map((p) =>
           p.id === proposal.id ? { ...p, status: approve ? "approved" : "dismissed" } : p
@@ -308,7 +337,14 @@ export function EclipseChatPane({
               stageOpen ? "ring-2 ring-accent/60 bg-accent/5" : "hover:ring-2 hover:ring-line-3"
             }`}
           >
-            <CompanionAvatar mood={activeMood} size={40} interactive={false} />
+            <CompanionAvatar
+              mood={activeMood}
+              size={40}
+              interactive={false}
+              statusLabel={
+                activeTasksCount > 0 ? pulse?.active_task_label || pulse?.status_label : undefined
+              }
+            />
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -331,7 +367,9 @@ export function EclipseChatPane({
               </button>
             </div>
             <div className="text-[13px] text-muted truncate">
-              {pulse?.status_label || "Ask about your business, or have it message your team"}
+              {activeTasksCount > 0
+                ? pulse?.active_task_label || pulse?.status_label || "Eclipse is working..."
+                : pulse?.status_label || "Ask about your business, or have it message your team"}
             </div>
           </div>
         </div>
@@ -508,7 +546,7 @@ export function EclipseChatPane({
                   key={p.id}
                   proposal={p}
                   resolving={resolvingId === p.id}
-                  onApprove={(prop) => handleResolveProposal(prop, true)}
+                  onApprove={(prop, selectedIdx) => handleResolveProposal(prop, true, selectedIdx)}
                   onDismiss={(prop) => handleResolveProposal(prop, false)}
                   onOpenNewsletter={handleOpenNewsletterProposal}
                   onOpenColdCalls={() =>

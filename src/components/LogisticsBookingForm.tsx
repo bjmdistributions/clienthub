@@ -42,6 +42,7 @@ import NumberInput from "./NumberInput";
 import LinkDealSheet, { dealLinkLabel } from "./LinkDealSheet";
 import PdfPages from "./PdfPages";
 import { toast } from "./Toast";
+import { EclipseFreightRatesBox } from "./companion/EclipseFreightRatesBox";
 
 // R-400: one booking, one truck. This drawer is the booking page for both people who open it:
 // the Logistics account (who fills in everything about the shipment) and Jack (who reads it from
@@ -1336,6 +1337,19 @@ export default function LogisticsBookingForm({
           <p className="text-[12px] text-muted inline-flex items-center gap-1.5"><Lock size={14} />Quote amounts are hidden by your permissions.</p>
         ) : (
           <>
+            {!costLocked && (
+              <EclipseFreightRatesBox
+                booking={booking}
+                onPickRate={(rateDollars, _carrierName, noteLine) => {
+                  setDraft((d) => ({
+                    ...d,
+                    cost: String(rateDollars),
+                    quote_note: d.quote_note.trim() ? `${d.quote_note.trim()}\n${noteLine}` : noteLine,
+                  }));
+                  toast("Filled carrier cost and quote note from Eclipse");
+                }}
+              />
+            )}
             <div className={g2}>
               <Field label="Carrier cost" hint={costErr ?? "What the carrier will charge. The quote is this plus the markup."}>
                 {costLocked
@@ -1614,6 +1628,24 @@ export default function LogisticsBookingForm({
 
       <Block title="Carrier">
         <RateCard by={{ bookingId: booking.id }} onOpenCarrier={(id) => setCarrierHost({ id })} />
+        {!noMoney && (atQuote || !draft.carrier.trim()) && (
+          <EclipseFreightRatesBox
+            booking={booking}
+            onPickRate={(rateDollars, carrierName, noteLine) => {
+              setDraft((d) => {
+                const hit = carriers && !carriersError ? carrierByName(carrierName, carriers) : null;
+                return {
+                  ...d,
+                  rate: String(rateDollars),
+                  carrier: d.carrier.trim() ? d.carrier : carrierName,
+                  carrier_id: d.carrier.trim() ? d.carrier_id : hit ? hit.id : "",
+                  notes: d.notes.trim() ? `${d.notes.trim()}\n${noteLine}` : noteLine,
+                };
+              });
+              toast("Filled carrier rate from Eclipse");
+            }}
+          />
+        )}
         <div className={g2}>
           <Field label="Carrier">
             <CarrierPicker value={draft.carrier} carrierId={draft.carrier_id} carriers={carrierList} canEdit={canEditCarrier}

@@ -9,6 +9,7 @@ import StatusPill from "./StatusPill";
 import LinkDealSheet, { dealLinkLabel } from "./LinkDealSheet";
 import { FreightStatusPill, InvoiceLineSheet, fmtDay, openInvoiceById, routeLabel } from "./LogisticsBookingForm";
 import { toast } from "./Toast";
+import { EclipseFreightRatesBox } from "./companion/EclipseFreightRatesBox";
 
 export default function LogisticsQuotesTab({
   rows,
@@ -244,6 +245,10 @@ export default function LogisticsQuotesTab({
                   <div className="text-[12.5px] text-ink-2 break-words">
                     <span className="text-muted">Quote note: </span>{b.quote_note.trim()}
                   </div>
+                )}
+
+                {!noMoney && b.status !== "cancelled" && (
+                  <EclipseFreightRatesBox booking={b} compact onApplied={onChanged} />
                 )}
               </div>
             );

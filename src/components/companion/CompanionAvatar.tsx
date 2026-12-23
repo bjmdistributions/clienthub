@@ -7,6 +7,7 @@ export type CompanionMood =
   | "nudge"
   | "listening"
   | "thinking"
+  | "working"
   | "speaking"
   | "celebrate"
   | "sleeping"
@@ -35,6 +36,7 @@ const BLINKABLE_MOODS: ReadonlySet<CompanionMood> = new Set([
   "nudge",
   "listening",
   "thinking",
+  "working",
 ]);
 
 const TRACKABLE_MOODS: ReadonlySet<CompanionMood> = new Set([
@@ -42,6 +44,7 @@ const TRACKABLE_MOODS: ReadonlySet<CompanionMood> = new Set([
   "nudge",
   "listening",
   "thinking",
+  "working",
 ]);
 
 const MOOD_DEFAULT_LABELS: Record<CompanionMood, string> = {
@@ -49,6 +52,7 @@ const MOOD_DEFAULT_LABELS: Record<CompanionMood, string> = {
   nudge: "Eclipse has an update",
   listening: "Eclipse is listening",
   thinking: "Eclipse is thinking",
+  working: "Eclipse is working",
   speaking: "Eclipse is speaking",
   celebrate: "Eclipse completed an action",
   sleeping: "Eclipse is resting",
