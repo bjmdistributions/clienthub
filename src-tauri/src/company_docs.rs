@@ -130,6 +130,48 @@ pub async fn docs_signature_put(png: String) -> Result<Value, String> {
     read(client().put(format!("{url}/signature")).bearer_auth(token).json(&serde_json::json!({ "png": png })).send().await.map_err(offline)?).await
 }
 
+#[tauri::command]
+pub async fn docs_initials_get() -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().get(format!("{url}/initials")).bearer_auth(token).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_initials_put(png: String) -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().put(format!("{url}/initials")).bearer_auth(token).json(&serde_json::json!({ "png": png })).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_envelopes_list() -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().get(format!("{url}/envelopes")).bearer_auth(token).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_envelope_get(id: String) -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().get(format!("{url}/envelopes/{id}")).bearer_auth(token).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_envelope_create(payload: Value) -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().post(format!("{url}/envelopes")).bearer_auth(token).json(&payload).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_envelope_void(id: String, reason: String) -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().post(format!("{url}/envelopes/{id}/void")).bearer_auth(token).json(&serde_json::json!({ "reason": reason })).send().await.map_err(offline)?).await
+}
+
+#[tauri::command]
+pub async fn docs_envelope_remind(id: String) -> Result<Value, String> {
+    let (url, token) = base()?;
+    read(client().post(format!("{url}/envelopes/{id}/remind")).bearer_auth(token).json(&serde_json::json!({})).send().await.map_err(offline)?).await
+}
+
 fn local_dir() -> PathBuf {
     crate::db::app_data_dir().join("company-documents")
 }
