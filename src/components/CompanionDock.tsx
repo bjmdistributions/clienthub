@@ -43,6 +43,7 @@ import {
   type AgentPulse,
   type AgentTask,
   type AgentThreadSummary,
+  type DesktopNocaWorkerState,
   type EclipseSkillsStatus,
   type FreightPortalConfig,
   type GoalItem,
@@ -60,6 +61,16 @@ import { EclipseSetupMenuItem } from "./companion/EclipseSetup";
 import { formatEclipse, type EclipseAction } from "../lib/eclipseFormat";
 import { saveEclipseReplyPdf } from "../lib/eclipsePdf";
 import StatusPill from "./StatusPill";
+
+const DEFAULT_FREIGHT_PORTAL_PRESETS: Array<{ id: string; name: string; url: string; adapter?: string }> = [
+  { id: "priority1", name: "Priority1", url: "https://app.priority1.com", adapter: "priority1" },
+  { id: "echo", name: "Echo", url: "https://www.echo.com", adapter: "echo" },
+  { id: "tql", name: "TQL", url: "https://www.tql.com", adapter: "tql" },
+  { id: "estes", name: "Estes", url: "https://www.estes-express.com/myestes", adapter: "estes" },
+  { id: "rl", name: "R+L", url: "https://www.rlcarriers.com", adapter: "rl" },
+  { id: "navisphere", name: "Navisphere", url: "https://www.navisphere.com", adapter: "navisphere" },
+  { id: "speedship", name: "SpeedShip", url: "https://www.wwex.com", adapter: "speedship" },
+];
 
 type DrawerTab =
   | "chat"
@@ -368,6 +379,10 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
   const [savingSkills, setSavingSkills] = useState(false);
   const [portalsDraft, setPortalsDraft] = useState<FreightPortalConfig[]>([]);
   const [waGroupsDraft, setWaGroupsDraft] = useState("");
+  const [fbGroupsDraft, setFbGroupsDraft] = useState("");
+  const [auctionFeedsDraft, setAuctionFeedsDraft] = useState("");
+  const [desktopWorker, setDesktopWorker] = useState<DesktopNocaWorkerState | null>(null);
+  const [workerBusy, setWorkerBusy] = useState(false);
   const [newPortalName, setNewPortalName] = useState("");
   const [newPortalUrl, setNewPortalUrl] = useState("");
   const [newPortalNotes, setNewPortalNotes] = useState("");
@@ -409,11 +424,18 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
 
   const loadSkills = useCallback(async () => {
     try {
-      const [sRes, tRes] = await Promise.all([agentApi.skills(), agentApi.tasks()]);
+      const [sRes, tRes, wRes] = await Promise.all([
+        agentApi.skills(),
+        agentApi.tasks(),
+        agentApi.desktopWorkerGet().catch(() => null),
+      ]);
       setSkillsData(sRes);
       setPortalsDraft(sRes.freight_portals || []);
       setWaGroupsDraft((sRes.whatsapp_allowed_groups || []).join(", "));
+      setFbGroupsDraft((sRes.facebook_allowed_groups || []).join(", "));
+      setAuctionFeedsDraft((sRes.auction_feed_urls || []).join("\n"));
       setSkillsTasks(tRes.tasks || []);
+      setDesktopWorker(wRes);
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not load Eclipse skills", "error");
     }
@@ -449,6 +471,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
     setPulse(null);
     setSkillsData(null);
     setSkillsTasks([]);
+    setDesktopWorker(null);
     setStageOpen(false);
     setStagePetting(false);
     refreshPulse();
@@ -476,6 +499,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       void refreshPulse();
       if (open && tab === "skills") {
         void agentApi.tasks().then((r) => setSkillsTasks(r.tasks || [])).catch(() => {});
+        void agentApi.desktopWorkerGet().then((w) => setDesktopWorker(w)).catch(() => {});
       }
     }, 4000);
     return () => window.clearInterval(id);
@@ -721,12 +745,44 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
       setSkillsData(updated);
       setPortalsDraft(updated.freight_portals || []);
       setWaGroupsDraft((updated.whatsapp_allowed_groups || []).join(", "));
+      setFbGroupsDraft((updated.facebook_allowed_groups || []).join(", "));
+      setAuctionFeedsDraft((updated.auction_feed_urls || []).join("\n"));
       if (okMsg) toast(okMsg);
       void refreshPulse();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not save skill settings", "error");
     } finally {
       setSavingSkills(false);
+    }
+  };
+
+  const handleToggleDesktopWorker = async (nextOn: boolean) => {
+    setWorkerBusy(true);
+    try {
+      const res = await agentApi.desktopWorkerSet(nextOn);
+      if (res) setDesktopWorker(res);
+      toast(nextOn ? "Browser worker turned on for this computer" : "Browser worker turned off");
+      void loadSkills();
+      void refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not toggle desktop browser worker", "error");
+    } finally {
+      setWorkerBusy(false);
+    }
+  };
+
+  const handleTickDesktopWorker = async () => {
+    setWorkerBusy(true);
+    try {
+      const res = await agentApi.desktopWorkerTickNow();
+      if (res) setDesktopWorker(res);
+      toast("Checked for queued Eclipse tasks");
+      void loadSkills();
+      void refreshPulse();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not run browser worker check", "error");
+    } finally {
+      setWorkerBusy(false);
     }
   };
 
@@ -1996,7 +2052,7 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
           {/* TAB 4B: ECLIPSE'S SKILLS SWITCHBOARD (owner/admin) */}
           {tab === "skills" && (
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-              <div className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-1.5">
+              <div className="rounded-xl border border-line bg-surface-2/50 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[12.5px] font-semibold text-ink">Eclipse Hands Worker</span>
                   <StatusPill tone={skillsData?.worker?.online ? "success" : "neutral"}>
@@ -2015,6 +2071,63 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                     </StatusPill>
                   )}
                 </div>
+                {desktopWorker !== null && (
+                  <div className="pt-2 border-t border-line space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex-1 basis-40 min-w-0 text-[11.5px] font-medium text-ink">
+                        Run Eclipse&apos;s Browser Worker on this computer
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={desktopWorker.on}
+                        aria-label="Run Eclipse's Browser Worker on this computer"
+                        disabled={workerBusy}
+                        onClick={() => void handleToggleDesktopWorker(!desktopWorker.on)}
+                        className={`px-3 h-7 rounded-lg text-[11.5px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                          desktopWorker.on
+                            ? "bg-accent text-on-accent"
+                            : "bg-surface hover:bg-surface-3 text-ink border border-line"
+                        }`}
+                      >
+                        {desktopWorker.on ? "On" : "Off"}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusPill tone={desktopWorker.browser_controller_live ? "success" : "neutral"}>
+                          Browser :8001
+                        </StatusPill>
+                        <StatusPill tone={desktopWorker.computer_controller_live ? "success" : "neutral"}>
+                          Desktop :8000
+                        </StatusPill>
+                        <StatusPill tone={desktopWorker.on && desktopWorker.noca_cli_found ? "success" : "neutral"}>
+                          Residential IP Ready
+                        </StatusPill>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={workerBusy || desktopWorker.busy}
+                        onClick={() => void handleTickDesktopWorker()}
+                        className="px-2.5 h-6 rounded-md border border-line bg-surface hover:bg-surface-3 text-[11px] font-medium text-ink disabled:opacity-50"
+                      >
+                        {desktopWorker.busy ? "Checking..." : "Check now"}
+                      </button>
+                    </div>
+                    {(desktopWorker.last_error || desktopWorker.last_task_title) && (
+                      <div className="text-[11px] text-muted truncate">
+                        {desktopWorker.last_error ? (
+                          <span className="text-danger-ink">{desktopWorker.last_error}</span>
+                        ) : (
+                          <span>
+                            Last: {desktopWorker.last_task_title}
+                            {desktopWorker.last_task_status ? ` (${desktopWorker.last_task_status})` : ""}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* 1. Freight Portal Rate Puller */}
@@ -2064,9 +2177,52 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                     <div className="text-[11.5px] font-medium text-ink">
                       Coordinator's Freight Portals
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(skillsData.freight_portal_presets && skillsData.freight_portal_presets.length > 0
+                        ? skillsData.freight_portal_presets
+                        : DEFAULT_FREIGHT_PORTAL_PRESETS
+                      ).map((preset) => {
+                        const already = portalsDraft.some(
+                          (x) =>
+                            x.id === preset.id ||
+                            x.name.trim().toLowerCase() === preset.name.trim().toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            disabled={savingSkills || already}
+                            onClick={() => {
+                              const next: FreightPortalConfig[] = [
+                                ...portalsDraft,
+                                {
+                                  id: preset.id || `portal-${Date.now()}`,
+                                  name: preset.name,
+                                  url: preset.url,
+                                  adapter: preset.adapter,
+                                  enabled: true,
+                                },
+                              ];
+                              setPortalsDraft(next);
+                              void handleSaveSkillPatch(
+                                { freight_portals: next },
+                                `Added ${preset.name}`
+                              );
+                            }}
+                            className={`px-2 h-6 rounded-full border text-[11px] font-medium transition-colors ${
+                              already
+                                ? "border-line bg-surface-2 text-muted opacity-70"
+                                : "border-line bg-surface-2 hover:bg-surface-3 text-ink"
+                            }`}
+                          >
+                            {already ? `${preset.name} Added` : `+ ${preset.name}`}
+                          </button>
+                        );
+                      })}
+                    </div>
                     {portalsDraft.length === 0 ? (
                       <div className="text-[11px] text-muted">
-                        No freight portals added yet (e.g. Estes, R+L, Echo, TQL, Priority1).
+                        No freight portals added yet (tap a preset above or enter one below).
                       </div>
                     ) : (
                       <div className="space-y-1.5">
@@ -2330,6 +2486,202 @@ export function CompanionDock({ accountKey, logisticsOnly = false }: { accountKe
                 >
                   {skillsData?.fmcsa_carrier_verify ? "On" : "Off"}
                 </button>
+              </div>
+
+              {/* 6. Carrier POD & Freight Bill Harvester (dark-launched OFF by default) */}
+              <div className="rounded-xl border border-line bg-surface p-3 flex flex-wrap items-start justify-between gap-2">
+                <div className="flex-1 basis-40 min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[12.5px] font-semibold text-ink">
+                      Carrier POD &amp; Freight Bill Harvester
+                    </span>
+                    {skillsData?.carrier_pod_harvester ? (
+                      <StatusPill tone="success">Enabled</StatusPill>
+                    ) : (
+                      <StatusPill tone="neutral">Off · Hidden on Logistics</StatusPill>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] text-muted m-0 leading-snug">
+                    Pulls signed PODs, PRO tracking status, and carrier freight bills onto Logistics loads.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(skillsData?.carrier_pod_harvester)}
+                  aria-label="Toggle Carrier POD & Freight Bill Harvester"
+                  disabled={savingSkills || !skillsData}
+                  onClick={() =>
+                    handleSaveSkillPatch(
+                      { carrier_pod_harvester: !skillsData?.carrier_pod_harvester },
+                      !skillsData?.carrier_pod_harvester
+                        ? "Carrier POD Harvester enabled"
+                        : "Carrier POD Harvester turned off"
+                    )
+                  }
+                  className={`px-3 h-7 rounded-lg text-[11.5px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                    skillsData?.carrier_pod_harvester
+                      ? "bg-accent text-on-accent"
+                      : "bg-surface-2 hover:bg-surface-3 text-ink border border-line"
+                  }`}
+                >
+                  {skillsData?.carrier_pod_harvester ? "On" : "Off"}
+                </button>
+              </div>
+
+              {/* 7. Facebook Groups & Marketplace Lot Stager */}
+              <div className="rounded-xl border border-line bg-surface p-3 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex-1 basis-40 min-w-0 space-y-1">
+                    <div className="text-[12.5px] font-semibold text-ink">
+                      Facebook Groups &amp; Marketplace Lot Stager
+                    </div>
+                    <p className="text-[11.5px] text-muted m-0 leading-snug">
+                      Stages lot photos, pricing, and listing text into wholesale Facebook Groups &amp; Marketplace for approval.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(skillsData?.facebook_groups_sync)}
+                    aria-label="Toggle Facebook Groups & Marketplace Lot Stager"
+                    disabled={savingSkills || !skillsData}
+                    onClick={() =>
+                      handleSaveSkillPatch(
+                        { facebook_groups_sync: !skillsData?.facebook_groups_sync },
+                        "Facebook Groups & Marketplace skill updated"
+                      )
+                    }
+                    className={`px-3 h-7 rounded-lg text-[11.5px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                      skillsData?.facebook_groups_sync
+                        ? "bg-accent text-on-accent"
+                        : "bg-surface-2 hover:bg-surface-3 text-ink border border-line"
+                    }`}
+                  >
+                    {skillsData?.facebook_groups_sync ? "On" : "Off"}
+                  </button>
+                </div>
+                <div className="pt-2 border-t border-line flex flex-wrap items-center gap-1.5">
+                  <input
+                    value={fbGroupsDraft}
+                    onChange={(e) => setFbGroupsDraft(e.target.value)}
+                    placeholder="Wholesale Facebook Group names (comma-separated)"
+                    aria-label="Wholesale Facebook Group names"
+                    className="flex-1 basis-40 min-w-0 bg-surface rounded-lg border border-line px-2.5 h-7 text-[11.5px] text-ink outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingSkills || !skillsData}
+                    onClick={() =>
+                      handleSaveSkillPatch(
+                        {
+                          facebook_allowed_groups: fbGroupsDraft
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        },
+                        "Facebook groups saved"
+                      )
+                    }
+                    className="px-2.5 h-7 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-[11.5px] font-medium text-ink disabled:opacity-50"
+                  >
+                    Save Groups
+                  </button>
+                </div>
+              </div>
+
+              {/* 8. WhatsApp Client Contact & Signal Sync */}
+              <div className="rounded-xl border border-line bg-surface p-3 flex flex-wrap items-start justify-between gap-2">
+                <div className="flex-1 basis-40 min-w-0 space-y-1">
+                  <div className="text-[12.5px] font-semibold text-ink">
+                    WhatsApp Client Contact &amp; Signal Sync
+                  </div>
+                  <p className="text-[11.5px] text-muted m-0 leading-snug">
+                    Keeps client last-contact dates accurate from WhatsApp chats and flags buyer deal signals.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(skillsData?.whatsapp_crm_sync)}
+                  aria-label="Toggle WhatsApp Client Contact & Signal Sync"
+                  disabled={savingSkills || !skillsData}
+                  onClick={() =>
+                    handleSaveSkillPatch(
+                      { whatsapp_crm_sync: !skillsData?.whatsapp_crm_sync },
+                      "WhatsApp CRM sync updated"
+                    )
+                  }
+                  className={`px-3 h-7 rounded-lg text-[11.5px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                    skillsData?.whatsapp_crm_sync
+                      ? "bg-accent text-on-accent"
+                      : "bg-surface-2 hover:bg-surface-3 text-ink border border-line"
+                  }`}
+                >
+                  {skillsData?.whatsapp_crm_sync ? "On" : "Off"}
+                </button>
+              </div>
+
+              {/* 9. Liquidation & Auction Deal Scout */}
+              <div className="rounded-xl border border-line bg-surface p-3 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex-1 basis-40 min-w-0 space-y-1">
+                    <div className="text-[12.5px] font-semibold text-ink">
+                      Liquidation &amp; Auction Deal Scout
+                    </div>
+                    <p className="text-[11.5px] text-muted m-0 leading-snug">
+                      Watches auction &amp; supplier feeds, matches lots to past buyers, and stages them for Loads Inbox.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(skillsData?.auction_deal_scout)}
+                    aria-label="Toggle Liquidation & Auction Deal Scout"
+                    disabled={savingSkills || !skillsData}
+                    onClick={() =>
+                      handleSaveSkillPatch(
+                        { auction_deal_scout: !skillsData?.auction_deal_scout },
+                        "Auction Deal Scout updated"
+                      )
+                    }
+                    className={`px-3 h-7 rounded-lg text-[11.5px] font-medium flex-shrink-0 transition-colors disabled:opacity-50 ${
+                      skillsData?.auction_deal_scout
+                        ? "bg-accent text-on-accent"
+                        : "bg-surface-2 hover:bg-surface-3 text-ink border border-line"
+                    }`}
+                  >
+                    {skillsData?.auction_deal_scout ? "On" : "Off"}
+                  </button>
+                </div>
+                <div className="pt-2 border-t border-line flex flex-wrap items-start gap-1.5">
+                  <textarea
+                    rows={2}
+                    value={auctionFeedsDraft}
+                    onChange={(e) => setAuctionFeedsDraft(e.target.value)}
+                    placeholder="Auction or Supplier Feed URLs (comma or newline separated)"
+                    aria-label="Auction or Supplier Feed URLs"
+                    className="flex-1 basis-40 min-w-0 bg-surface rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] text-ink outline-none resize-y"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingSkills || !skillsData}
+                    onClick={() =>
+                      handleSaveSkillPatch(
+                        {
+                          auction_feed_urls: auctionFeedsDraft
+                            .split(/[\n,]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        },
+                        "Auction feed URLs saved"
+                      )
+                    }
+                    className="px-2.5 h-7 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-[11.5px] font-medium text-ink disabled:opacity-50"
+                  >
+                    Save Feeds
+                  </button>
+                </div>
               </div>
 
               {/* Recent Background Tasks */}

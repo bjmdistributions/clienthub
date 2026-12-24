@@ -27,6 +27,10 @@ export interface AgentPulse {
     deep_lead_qualifier: boolean;
     manifest_msrp_check: boolean;
     fmcsa_carrier_verify: boolean;
+    carrier_pod_harvester?: boolean;
+    facebook_groups_sync?: boolean;
+    whatsapp_crm_sync?: boolean;
+    auction_deal_scout?: boolean;
   };
   worker?: {
     online: boolean;
@@ -52,6 +56,7 @@ export interface FreightPortalConfig {
   id: string;
   name: string;
   url: string;
+  adapter?: string;
   notes?: string;
   enabled: boolean;
 }
@@ -59,12 +64,33 @@ export interface FreightPortalConfig {
 export interface EclipseSkillsStatus {
   freight_portal_rates: boolean;
   freight_portals: FreightPortalConfig[];
+  freight_portal_presets?: Array<{ id: string; name: string; url: string; adapter?: string }>;
   whatsapp_lot_sync: boolean;
   whatsapp_allowed_groups: string[];
   deep_lead_qualifier: boolean;
   manifest_msrp_check: boolean;
   fmcsa_carrier_verify: boolean;
+  carrier_pod_harvester?: boolean;
+  facebook_groups_sync?: boolean;
+  facebook_allowed_groups?: string[];
+  whatsapp_crm_sync?: boolean;
+  auction_deal_scout?: boolean;
+  auction_feed_urls?: string[];
   worker?: { online: boolean; label: string; last_seen: string };
+}
+
+export interface DesktopNocaWorkerState {
+  on: boolean;
+  worker_label: string;
+  noca_cli_found: boolean;
+  browser_controller_live: boolean;
+  computer_controller_live: boolean;
+  last_heartbeat_at: string;
+  last_task_title: string;
+  last_task_status: string;
+  last_error: string;
+  completed_count: number;
+  busy: boolean;
 }
 
 export interface AgentArtifact {
@@ -515,4 +541,19 @@ export const agentApi = {
       "/api/agent/leads/enrich/apply",
       payload
     ),
+  desktopWorkerGet: async (): Promise<DesktopNocaWorkerState | null> => {
+    const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!hasTauri) return null;
+    return invoke<DesktopNocaWorkerState>("noca_worker_get");
+  },
+  desktopWorkerSet: async (on: boolean): Promise<DesktopNocaWorkerState | null> => {
+    const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!hasTauri) return null;
+    return invoke<DesktopNocaWorkerState>("noca_worker_set", { on });
+  },
+  desktopWorkerTickNow: async (): Promise<DesktopNocaWorkerState | null> => {
+    const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+    if (!hasTauri) return null;
+    return invoke<DesktopNocaWorkerState>("noca_worker_tick_now");
+  },
 };

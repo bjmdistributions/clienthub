@@ -65,6 +65,7 @@ mod show_packing;
 mod shipments;
 mod freight;
 mod outreach;
+mod noca_pump;
 mod deal_files;
 mod warehouse;
 mod warehouse_core;
@@ -599,6 +600,8 @@ fn main() {
             email::spawn_realtime_watchers(app.handle().clone());
             // R-546: this computer sends the Cold calls queue, when switched on in Cold calls settings.
             outreach::spawn_pump();
+            // 1-click desktop Eclipse NOCA worker pump (only polls when enabled on this computer).
+            noca_pump::spawn_pump();
             // R-318: so a Priority1 "Delivered" email can raise its own notification.
             shipments::set_app(app.handle().clone());
             // R-449: so a bill change can tell the sidebar badge and the open Bills screen.
@@ -1555,6 +1558,9 @@ fn main() {
             payout_ledger::payouts_request,
             outreach::outreach_pump_get,
             outreach::outreach_pump_set,
+            noca_pump::noca_worker_get,
+            noca_pump::noca_worker_set,
+            noca_pump::noca_worker_tick_now,
             freight::logistics_save_file,
             deal_files::deal_files_request,
             deal_files::deal_files_save_as,

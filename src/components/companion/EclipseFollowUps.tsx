@@ -1,9 +1,10 @@
 // R-776: the follow-ups Eclipse counts, as a list. Each row opens its client, moves the day
 // (Later) or takes the day off the client (Done), so the count is something he can work down.
 import { useCallback, useEffect, useState } from "react";
-import { agentApi, type FollowUpsDue } from "../../lib/agentApi";
+import { agentApi, type AgentTask, type FollowUpsDue } from "../../lib/agentApi";
 import { addDays, lateLabel } from "../../lib/eclipseFollowUps";
 import { toast } from "../Toast";
+import { CompanionAvatar } from "./CompanionAvatar";
 
 type Row = FollowUpsDue["followups"][number];
 
@@ -18,6 +19,10 @@ export function EclipseFollowUps({
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [later, setLater] = useState<string | null>(null);
+  const [waCrmEnabled, setWaCrmEnabled] = useState(true);
+  const [workerOnline, setWorkerOnline] = useState(false);
+  const [syncTask, setSyncTask] = useState<AgentTask | null>(null);
+  const [syncStarting, setSyncStarting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -28,9 +33,94 @@ export function EclipseFollowUps({
     }
   }, []);
 
+  const syncSkillState = useCallback(async (force = false) => {
+    try {
+      const p = force ? await agentApi.pulse() : await agentApi.cachedPulse(30_000);
+      setWaCrmEnabled(p.skills?.whatsapp_crm_sync !== false);
+      setWorkerOnline(Boolean(p.worker?.online));
+    } catch {
+      setWaCrmEnabled(true);
+    }
+  }, []);
+
+  const fetchLatestSyncTask = useCallback(async (taskId?: string) => {
+    try {
+      const res = await agentApi.tasks({ skill_kind: "whatsapp_crm_sync" });
+      const list = res.tasks || [];
+      const match = taskId ? list.find((t) => t.id === taskId) ?? list[0] : list[0];
+      if (match) setSyncTask(match);
+      return match ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+    void syncSkillState(false);
+    void fetchLatestSyncTask();
+    const onSkillsUpdated = () => {
+      void syncSkillState(true);
+    };
+    window.addEventListener("eclipse-skills-updated", onSkillsUpdated);
+    return () => window.removeEventListener("eclipse-skills-updated", onSkillsUpdated);
+  }, [load, syncSkillState, fetchLatestSyncTask]);
+
+  const isSyncRunning = syncTask?.status === "pending" || syncTask?.status === "running";
+  const syncBusy = syncStarting || isSyncRunning;
+
+  useEffect(() => {
+    if (!isSyncRunning || !syncTask?.id) return;
+    const id = window.setInterval(() => {
+      void fetchLatestSyncTask(syncTask.id);
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [isSyncRunning, syncTask?.id, fetchLatestSyncTask]);
+
+  const handleSyncWhatsapp = async () => {
+    if (syncBusy) return;
+    setSyncStarting(true);
+    try {
+      const res = await agentApi.startTask({
+        skill_kind: "whatsapp_crm_sync",
+        title: "Sync client WhatsApp chats",
+      });
+      if (res.task) setSyncTask(res.task);
+      toast(
+        workerOnline
+          ? "Eclipse is syncing WhatsApp chats — review the staged card in Chat when ready."
+          : "Queued WhatsApp chat sync — turn on Eclipse's Browser Worker in Skills to run it.",
+        "success"
+      );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not start WhatsApp chat sync", "error");
+    } finally {
+      setSyncStarting(false);
+    }
+  };
+
+  const syncControl = waCrmEnabled ? (
+    <div className="space-y-1">
+      <button
+        type="button"
+        disabled={syncBusy}
+        onClick={() => void handleSyncWhatsapp()}
+        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-[12px] font-medium text-ink disabled:opacity-50 transition-colors whitespace-nowrap"
+      >
+        <CompanionAvatar mood={syncBusy ? "working" : "idle"} size={18} interactive={false} />
+        <span>{syncBusy ? "Syncing WhatsApp..." : "Eclipse: Sync WhatsApp Chats"}</span>
+      </button>
+      {syncTask && (syncBusy || syncTask.status === "awaiting_approval" || syncTask.status === "failed") && (
+        <div className={`text-[11px] ${syncTask.status === "failed" ? "text-danger-ink" : "text-muted"}`}>
+          {syncBusy
+            ? syncTask.progress_label || "Scanning recent WhatsApp chats..."
+            : syncTask.status === "awaiting_approval"
+              ? "Contact updates staged — approve the card in Eclipse Chat."
+              : syncTask.error_text || "WhatsApp chat sync failed."}
+        </div>
+      )}
+    </div>
+  ) : null;
 
   const save = async (row: Row, day: string | null) => {
     setBusy(row.client_id);
@@ -59,7 +149,12 @@ export function EclipseFollowUps({
   }
   if (!data) return <div className="flex-1 p-3.5 text-[12.5px] text-muted">Loading follow-ups</div>;
   if (!data.followups.length) {
-    return <div className="flex-1 p-3.5 text-[12.5px] text-muted">No follow-ups are due. Nothing to do here.</div>;
+    return (
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        <div className="text-[12.5px] text-muted">No follow-ups are due. Nothing to do here.</div>
+        {syncControl}
+      </div>
+    );
   }
 
   const btn =
@@ -67,9 +162,12 @@ export function EclipseFollowUps({
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="px-3.5 pt-3 pb-2 text-[12.5px] text-muted">
-        {data.followups.length === 1 ? "1 client is" : `${data.followups.length} clients are`} due a follow-up, most
-        overdue first.
+      <div className="px-3.5 pt-3 pb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="flex-1 basis-40 min-w-0 text-[12.5px] text-muted">
+          {data.followups.length === 1 ? "1 client is" : `${data.followups.length} clients are`} due a follow-up, most
+          overdue first.
+        </span>
+        {syncControl}
       </div>
       <ul className="divide-y divide-line border-t border-line">
         {data.followups.map((row) => {

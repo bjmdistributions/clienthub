@@ -62,6 +62,7 @@ function fmtReceived(iso: string): string {
 
 export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsButtonProps) {
   const [visible, setVisible] = useState(true);
+  const [scoutEnabled, setScoutEnabled] = useState(true);
   const [open, setOpen] = useState(false);
   const [loads, setLoads] = useState<InboundLoad[]>([]);
   const [loadingLoads, setLoadingLoads] = useState(false);
@@ -72,12 +73,19 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
   const [resolvingProposal, setResolvingProposal] = useState(false);
   const [resolvedProposalId, setResolvedProposalId] = useState<string | null>(null);
 
+  const [scoutTask, setScoutTask] = useState<AgentTask | null>(null);
+  const [startingScout, setStartingScout] = useState(false);
+  const [resolvingScout, setResolvingScout] = useState(false);
+  const [resolvedScoutProposalId, setResolvedScoutProposalId] = useState<string | null>(null);
+
   const checkEnabled = useCallback(async (force = false) => {
     try {
       const p = force ? await agentApi.pulse() : await agentApi.cachedPulse(30_000);
       setVisible(p.skills?.whatsapp_lot_sync !== false);
+      setScoutEnabled(p.skills?.auction_deal_scout !== false);
     } catch {
       setVisible(true);
+      setScoutEnabled(true);
     }
   }, []);
 
@@ -117,8 +125,22 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
     }
   }, []);
 
+  const fetchLatestScoutTask = useCallback(async (taskId?: string) => {
+    try {
+      const res = await agentApi.tasks({ skill_kind: "auction_deal_scout" });
+      const list = res.tasks || [];
+      const match = taskId ? list.find((t) => t.id === taskId) ?? list[0] : list[0];
+      if (match) setScoutTask(match);
+      return match ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const isCatchRunning =
     catchTask?.status === "pending" || catchTask?.status === "running";
+  const isScoutRunning =
+    scoutTask?.status === "pending" || scoutTask?.status === "running";
 
   useEffect(() => {
     if (!open || !isCatchRunning || !catchTask?.id) return;
@@ -127,6 +149,14 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
     }, 3000);
     return () => window.clearInterval(id);
   }, [open, isCatchRunning, catchTask?.id, fetchLatestCatchTask]);
+
+  useEffect(() => {
+    if (!open || !isScoutRunning || !scoutTask?.id) return;
+    const id = window.setInterval(() => {
+      void fetchLatestScoutTask(scoutTask.id);
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [open, isScoutRunning, scoutTask?.id, fetchLatestScoutTask]);
 
   useEffect(() => {
     if (!open) return;
@@ -140,11 +170,13 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
   if (!visible) return null;
 
   const busyCatch = startingCatch || isCatchRunning;
+  const busyScout = startingScout || isScoutRunning;
 
   const handleOpen = () => {
     setOpen(true);
     void refreshLoads();
     void fetchLatestCatchTask();
+    if (scoutEnabled) void fetchLatestScoutTask();
   };
 
   const handleCatch = async () => {
@@ -164,6 +196,23 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
     }
   };
 
+  const handleScout = async () => {
+    if (busyScout) return;
+    setStartingScout(true);
+    setResolvedScoutProposalId(null);
+    try {
+      const res = await agentApi.startTask({
+        skill_kind: "auction_deal_scout",
+        title: "Scout buyer-matched liquidation deals",
+      });
+      if (res.task) setScoutTask(res.task);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not scout liquidation deals", "error");
+    } finally {
+      setStartingScout(false);
+    }
+  };
+
   const handleAddToInbox = async () => {
     if (!catchTask?.proposal_id || resolvingProposal) return;
     setResolvingProposal(true);
@@ -176,6 +225,22 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
       toast(e instanceof Error ? e.message : "Could not add caught loads", "error");
     } finally {
       setResolvingProposal(false);
+    }
+  };
+
+  const handleSendScoutDeals = async () => {
+    if (!scoutTask?.proposal_id || resolvingScout) return;
+    setResolvingScout(true);
+    try {
+      await agentApi.resolveProposal(scoutTask.proposal_id, true);
+      setResolvedScoutProposalId(scoutTask.proposal_id);
+      toast("Sent scouted deals to Loads Inbox", "success");
+      await refreshLoads();
+      onApplied();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not send scouted deals", "error");
+    } finally {
+      setResolvingScout(false);
     }
   };
 
@@ -219,6 +284,22 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
     catchTask?.status === "awaiting_approval" &&
     resolvedProposalId !== catchTask?.proposal_id;
 
+  const canSendScoutDeals =
+    Boolean(scoutTask?.proposal_id) &&
+    scoutTask?.status === "awaiting_approval" &&
+    resolvedScoutProposalId !== scoutTask?.proposal_id;
+
+  const scoutResult = (scoutTask?.result || {}) as Record<string, unknown>;
+  const scoutDeals = Array.isArray(scoutResult.deals)
+    ? (scoutResult.deals as Array<{
+        title: string;
+        asking_price?: number;
+        quantity?: number;
+        source_url?: string;
+        matched_buyers?: string[];
+      }>)
+    : [];
+
   return (
     <>
       <button
@@ -245,7 +326,7 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
             <div className="px-5 py-3.5 border-b border-line flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
                 <CompanionAvatar
-                  mood={busyCatch ? "working" : "idle"}
+                  mood={busyCatch || busyScout ? "working" : "idle"}
                   size={20}
                   interactive={false}
                 />
@@ -271,14 +352,18 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex-1 basis-40 min-w-0">
                     <div className="text-[12.5px] font-medium text-ink">
-                      Scan allowlisted WhatsApp supplier groups
+                      Scan allowlisted WhatsApp supplier groups &amp; deal feeds
                     </div>
                     <div className="text-[11.5px] text-muted">
                       {busyCatch
                         ? catchTask?.progress_label || "Checking WhatsApp supplier groups..."
-                        : catchTask?.status === "failed" && catchTask.error_text
-                          ? catchTask.error_text
-                          : "Pull unread supplier load posts into this inbox for review."}
+                        : busyScout
+                          ? scoutTask?.progress_label || "Scouting liquidation & auction feeds..."
+                          : catchTask?.status === "failed" && catchTask.error_text
+                            ? catchTask.error_text
+                            : scoutTask?.status === "failed" && scoutTask.error_text
+                              ? scoutTask.error_text
+                              : "Pull unread supplier load posts or scout buyer-matched liquidation deals."}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -297,6 +382,23 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
                         {busyCatch ? "Catching loads..." : "Eclipse: Catch Supplier WhatsApp Loads"}
                       </span>
                     </button>
+                    {scoutEnabled && (
+                      <button
+                        type="button"
+                        disabled={busyScout}
+                        onClick={() => void handleScout()}
+                        className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-line bg-surface hover:bg-surface-3 text-[12px] font-medium text-ink disabled:opacity-50"
+                      >
+                        <CompanionAvatar
+                          mood={busyScout ? "working" : "idle"}
+                          size={16}
+                          interactive={false}
+                        />
+                        <span>
+                          {busyScout ? "Scouting deals..." : "Eclipse: Scout Matched Deals"}
+                        </span>
+                      </button>
+                    )}
                     {canAddToInbox && (
                       <button
                         type="button"
@@ -310,8 +412,52 @@ export function EclipseWhatsappLoadsButton({ onApplied }: EclipseWhatsappLoadsBu
                         </span>
                       </button>
                     )}
+                    {canSendScoutDeals && (
+                      <button
+                        type="button"
+                        disabled={resolvingScout}
+                        onClick={() => void handleSendScoutDeals()}
+                        className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg border border-line bg-surface hover:bg-surface-3 text-[12px] font-medium text-ink disabled:opacity-50"
+                      >
+                        <Check size={13} />
+                        <span>
+                          {resolvingScout ? "Sending..." : "Send Deals to Loads Inbox"}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
+                {scoutEnabled && scoutDeals.length > 0 && (
+                  <div className="pt-2 border-t border-line space-y-1.5">
+                    <div className="text-[11.5px] font-medium text-ink">
+                      Scouted Buyer-Matched Deals ({scoutDeals.length})
+                    </div>
+                    <div className="space-y-1.5 max-h-[160px] overflow-y-auto">
+                      {scoutDeals.map((d, idx) => (
+                        <div
+                          key={`${d.title}-${idx}`}
+                          className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11.5px] space-y-0.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex-1 basis-40 min-w-0 font-medium text-ink truncate">
+                              {d.title}
+                            </span>
+                            {d.asking_price != null && (
+                              <span className="font-semibold text-ink tabular-nums flex-shrink-0">
+                                {fmtAmount(d.asking_price)}
+                              </span>
+                            )}
+                          </div>
+                          {Array.isArray(d.matched_buyers) && d.matched_buyers.length > 0 && (
+                            <div className="text-[11px] text-success-ink font-medium">
+                              Matches: {d.matched_buyers.join(", ")}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-2">

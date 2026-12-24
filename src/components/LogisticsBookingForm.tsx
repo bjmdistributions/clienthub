@@ -43,6 +43,7 @@ import LinkDealSheet, { dealLinkLabel } from "./LinkDealSheet";
 import PdfPages from "./PdfPages";
 import { toast } from "./Toast";
 import { EclipseFreightRatesBox } from "./companion/EclipseFreightRatesBox";
+import { EclipsePodHarvesterBox } from "./companion/EclipsePodHarvesterBox";
 
 // R-400: one booking, one truck. This drawer is the booking page for both people who open it:
 // the Logistics account (who fills in everything about the shipment) and Jack (who reads it from
@@ -1738,6 +1739,7 @@ export default function LogisticsBookingForm({
         </Field>
       </Block>
       <Block title="Paperwork">
+        <EclipsePodHarvesterBox booking={booking} onApplied={() => void reloadLoad()} />
         <PaperworkZones booking={booking} kinds={["pod"]} onBooking={takeServerCopy} />
       </Block>
       {track && (
@@ -1762,6 +1764,7 @@ export default function LogisticsBookingForm({
   const payStep = (
     <div className="space-y-6">
       <Block title="Paperwork">
+        <EclipsePodHarvesterBox booking={booking} onApplied={() => void reloadLoad()} />
         <PaperworkZones booking={booking} kinds={["bol", "pod", "carrier_invoice", "other"]} onBooking={takeServerCopy} />
       </Block>
 

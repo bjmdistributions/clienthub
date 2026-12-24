@@ -40,6 +40,11 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
   const [stageOpen, setStageOpen] = useState(false);
   const [stageRecipients, setStageRecipients] = useState("");
   const [stageBusy, setStageBusy] = useState(false);
+  const [fbGroupsEnabled, setFbGroupsEnabled] = useState(true);
+  const [fbStageOpen, setFbStageOpen] = useState(false);
+  const [fbStageTargets, setFbStageTargets] = useState("");
+  const [fbIncludeMarketplace, setFbIncludeMarketplace] = useState(true);
+  const [fbStageBusy, setFbStageBusy] = useState(false);
   const paneRef = useRef<HTMLDivElement>(null);
   const waRef = useRef(wa);
   waRef.current = wa;
@@ -85,12 +90,24 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
   useEffect(() => {
     loadAll().then((msg) => copy(msg));
     openWhatsApp();
+    const syncSkills = (force = false) => {
+      (force ? agentApi.pulse() : agentApi.cachedPulse(30_000))
+        .then((p) => setFbGroupsEnabled(p.skills?.facebook_groups_sync !== false))
+        .catch(() => {});
+    };
+    syncSkills(false);
+    const onSkillsUpdated = () => syncSkills(true);
+    window.addEventListener("eclipse-skills-updated", onSkillsUpdated);
     // When the durable media sync pulls files in, re-check which are now local so
     // "syncing…" chips become draggable without reopening the panel.
     const un = listen("inventory-media-updated", () => {
       api.getLotMediaFiles(lotIds).then(setMediaFiles).catch(() => {});
     });
-    return () => { api.whatsappEmbedClose().catch(() => {}); un.then((f) => f()).catch(() => {}); };
+    return () => {
+      window.removeEventListener("eclipse-skills-updated", onSkillsUpdated);
+      api.whatsappEmbedClose().catch(() => {});
+      un.then((f) => f()).catch(() => {});
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -203,12 +220,22 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
               </button>
               <button
                 type="button"
-                onClick={() => setStageOpen((v) => !v)}
+                onClick={() => { setStageOpen((v) => !v); setFbStageOpen(false); }}
                 className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 h-8 rounded-md border border-line bg-surface-2 hover:bg-surface-3 text-ink transition-colors whitespace-nowrap"
               >
                 <CompanionAvatar mood={stageBusy ? "working" : "idle"} size={18} interactive={false} />
                 <span>Eclipse: Stage in WhatsApp</span>
               </button>
+              {fbGroupsEnabled && (
+                <button
+                  type="button"
+                  onClick={() => { setFbStageOpen((v) => !v); setStageOpen(false); }}
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium px-2.5 h-8 rounded-md border border-line bg-surface-2 hover:bg-surface-3 text-ink transition-colors whitespace-nowrap"
+                >
+                  <CompanionAvatar mood={fbStageBusy ? "working" : "idle"} size={18} interactive={false} />
+                  <span>Eclipse: Stage to FB Groups &amp; Marketplace</span>
+                </button>
+              )}
             </div>
             {stageOpen && (
               <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5 space-y-2">
@@ -261,6 +288,74 @@ export default function WhatsAppSharePanel({ lotIds, onClose, mediaBase }: Props
                     className="px-3 h-7 rounded-md bg-accent text-on-accent text-[12px] font-medium hover:opacity-90 disabled:opacity-50"
                   >
                     {stageBusy ? "Staging..." : "Stage with Eclipse"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {fbGroupsEnabled && fbStageOpen && (
+              <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5 space-y-2">
+                <input
+                  value={fbStageTargets}
+                  onChange={(e) => setFbStageTargets(e.target.value)}
+                  placeholder="Facebook Groups (comma-separated, optional)"
+                  aria-label="Facebook Groups targets"
+                  className="w-full rounded-md border border-line bg-surface px-2.5 h-8 text-[12px] text-ink placeholder:text-muted focus:outline-none focus:border-accent"
+                />
+                <label className="flex items-center gap-2 text-[12px] text-ink cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={fbIncludeMarketplace}
+                    onChange={(e) => setFbIncludeMarketplace(e.target.checked)}
+                  />
+                  <span>Include Facebook Marketplace</span>
+                </label>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={fbStageBusy}
+                    onClick={() => setFbStageOpen(false)}
+                    className="px-2.5 h-7 rounded-md text-[12px] text-muted hover:text-ink"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fbStageBusy}
+                    onClick={async () => {
+                      setFbStageBusy(true);
+                      try {
+                        const targets = fbStageTargets
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        await agentApi.startTask({
+                          skill_kind: "facebook_groups_stage_lot",
+                          target_id: lotIds[0] || "",
+                          title: `Stage ${lots.length || lotIds.length} lot(s) to Facebook Groups`,
+                          input: {
+                            lot_ids: lotIds,
+                            targets,
+                            include_marketplace: fbIncludeMarketplace,
+                            message,
+                          },
+                        });
+                        toast(
+                          "Eclipse is staging your lot photos and copy for Facebook — review the card in Eclipse to post.",
+                          "success"
+                        );
+                        setFbStageOpen(false);
+                      } catch (e) {
+                        toast(
+                          e instanceof Error ? e.message : "Could not stage Facebook lot post",
+                          "error"
+                        );
+                      } finally {
+                        setFbStageBusy(false);
+                      }
+                    }}
+                    className="px-3 h-7 rounded-md bg-accent text-on-accent text-[12px] font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {fbStageBusy ? "Staging..." : "Stage with Eclipse"}
                   </button>
                 </div>
               </div>

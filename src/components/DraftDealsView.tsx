@@ -10,6 +10,7 @@ import { ArrowLeft, Download, KeyRound, Plus, X, Package, Search, MessageCircle,
 import { Button, PageActions, Tabs } from "./ui";
 import StatusPill from "./StatusPill";
 import { toast } from "./Toast";
+import { EclipseScoutDealsButton } from "./companion/EclipseScoutDealsModal";
 import {
   computeDraftPricing,
   formatEditableNumber,
@@ -263,7 +264,8 @@ export default function DraftDealsView({ canEdit, isAdmin }: { canEdit: boolean;
 
   return (
     <div>
-      <PageActions>
+      <PageActions className="flex-wrap">
+        <EclipseScoutDealsButton onApplied={() => void load()} />
         <Button disabled={loading || busy} onClick={() => void load()}>Refresh</Button>
         <Button disabled={loading || !activeDrafts.length} icon={<Download size={14} />} onClick={() => void exportCsv()}>Export CSV</Button>
         {isAdmin && <Button icon={<KeyRound size={14} />} onClick={() => setUploadKey(true)}>Upload key</Button>}

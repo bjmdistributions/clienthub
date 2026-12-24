@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   Check,
   ExternalLink,
+  FileCheck,
   Image as ImageIcon,
   Mail,
   MessageCircle,
   PackagePlus,
   Send,
+  Share2,
   ShieldCheck,
+  Sparkles,
   Truck,
   UserPlus,
   X,
@@ -48,6 +51,23 @@ interface MsrpCompRow {
   source?: string;
 }
 
+interface WhatsAppContactUpdateRow {
+  client_id: string;
+  client_name: string;
+  phone?: string;
+  last_message_at?: string;
+  snippet?: string;
+  signal?: string;
+}
+
+interface ScoutedDealRow {
+  title: string;
+  asking_price?: number;
+  quantity?: number;
+  source_url?: string;
+  matched_buyers?: string[];
+}
+
 function fmtMoney(n: number | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "";
   return `$${n.toLocaleString("en-US", { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
@@ -81,6 +101,10 @@ export function EclipseProposalCard({
   const isFmcsa = p.action_kind === "save_fmcsa_verification";
   const isWhatsappLoads = p.action_kind === "import_whatsapp_loads";
   const isMsrpComps = p.action_kind === "flag_manifest_msrp_comps";
+  const isFbPost = p.action_kind === "confirm_facebook_lot_post";
+  const isWaContacts = p.action_kind === "sync_whatsapp_contacts";
+  const isScoutedDeals = p.action_kind === "import_scouted_deals";
+  const isAttachPod = p.action_kind === "attach_carrier_pod";
 
   const teamRecipient = typeof pl.recipient_name === "string" ? pl.recipient_name : "";
   const teamMessage = typeof pl.message === "string" ? pl.message : "";
@@ -116,6 +140,26 @@ export function EclipseProposalCard({
     ? (pl.comps as MsrpCompRow[])
     : [];
 
+  const fbTargets = isFbPost && Array.isArray(pl.targets) ? pl.targets.map(String) : [];
+  const fbLotNames = isFbPost && Array.isArray(pl.lot_names) ? pl.lot_names.map(String) : [];
+  const fbIncludeMarketplace = isFbPost && Boolean(pl.include_marketplace);
+  const fbPhotoCount = isFbPost && typeof pl.photo_count === "number" ? pl.photo_count : 0;
+  const fbPreview = isFbPost && typeof pl.message_preview === "string" ? pl.message_preview : "";
+
+  const waContactUpdates: WhatsAppContactUpdateRow[] =
+    isWaContacts && Array.isArray(pl.updates) ? (pl.updates as WhatsAppContactUpdateRow[]) : [];
+  const waMatchedCount =
+    typeof pl.matched_clients_count === "number" ? pl.matched_clients_count : waContactUpdates.length;
+  const waSignalsCount =
+    typeof pl.buying_signals_count === "number"
+      ? pl.buying_signals_count
+      : waContactUpdates.filter((u) => Boolean(u.signal)).length;
+
+  const scoutedDeals: ScoutedDealRow[] =
+    isScoutedDeals && Array.isArray(pl.deals) ? (pl.deals as ScoutedDealRow[]) : [];
+  const scoutSourceCount = typeof pl.source_count === "number" ? pl.source_count : 0;
+  const scoutDealCount = typeof pl.deal_count === "number" ? pl.deal_count : scoutedDeals.length;
+
   const statusLabel = isStale
     ? "Outdated · State changed"
     : p.status === "pending"
@@ -123,7 +167,13 @@ export function EclipseProposalCard({
     : p.status === "approved"
     ? isTeamMessage || isWhatsappSend
       ? "Sent"
-      : isImportLeads || isWhatsappLoads
+      : isFbPost
+      ? "Posted"
+      : isWaContacts
+      ? "Synced"
+      : isAttachPod
+      ? "Attached"
+      : isImportLeads || isWhatsappLoads || isScoutedDeals
       ? "Imported"
       : isEnrichLeads
       ? "Updated"
@@ -161,6 +211,14 @@ export function EclipseProposalCard({
     ? "Add to Loads Inbox"
     : isMsrpComps
     ? "Save Comp Alert"
+    : isFbPost
+    ? "Approve & Post to Facebook"
+    : isWaContacts
+    ? "Sync WhatsApp Contacts"
+    : isScoutedDeals
+    ? "Send Deals to Loads Inbox"
+    : isAttachPod
+    ? "Attach POD to Load"
     : "Approve";
 
   const HeaderIcon = isImportLeads
@@ -169,12 +227,18 @@ export function EclipseProposalCard({
     ? Mail
     : isFreightRate
     ? Truck
-    : isWhatsappSend
+    : isWhatsappSend || isWaContacts
     ? MessageCircle
     : isWhatsappLoads
     ? PackagePlus
     : isMsrpComps
     ? AlertTriangle
+    : isFbPost
+    ? Share2
+    : isScoutedDeals
+    ? Sparkles
+    : isAttachPod
+    ? FileCheck
     : ShieldCheck;
 
   const authStatus = typeof pl.authority_status === "string" ? pl.authority_status : "";
@@ -476,6 +540,167 @@ export function EclipseProposalCard({
                 ))}
               </div>
             )}
+          </div>
+        ) : isFbPost ? (
+          <div className="space-y-2">
+            {(fbTargets.length > 0 || fbIncludeMarketplace) && (
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                <span className="text-muted">Targets:</span>
+                {fbIncludeMarketplace && (
+                  <span className="px-2 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                    Marketplace
+                  </span>
+                )}
+                {fbTargets.map((t) => (
+                  <span key={t} className="px-2 py-0.5 rounded-full bg-surface-2 border border-line text-ink font-medium">
+                    {t}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {fbLotNames.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-ink">
+                  {fbLotNames.join(", ")}
+                </span>
+              )}
+              {fbPhotoCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-muted">
+                  {fbPhotoCount} photo{fbPhotoCount === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+            {fbPreview && (
+              <div className="rounded-lg bg-surface-2 border border-line px-2.5 py-2 text-[11.5px] text-ink whitespace-pre-wrap break-words max-h-[120px] overflow-y-auto">
+                {fbPreview}
+              </div>
+            )}
+          </div>
+        ) : isWaContacts ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <span className="px-2 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                {waMatchedCount} matched client{waMatchedCount === 1 ? "" : "s"}
+              </span>
+              {waSignalsCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-warning-bg text-warning-ink font-medium">
+                  {waSignalsCount} buying signal{waSignalsCount === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+            {waContactUpdates.length > 0 && (
+              <div className="max-h-[145px] overflow-y-auto divide-y divide-line rounded-lg border border-line bg-surface-2/40">
+                {waContactUpdates.slice(0, 6).map((u, idx) => (
+                  <div key={`${u.client_id}-${idx}`} className="px-2.5 py-1.5 text-[11.5px] space-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-medium text-ink truncate">
+                        {u.client_name}
+                        {u.phone ? <span className="font-normal text-muted"> · {u.phone}</span> : null}
+                      </span>
+                      {u.signal && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-warning-bg text-warning-ink font-medium flex-shrink-0">
+                          {u.signal}
+                        </span>
+                      )}
+                    </div>
+                    {(u.last_message_at || u.snippet) && (
+                      <div className="text-[11px] text-muted truncate">
+                        {[u.last_message_at ? u.last_message_at.slice(0, 10) : "", u.snippet || ""]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : isScoutedDeals ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {scoutSourceCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-muted">
+                  {scoutSourceCount} source{scoutSourceCount === 1 ? "" : "s"}
+                </span>
+              )}
+              <span className="px-2 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                {scoutDealCount} deal{scoutDealCount === 1 ? "" : "s"} matched
+              </span>
+            </div>
+            {scoutedDeals.length > 0 && (
+              <div className="max-h-[160px] overflow-y-auto divide-y divide-line rounded-lg border border-line bg-surface-2/40">
+                {scoutedDeals.slice(0, 6).map((d, idx) => (
+                  <div key={`${d.title}-${idx}`} className="px-2.5 py-1.5 text-[11.5px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-ink truncate">{d.title}</span>
+                      {d.asking_price != null && (
+                        <span className="text-[11px] font-semibold text-ink tabular-nums flex-shrink-0">
+                          {fmtMoney(d.asking_price)}
+                        </span>
+                      )}
+                    </div>
+                    {(d.quantity != null || d.source_url) && (
+                      <div className="text-[11px] text-muted truncate">
+                        {[
+                          d.quantity != null ? `${d.quantity} units` : "",
+                          d.source_url || "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    )}
+                    {Array.isArray(d.matched_buyers) && d.matched_buyers.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                        <span className="text-muted">Matches:</span>
+                        {d.matched_buyers.map((buyer) => (
+                          <span
+                            key={buyer}
+                            className="px-1.5 py-0.5 rounded-full bg-success-bg text-success-ink font-medium"
+                          >
+                            {buyer}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : isAttachPod ? (
+          <div className="space-y-2">
+            <div className="text-[12px] font-medium text-ink">
+              {[
+                typeof pl.load_number === "string" ? pl.load_number : "",
+                typeof pl.carrier_name === "string" ? pl.carrier_name : "",
+                typeof pl.pro_number === "string" && pl.pro_number ? `PRO ${pl.pro_number}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || p.title}
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {typeof pl.tracking_status === "string" && pl.tracking_status && (
+                <span className="px-2 py-0.5 rounded-full bg-success-bg text-success-ink font-medium">
+                  {pl.tracking_status}
+                </span>
+              )}
+              {typeof pl.delivered_date === "string" && pl.delivered_date && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-ink">
+                  Delivered {pl.delivered_date}
+                </span>
+              )}
+              {typeof pl.pod_file_name === "string" && pl.pod_file_name && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 border border-line text-ink">
+                  {pl.pod_file_name}
+                </span>
+              )}
+              {typeof pl.invoice_amount === "number" && (
+                <span className="px-2 py-0.5 rounded-full bg-surface-2 text-ink tabular-nums font-medium">
+                  Bill {fmtMoney(pl.invoice_amount)}
+                </span>
+              )}
+            </div>
+            {p.summary && <div className="text-[11.5px] text-muted whitespace-pre-wrap break-words">{p.summary}</div>}
           </div>
         ) : (
           <div className="space-y-1.5">

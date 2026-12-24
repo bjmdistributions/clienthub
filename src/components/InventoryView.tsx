@@ -26,6 +26,8 @@ import { copyText, COPY_FAILED } from "../lib/clipboard";
 import NumberInput from "./NumberInput";
 import { FromPicker, useSendFromOptions } from "./FromPicker";
 import { EclipseWhatsappLoadsButton } from "./companion/EclipseWhatsappLoadsModal";
+import { agentApi } from "../lib/agentApi";
+import { CompanionAvatar } from "./companion/CompanionAvatar";
 
 type StatusFilter = "all" | "available" | "reserved" | "sold" | "archived";
 type SortKey = "newest" | "profit" | "margin" | "value" | "stale";
@@ -2575,6 +2577,19 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
   const [rotating, setRotating] = useState(false);
   const [mBusy, setMBusy] = useState(false);
   const [fbOpen, setFbOpen] = useState(false);
+  const [fbGroupsEnabled, setFbGroupsEnabled] = useState(true);
+  const [fbStaging, setFbStaging] = useState(false);
+  useEffect(() => {
+    const sync = (force = false) => {
+      (force ? agentApi.pulse() : agentApi.cachedPulse(30_000))
+        .then((p) => setFbGroupsEnabled(p.skills?.facebook_groups_sync !== false))
+        .catch(() => {});
+    };
+    sync(false);
+    const onSkills = () => sync(true);
+    window.addEventListener("eclipse-skills-updated", onSkills);
+    return () => window.removeEventListener("eclipse-skills-updated", onSkills);
+  }, []);
   const rotateCurrent = async (degrees = 90) => {
     const p = photos[big];
     if (!p || rotating) return;
@@ -2918,6 +2933,32 @@ function LotDetail({ lot, deals, mediaBase, warnings, offers, onOffersChanged, o
           )}
           {!det.no_blast && lot.status !== "archived" && (
             <button onClick={() => setFbOpen(true)} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><Facebook size={13} /> Post to Facebook</button>
+          )}
+          {!det.no_blast && lot.status !== "archived" && fbGroupsEnabled && (
+            <button
+              type="button"
+              disabled={fbStaging}
+              onClick={async () => {
+                setFbStaging(true);
+                try {
+                  await agentApi.startTask({
+                    skill_kind: "facebook_groups_stage_lot",
+                    target_id: lot.id,
+                    title: `Stage ${lot.name} to Facebook Groups`,
+                    input: { lot_ids: [lot.id], targets: [], include_marketplace: true },
+                  });
+                  toast("Eclipse is staging photos and listing copy — review the card in Eclipse to post.", "success");
+                } catch (e: any) {
+                  toast(e instanceof Error ? e.message : String(e), "error");
+                } finally {
+                  setFbStaging(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 border border-line bg-surface-2 hover:bg-surface-3 text-ink px-3 h-9 rounded-lg text-[12px] font-medium transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <CompanionAvatar mood={fbStaging ? "working" : "idle"} size={18} interactive={false} />
+              <span>{fbStaging ? "Staging FB..." : "Eclipse: Stage FB Groups"}</span>
+            </button>
           )}
           {lot.status !== "sold" && lot.status !== "archived" && (
             <button onClick={onLink} className="flex items-center gap-1 border border-line text-ink-2 px-3 h-9 rounded-lg text-[12px] hover:bg-surface-2"><Link2 size={13} /> Link to deal</button>
