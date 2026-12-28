@@ -10,6 +10,7 @@ import {
   Cloud,
   ExternalLink,
   FileEdit,
+  FolderKanban,
   Forward,
   Inbox,
   Mail,
@@ -22,19 +23,26 @@ import {
   Search,
   Send,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Star,
   Tag,
   Trash2,
   Truck,
+  UserCheck,
   Users,
   Warehouse,
   X,
 } from "lucide-react";
 import { api, type Me } from "../lib/api";
+import { can } from "../lib/permissions";
 import {
+  effectiveInboxAttentionCount,
   entityLabel,
   formatInboxTimestamp,
+  mergeThreadTimeline,
+  overlapReplyLabel,
+  overlapSharedLabel,
   parseRecipientList,
   senderInitials,
   smartInbox,
@@ -45,6 +53,7 @@ import {
   type SmartInboxMessage,
   type SmartInboxSection,
   type SmartInboxThread,
+  type SmartOrgSyncAdminState,
   type SmartThreadDetail,
 } from "../lib/smartInbox";
 import StatusPill from "./StatusPill";
@@ -52,6 +61,7 @@ import { toast } from "./Toast";
 
 type NavSelection =
   | { kind: "needs_reply" }
+  | { kind: "team_shared" }
   | { kind: "section"; sectionId: string }
   | { kind: "all" }
   | { kind: "starred" }
@@ -167,6 +177,7 @@ export default function SmartInboxView({
 
   const [nav, setNav] = useState<NavSelection>({ kind: "needs_reply" });
   const [sectionFilter, setSectionFilter] = useState<"needs_reply" | "unread" | "all">("needs_reply");
+  const [sharedFilter, setSharedFilter] = useState<"all" | "needs_reply" | "replied">("all");
   const [searchInput, setSearchInput] = useState("");
   const [query, setQuery] = useState("");
 
@@ -198,13 +209,16 @@ export default function SmartInboxView({
   } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [teamSyncOpen, setTeamSyncOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const countCbRef = useRef(onCountChange);
   countCbRef.current = onCountChange;
 
+  const isAdmin = Boolean(boot?.team_sync?.is_admin) || can(me, "admin:manage");
+
   const updateBoot = useCallback((next: SmartInboxBootstrap) => {
     setBoot(next);
-    countCbRef.current?.(next.folders.needs_reply);
+    countCbRef.current?.(effectiveInboxAttentionCount(next));
   }, []);
 
   const loadBootstrap = useCallback(async () => {
@@ -236,7 +250,12 @@ export default function SmartInboxView({
       } else {
         const view = nav.kind;
         const section = nav.kind === "section" ? nav.sectionId : "";
-        const filter = nav.kind === "section" ? sectionFilter : "";
+        const filter =
+          nav.kind === "section"
+            ? sectionFilter
+            : nav.kind === "team_shared"
+              ? sharedFilter
+              : "";
         const res = await smartInbox.listThreads({ view, section, filter, q: query, limit: 180 });
         setThreads(res.threads);
       }
@@ -245,7 +264,7 @@ export default function SmartInboxView({
     } finally {
       setLoadingList(false);
     }
-  }, [nav, sectionFilter, query]);
+  }, [nav, sectionFilter, sharedFilter, query]);
 
   const loadThreadDetail = useCallback(async (threadId: string) => {
     setLoadingDetail(true);
@@ -514,6 +533,16 @@ export default function SmartInboxView({
                 </>
               )}
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setTeamSyncOpen(true)}
+                className="ui-btn h-10 px-4 text-[13px] inline-flex items-center gap-2"
+              >
+                <Users size={15} />
+                Team Shared Email Sync
+              </button>
+            )}
             {connectingGoogle && (
               <button
                 type="button"
@@ -537,6 +566,15 @@ export default function SmartInboxView({
             </p>
           )}
         </div>
+        {teamSyncOpen && isAdmin && (
+          <OrgTeamSyncModal
+            onClose={() => setTeamSyncOpen(false)}
+            onUpdated={async (nextBoot) => {
+              updateBoot(nextBoot);
+              await loadList();
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -545,6 +583,8 @@ export default function SmartInboxView({
     switch (nav.kind) {
       case "needs_reply":
         return "All To Answer";
+      case "team_shared":
+        return "Team Shared & Overlap";
       case "section":
         return sectionMap.get(nav.sectionId)?.name ?? "Section";
       case "all":
@@ -563,6 +603,9 @@ export default function SmartInboxView({
   })();
 
   const allChecked = threads.length > 0 && threads.every((t) => selectedIds.has(t.thread_id));
+  const teamSync = boot?.team_sync;
+  const teamSharedNeeds = boot?.folders.team_shared_needs_reply ?? 0;
+  const teamSharedTotal = boot?.folders.team_shared ?? 0;
 
   return (
     <div className="-m-4 sm:-m-6 h-[calc(100vh-16px)] min-h-[600px] flex flex-col bg-surface overflow-hidden">
@@ -599,7 +642,28 @@ export default function SmartInboxView({
           )}
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setTeamSyncOpen(true)}
+              className="ui-btn h-8 px-2.5 text-[12.5px] inline-flex items-center gap-1.5"
+              title="Manage organization shared & overlapping email sync (Admin)"
+            >
+              <Users size={13.5} className={teamSync?.enabled ? "text-accent" : ""} />
+              <span className="hidden sm:inline">Team Sync</span>
+              {teamSync?.enabled && (
+                <span className="px-1.5 py-0.2 rounded-full bg-surface-2 border border-line text-[11px] font-semibold text-ink tabular-nums">
+                  {teamSync.synced_accounts_count}
+                </span>
+              )}
+            </button>
+          ) : teamSync?.enabled ? (
+            <StatusPill tone="accent" size="sm">
+              Team Sync ({teamSync.synced_accounts_count})
+            </StatusPill>
+          ) : null}
+
           {acct?.provider !== "google" && acct?.google_app_ready && (
             <button
               type="button"
@@ -656,6 +720,50 @@ export default function SmartInboxView({
             <FileEdit size={14} />
             Compose
           </button>
+
+          {/* Grouped Organization Shared / Overlapping Folder */}
+          {(teamSync?.enabled || isAdmin) && (
+            <div>
+              <div className="flex items-center justify-between px-2 mb-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  Team Overlap
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setTeamSyncOpen(true)}
+                    title="Configure synced team mailboxes & group folders"
+                    aria-label="Configure team email sync"
+                    className="p-0.5 rounded text-muted hover:text-ink hover:bg-surface-2"
+                  >
+                    <Settings2 size={12.5} />
+                  </button>
+                )}
+              </div>
+              <div className="space-y-0.5">
+                {teamSync?.enabled ? (
+                  <RailButton
+                    active={nav.kind === "team_shared"}
+                    icon={FolderKanban}
+                    label="Team Shared"
+                    count={teamSharedNeeds > 0 ? teamSharedNeeds : teamSharedTotal}
+                    emphasize={teamSharedNeeds > 0}
+                    subtleCount={teamSharedNeeds === 0}
+                    onClick={() => setNav({ kind: "team_shared" })}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setTeamSyncOpen(true)}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] text-muted hover:text-ink hover:bg-surface-2 transition-colors text-left"
+                  >
+                    <Users size={13.5} className="shrink-0" />
+                    <span className="truncate">Sync team inboxes</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Smart Context Sections (Needs Reply) */}
           <div>
@@ -862,6 +970,30 @@ export default function SmartInboxView({
                 <div className="text-[13.5px] font-semibold text-ink truncate flex-1 basis-28">
                   {currentTitle}
                 </div>
+                {nav.kind === "team_shared" && (
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ["all", "All"],
+                        ["needs_reply", "To answer"],
+                        ["replied", "Responded"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setSharedFilter(k)}
+                        className={`px-2 py-0.5 rounded-md text-[11.5px] font-medium transition-colors ${
+                          sharedFilter === k
+                            ? "bg-surface-3 text-ink"
+                            : "text-muted hover:text-ink hover:bg-surface-2"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {nav.kind === "section" && (
                   <div className="flex items-center gap-1">
                     {(
@@ -889,6 +1021,24 @@ export default function SmartInboxView({
               </>
             )}
           </div>
+
+          {nav.kind === "team_shared" && (
+            <div className="px-3 py-1.5 bg-surface-2/40 border-b border-line text-[11.5px] text-muted flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <span className="truncate flex-1 basis-44">
+                Emails received by multiple synced accounts
+                {teamSync?.group_emails?.length ? ` or ${teamSync.group_emails.join(", ")}` : ""}
+              </span>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setTeamSyncOpen(true)}
+                  className="text-ink font-medium hover:underline shrink-0"
+                >
+                  Manage
+                </button>
+              )}
+            </div>
+          )}
 
           {nav.kind === "section" && sectionMap.get(nav.sectionId)?.description && (
             <div className="px-3 py-1.5 bg-surface-2/40 border-b border-line text-[11.5px] text-muted truncate shrink-0">
@@ -965,16 +1115,22 @@ export default function SmartInboxView({
                 title={
                   query
                     ? "No conversations match your search"
-                    : nav.kind === "needs_reply" || (nav.kind === "section" && sectionFilter === "needs_reply")
-                      ? "All caught up here"
-                      : "No emails in this folder"
+                    : nav.kind === "team_shared"
+                      ? sharedFilter === "needs_reply"
+                        ? "All shared emails answered"
+                        : "No overlapping team emails yet"
+                      : nav.kind === "needs_reply" || (nav.kind === "section" && sectionFilter === "needs_reply")
+                        ? "All caught up here"
+                        : "No emails in this folder"
                 }
                 subtitle={
                   query
                     ? "Try searching a different name, company, or keyword."
-                    : nav.kind === "needs_reply"
-                      ? "Every incoming email that needed a response has been answered."
-                      : "New mail syncs automatically while you work."
+                    : nav.kind === "team_shared"
+                      ? "When multiple synced mailboxes receive the same email (like sales@), it highlights here and tracks who responded."
+                      : nav.kind === "needs_reply"
+                        ? "Every incoming email that needed a response has been answered."
+                        : "New mail syncs automatically while you work."
                 }
               />
             ) : (
@@ -983,11 +1139,16 @@ export default function SmartInboxView({
                 const isChecked = selectedIds.has(t.thread_id);
                 const sec = sectionMap.get(t.section_id);
                 const who = t.counterparty_name || t.counterparty_email || "Unknown sender";
+                const ov = t.overlap?.is_shared ? t.overlap : null;
+                const sharedBadge = overlapSharedLabel(ov);
+                const replyBadge = overlapReplyLabel(ov);
                 return (
                   <div
                     key={t.thread_id}
                     onClick={() => setActiveThreadId(t.thread_id)}
                     className={`px-3 py-3 cursor-pointer transition-colors flex items-start gap-2.5 min-w-0 ${
+                      ov ? "border-l-2 border-l-accent" : ""
+                    } ${
                       isSelected
                         ? "bg-surface-2"
                         : t.unread
@@ -1061,10 +1222,25 @@ export default function SmartInboxView({
                       </div>
 
                       <div className="text-[12px] text-muted line-clamp-1 mt-0.5">
-                        {t.preview || "No preview text"}
+                        {ov?.replied && !ov.replied_by_me && ov.reply_snippet
+                          ? `${ov.replied_by_name || "Teammate"}: ${ov.reply_snippet}`
+                          : t.preview || "No preview text"}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        {ov && sharedBadge && (
+                          <StatusPill tone="accent" size="sm">
+                            {sharedBadge}
+                          </StatusPill>
+                        )}
+                        {ov && replyBadge && (
+                          <StatusPill
+                            tone={ov.replied ? (ov.replied_by_me ? "neutral" : "success") : "step"}
+                            size="sm"
+                          >
+                            {replyBadge}
+                          </StatusPill>
+                        )}
                         {nav.kind !== "section" && sec && (
                           <StatusPill tone="neutral" size="sm">
                             {sec.name}
@@ -1088,7 +1264,7 @@ export default function SmartInboxView({
                           <StatusPill tone="warning" size="sm">
                             To answer
                           </StatusPill>
-                        ) : t.answered_how === "replied" ? (
+                        ) : !ov?.replied && t.answered_how === "replied" ? (
                           <span className="text-[11px] text-muted inline-flex items-center gap-0.5">
                             <Reply size={11} /> Replied
                           </span>
@@ -1211,6 +1387,17 @@ export default function SmartInboxView({
           onUpdated={(nextBoot) => updateBoot(nextBoot)}
         />
       )}
+
+      {/* Admin Organization Shared & Overlapping Email Sync Modal */}
+      {teamSyncOpen && isAdmin && (
+        <OrgTeamSyncModal
+          onClose={() => setTeamSyncOpen(false)}
+          onUpdated={async (nextBoot) => {
+            updateBoot(nextBoot);
+            await loadList();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1309,8 +1496,12 @@ function ThreadReadingPane({
   onForward: (msg: SmartInboxMessage) => void;
 }) {
   const { thread, messages, draft } = detail;
+  const timeline = useMemo(
+    () => mergeThreadTimeline(messages, detail.teammate_messages),
+    [messages, detail.teammate_messages],
+  );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
-    const last = messages[messages.length - 1];
+    const last = timeline[timeline.length - 1];
     return new Set(last ? [last.msg_id] : []);
   });
   const [alwaysSender, setAlwaysSender] = useState(false);
@@ -1324,7 +1515,9 @@ function ThreadReadingPane({
     draft?.subject ||
     (/^re:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject || ""}`);
 
-  const [replyOpen, setReplyOpen] = useState(Boolean(draft?.body_text) || thread.needs_reply);
+  const [replyOpen, setReplyOpen] = useState(
+    Boolean(draft?.body_text) || (thread.needs_reply && !thread.overlap?.replied),
+  );
   const [toInput, setToInput] = useState(defaultReplyTo);
   const [showCc, setShowCc] = useState(Boolean(draft?.cc?.length || draft?.bcc?.length));
   const [ccInput, setCcInput] = useState(draft?.cc?.join(", ") ?? "");
@@ -1338,7 +1531,7 @@ function ThreadReadingPane({
   const replyRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    const last = messages[messages.length - 1];
+    const last = timeline[timeline.length - 1];
     if (last) {
       setExpandedIds((prev) => {
         const next = new Set(prev);
@@ -1346,7 +1539,7 @@ function ThreadReadingPane({
         return next;
       });
     }
-  }, [messages]);
+  }, [timeline]);
 
   const jumpToEntity = () => {
     if (!thread.entity) return;
@@ -1418,6 +1611,8 @@ function ThreadReadingPane({
       setSending(false);
     }
   };
+
+  const ov = thread.overlap;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -1523,23 +1718,77 @@ function ThreadReadingPane({
             <h2 className="text-[18px] font-semibold text-ink leading-snug flex-1 basis-60">
               {thread.subject || "(No subject)"}
             </h2>
-            {messages.length > 1 && (
+            {timeline.length > 1 && (
               <button
                 type="button"
                 onClick={() => {
-                  if (expandedIds.size === messages.length) {
-                    const last = messages[messages.length - 1];
+                  if (expandedIds.size === timeline.length) {
+                    const last = timeline[timeline.length - 1];
                     setExpandedIds(new Set(last ? [last.msg_id] : []));
                   } else {
-                    setExpandedIds(new Set(messages.map((m) => m.msg_id)));
+                    setExpandedIds(new Set(timeline.map((m) => m.msg_id)));
                   }
                 }}
                 className="text-[12px] text-muted hover:text-ink"
               >
-                {expandedIds.size === messages.length ? "Collapse older" : `Expand all (${messages.length})`}
+                {expandedIds.size === timeline.length ? "Collapse older" : `Expand all (${timeline.length})`}
               </button>
             )}
           </div>
+
+          {ov?.is_shared && (
+            <div className="mt-2.5 rounded-xl border border-line bg-surface-2/60 px-3.5 py-2.5 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Users size={14} className="text-accent shrink-0" />
+                <div className="text-[12.5px] text-ink flex-1 basis-48">
+                  <span className="font-semibold">Shared team email</span>
+                  {ov.via_group_email && (
+                    <span className="text-muted"> · via {ov.via_group_email}</span>
+                  )}
+                  {ov.recipients.length > 0 && (
+                    <span className="text-ink-2">
+                      {" "}
+                      — received by{" "}
+                      {ov.recipients
+                        .map((r) => (r.is_me ? `You (${r.email})` : r.name ? `${r.name} (${r.email})` : r.email))
+                        .join(", ")}
+                    </span>
+                  )}
+                </div>
+
+                {ov.replied ? (
+                  <StatusPill tone="success" size="sm">
+                    {ov.replied_by_me
+                      ? "You responded"
+                      : `${ov.replied_by_name || ov.replied_by_email || "Teammate"} responded`}
+                    {ov.replied_at ? ` · ${formatInboxTimestamp(ov.replied_at)}` : ""}
+                  </StatusPill>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ov.claimed && !ov.claimed_by_me && (
+                      <StatusPill tone="warning" size="sm">
+                        {ov.claimed_by_name || "Teammate"} is answering
+                      </StatusPill>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onAction(ov.claimed_by_me ? "unclaim_thread" : "claim_thread")}
+                      className="ui-btn h-7 px-2.5 text-[12px] inline-flex items-center gap-1"
+                    >
+                      <UserCheck size={12} />
+                      {ov.claimed_by_me ? "Release claim" : "I'll answer this"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {ov.replied && ov.reply_snippet && !ov.replied_by_me && (
+                <div className="text-[12px] text-ink-2 pl-5 truncate">
+                  Latest reply from {ov.replied_by_name || ov.replied_by_email}: &ldquo;{ov.reply_snippet}&rdquo;
+                </div>
+              )}
+            </div>
+          )}
 
           {(thread.entity || thread.section_reason) && (
             <div className="mt-2.5 rounded-xl border border-line bg-surface-2/50 px-3.5 py-2.5 flex flex-wrap items-center gap-2">
@@ -1568,8 +1817,8 @@ function ThreadReadingPane({
 
         {/* Message cards */}
         <div className="space-y-3">
-          {messages.map((m, idx) => {
-            const isLast = idx === messages.length - 1;
+          {timeline.map((m, idx) => {
+            const isLast = idx === timeline.length - 1;
             const expanded = expandedIds.has(m.msg_id) || isLast;
             return (
               <MessageCard
@@ -1606,7 +1855,7 @@ function ThreadReadingPane({
               }}
               className="ui-btn ui-btn-ink h-9 px-4 text-[13px] inline-flex items-center gap-1.5"
             >
-              <Reply size={14} /> Reply
+              <Reply size={14} /> {ov?.replied && !ov.replied_by_me ? "Send follow-up reply" : "Reply"}
             </button>
             {lastInbound && (
               <button
@@ -1810,6 +2059,11 @@ function MessageCard({
           {senderInitials(msg.from_name, msg.from_email)}
         </div>
         <span className="text-[13px] font-medium text-ink shrink-0">{who}</span>
+        {msg.is_teammate_reply && (
+          <StatusPill tone="success" size="sm">
+            Teammate reply
+          </StatusPill>
+        )}
         <span className="text-[12.5px] text-muted truncate flex-1">
           {msg.snippet || main.slice(0, 120)}
         </span>
@@ -1836,10 +2090,16 @@ function MessageCard({
             {msg.from_name && msg.from_email && (
               <span className="text-[12px] text-muted">&lt;{msg.from_email}&gt;</span>
             )}
-            {msg.direction === "out" && (
-              <StatusPill tone="neutral" size="sm">
-                Sent
+            {msg.is_teammate_reply ? (
+              <StatusPill tone="success" size="sm">
+                Teammate reply · {msg.from_email}
               </StatusPill>
+            ) : (
+              msg.direction === "out" && (
+                <StatusPill tone="neutral" size="sm">
+                  Sent
+                </StatusPill>
+              )
             )}
           </div>
           <div className="text-[12px] text-muted truncate mt-0.5">
@@ -2525,3 +2785,489 @@ function InboxSettingsModal({
     </div>
   );
 }
+
+function OrgTeamSyncModal({
+  onClose,
+  onUpdated,
+}: {
+  onClose: () => void;
+  onUpdated: (boot: SmartInboxBootstrap) => Promise<void> | void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<SmartOrgSyncAdminState | null>(null);
+  const [enabled, setEnabled] = useState(false);
+  const [groupEmailsText, setGroupEmailsText] = useState("");
+  const [autoGroupMode, setAutoGroupMode] = useState<"keep_and_group" | "move_to_shared_folder">(
+    "keep_and_group",
+  );
+  const [gmailLabelSync, setGmailLabelSync] = useState(true);
+  const [gmailMoveMode, setGmailMoveMode] = useState<
+    "label_only" | "move_on_reply" | "move_always"
+  >("label_only");
+  const [sharedFolderName, setSharedFolderName] = useState("Ecliptr/Team Shared");
+  const [repliedFolderName, setRepliedFolderName] = useState("Ecliptr/Teammate Replied");
+  const [memberToggles, setMemberToggles] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [connectingTarget, setConnectingTarget] = useState<string | null>(null);
+  const snapshotConnectedRef = useRef<string>("");
+
+  const applyAdminState = useCallback((s: SmartOrgSyncAdminState) => {
+    setState(s);
+    setEnabled(s.enabled);
+    setGroupEmailsText((s.group_emails ?? []).join(", "));
+    setAutoGroupMode(s.auto_group_mode || "keep_and_group");
+    setGmailLabelSync(s.gmail_label_sync);
+    setGmailMoveMode(s.gmail_move_mode || "label_only");
+    setSharedFolderName(s.shared_folder_name || "Ecliptr/Team Shared");
+    setRepliedFolderName(s.replied_folder_name || "Ecliptr/Teammate Replied");
+    const toggles: Record<string, boolean> = {};
+    for (const m of s.mailboxes ?? []) {
+      toggles[m.user_id] = m.sync_enabled;
+    }
+    setMemberToggles(toggles);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    smartInbox
+      .getOrgSync()
+      .then((s) => {
+        if (!alive) return;
+        applyAdminState(s);
+      })
+      .catch((e) => toast(errText(e), "error"))
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [applyAdminState]);
+
+  useEffect(() => {
+    if (connectingTarget === null) return;
+    let attempts = 0;
+    const t = window.setInterval(async () => {
+      attempts += 1;
+      const latest = await smartInbox.getOrgSync().catch(() => null);
+      if (!latest) return;
+      const sig = (latest.mailboxes ?? [])
+        .filter((m) => m.connected)
+        .map((m) => `${m.user_id}:${m.connected_email}:${m.last_sync_at}`)
+        .join("|");
+      if (sig !== snapshotConnectedRef.current) {
+        setConnectingTarget(null);
+        applyAdminState(latest);
+        const b = await smartInbox.bootstrap().catch(() => null);
+        if (b) await onUpdated(b);
+        toast("Organization mailbox connected and synced");
+      } else if (attempts > 90) {
+        setConnectingTarget(null);
+      }
+    }, 2200);
+    return () => window.clearInterval(t);
+  }, [connectingTarget, applyAdminState, onUpdated]);
+
+  const handleConnectMailbox = async (targetUserId?: string) => {
+    try {
+      snapshotConnectedRef.current = (state?.mailboxes ?? [])
+        .filter((m) => m.connected)
+        .map((m) => `${m.user_id}:${m.connected_email}:${m.last_sync_at}`)
+        .join("|");
+      const res = await smartInbox.orgConnectGoogle(targetUserId);
+      if (res.url) {
+        await api.openExternal(res.url);
+        setConnectingTarget(targetUserId || "__any__");
+      }
+    } catch (e) {
+      toast(errText(e), "error");
+    }
+  };
+
+  const handleDisconnectMailbox = async (userId: string, label: string) => {
+    if (!window.confirm(`Disconnect ${label} from organization email sync?`)) return;
+    try {
+      const res = await smartInbox.orgDisconnectAccount(userId);
+      applyAdminState(res.org_sync);
+      await onUpdated(res.bootstrap);
+      toast(`Disconnected ${label}`);
+    } catch (e) {
+      toast(errText(e), "error");
+    }
+  };
+
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    try {
+      const res = await smartInbox.orgSyncAll();
+      applyAdminState(res.org_sync);
+      await onUpdated(res.bootstrap);
+      toast(
+        `Synced team mailboxes (${res.org_sync.stats.shared_clusters} shared threads, ${res.org_sync.stats.replied_clusters} answered)`,
+      );
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const togglesPayload = Object.entries(memberToggles).map(([user_id, sync_enabled]) => ({
+        user_id,
+        sync_enabled,
+      }));
+      const res = await smartInbox.saveOrgSync({
+        enabled,
+        group_emails: parseRecipientList(groupEmailsText),
+        auto_group_mode: autoGroupMode,
+        gmail_label_sync: gmailLabelSync,
+        gmail_move_mode: gmailMoveMode,
+        shared_folder_name: sharedFolderName.trim() || "Ecliptr/Team Shared",
+        replied_folder_name: repliedFolderName.trim() || "Ecliptr/Teammate Replied",
+        member_toggles: togglesPayload,
+      });
+      applyAdminState(res.org_sync);
+      await onUpdated(res.bootstrap);
+      toast("Organization team email sync saved");
+      onClose();
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl max-h-[90vh] rounded-2xl bg-surface border border-line shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-5 py-3.5 border-b border-line flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-1 basis-56">
+            <ShieldCheck size={16} className="text-accent shrink-0" />
+            <div>
+              <h3 className="text-[15px] font-semibold text-ink">
+                Organization Shared Email &amp; Reply Sync
+              </h3>
+              <p className="text-[11.5px] text-muted">
+                Admin privilege · Detect overlapping emails across team mailboxes and prevent double-replies
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="text-muted hover:text-ink"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-5 overflow-y-auto flex-1 min-h-0">
+          {loading ? (
+            <div className="py-10 text-center text-[13px] text-muted">
+              Loading organization email sync settings...
+            </div>
+          ) : (
+            <>
+              {/* Master Enable Toggle */}
+              <div className="rounded-xl border border-line bg-surface-2/50 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex-1 basis-56">
+                  <div className="text-[13.5px] font-semibold text-ink">
+                    Enable overlapping email &amp; reply detection
+                  </div>
+                  <div className="text-[12px] text-muted mt-0.5">
+                    Highlights emails received by multiple synced accounts (or via group addresses like{" "}
+                    <span className="font-mono text-ink-2">sales@</span>) and flags everywhere as soon as one teammate responds.
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[13px] font-medium text-ink cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    onChange={(e) => setEnabled(e.target.checked)}
+                    className="accent-accent w-4 h-4 rounded"
+                  />
+                  {enabled ? "Active" : "Paused"}
+                </label>
+              </div>
+
+              {/* Synced Team Mailboxes */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex-1 basis-48">
+                    <div className="text-[13px] font-semibold text-ink">
+                      Synced Team Email Accounts
+                    </div>
+                    <div className="text-[11.5px] text-muted">
+                      Private 1-on-1 emails stay private — only external emails overlapping across synced accounts or group addresses are coordinated.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleConnectMailbox()}
+                      disabled={!state?.google_app_ready || connectingTarget !== null}
+                      className="ui-btn h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+                    >
+                      <Plus size={13} />
+                      {connectingTarget === "__any__"
+                        ? "Waiting for Google..."
+                        : "Connect Org Mailbox"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSyncAll}
+                      disabled={syncingAll}
+                      className="ui-btn h-8 px-3 text-[12px] inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw size={12.5} className={syncingAll ? "animate-spin" : ""} />
+                      {syncingAll ? "Syncing..." : "Sync All Now"}
+                    </button>
+                  </div>
+                </div>
+
+                {connectingTarget !== null && (
+                  <div className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-[12px] text-ink-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex-1 basis-48">
+                      Complete the Google sign-in tab in your browser to link the mailbox (e.g. ben@ or jack@).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setConnectingTarget(null)}
+                      className="text-muted hover:text-ink text-[12px]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-line divide-y divide-line overflow-hidden">
+                  {(state?.mailboxes ?? []).map((m) => {
+                    const isSynced = memberToggles[m.user_id] ?? m.sync_enabled;
+                    const emailLabel = m.connected_email || m.staff_email || m.display_name;
+                    return (
+                      <div
+                        key={m.user_id}
+                        className="px-3.5 py-2.5 bg-surface flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex-1 basis-48 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[13px] font-medium text-ink truncate">
+                              {m.display_name || emailLabel}
+                            </span>
+                            {m.connected ? (
+                              <StatusPill tone="success" size="sm">
+                                {m.provider === "google" ? "Gmail connected" : "Desktop synced"}
+                              </StatusPill>
+                            ) : (
+                              <StatusPill tone="neutral" size="sm">
+                                Not connected
+                              </StatusPill>
+                            )}
+                            {m.is_orgbox && (
+                              <StatusPill tone="step" size="sm">
+                                Shared mailbox
+                              </StatusPill>
+                            )}
+                          </div>
+                          <div className="text-[11.5px] text-muted truncate">
+                            {m.connected_email || m.staff_email || "No email on file"}
+                            {m.last_sync_at
+                              ? ` · Last synced ${formatInboxTimestamp(m.last_sync_at)}`
+                              : ""}
+                            {m.last_error ? ` · ${m.last_error}` : ""}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-[12px] text-ink-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={isSynced}
+                              onChange={(e) =>
+                                setMemberToggles((prev) => ({
+                                  ...prev,
+                                  [m.user_id]: e.target.checked,
+                                }))
+                              }
+                              className="accent-accent rounded"
+                            />
+                            Include in overlap sync
+                          </label>
+
+                          {!m.is_orgbox && (
+                            <button
+                              type="button"
+                              onClick={() => handleConnectMailbox(m.user_id)}
+                              disabled={!state?.google_app_ready || connectingTarget !== null}
+                              className="ui-btn h-7 px-2.5 text-[11.5px]"
+                            >
+                              {m.connected && m.provider === "google" ? "Reconnect" : "Connect Google"}
+                            </button>
+                          )}
+
+                          {m.connected && (
+                            <button
+                              type="button"
+                              onClick={() => handleDisconnectMailbox(m.user_id, emailLabel)}
+                              className="ui-btn h-7 px-2 text-[11.5px] text-danger-ink"
+                            >
+                              Disconnect
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {state && (
+                  <div className="text-[11.5px] text-muted">
+                    Detected so far: <span className="font-medium text-ink">{state.stats.shared_clusters}</span>{" "}
+                    overlapping team threads ·{" "}
+                    <span className="font-medium text-ink">{state.stats.replied_clusters}</span> answered by a teammate.
+                  </div>
+                )}
+              </div>
+
+              {/* Group / Distribution Addresses */}
+              <div>
+                <label className="block text-[12.5px] font-semibold text-ink mb-1">
+                  Group / Forwarding Email Addresses
+                </label>
+                <input
+                  value={groupEmailsText}
+                  onChange={(e) => setGroupEmailsText(e.target.value)}
+                  placeholder="sales@yourcompany.com, support@yourcompany.com"
+                  className="w-full h-9 px-3 rounded-lg border border-line-3 bg-transparent text-[13px] text-ink focus:outline-none focus:border-ink"
+                />
+                <p className="text-[11.5px] text-muted mt-1">
+                  Comma-separated distribution groups (e.g. <span className="font-mono">sales@</span>) that forward to multiple teammates. Emails sent to these addresses are automatically tagged and coordinated even before the second mailbox finishes syncing.
+                </p>
+              </div>
+
+              {/* Ecliptr Inbox Grouping Behavior */}
+              <div>
+                <label className="block text-[12.5px] font-semibold text-ink mb-1">
+                  Ecliptr Inbox Folder Routing
+                </label>
+                <select
+                  value={autoGroupMode}
+                  onChange={(e) =>
+                    setAutoGroupMode(e.target.value as "keep_and_group" | "move_to_shared_folder")
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-line-3 bg-surface text-[13px] text-ink focus:outline-none focus:border-ink"
+                >
+                  <option value="keep_and_group">
+                    Show in To Answer (with Shared badge) AND group in Team Shared folder
+                  </option>
+                  <option value="move_to_shared_folder">
+                    Auto-move overlapping emails out of personal folders into Team Shared folder
+                  </option>
+                </select>
+              </div>
+
+              {/* Gmail Real Grouped Folder / Label Sync */}
+              <div className="rounded-xl border border-line bg-surface-2/40 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex-1 basis-56">
+                    <div className="text-[13px] font-semibold text-ink flex items-center gap-1.5">
+                      <Tag size={13.5} className="text-accent" />
+                      Gmail Grouped Folder &amp; Reply Flag Sync
+                    </div>
+                    <div className="text-[11.5px] text-muted">
+                      Automatically creates nested folders/labels inside each connected Gmail inbox and updates them when a teammate responds.
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-medium text-ink cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={gmailLabelSync}
+                      onChange={(e) => setGmailLabelSync(e.target.checked)}
+                      className="accent-accent rounded"
+                    />
+                    Sync to Gmail
+                  </label>
+                </div>
+
+                {gmailLabelSync && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-ink-2 mb-1">
+                          Shared folder / label name
+                        </label>
+                        <input
+                          value={sharedFolderName}
+                          onChange={(e) => setSharedFolderName(e.target.value)}
+                          placeholder="Ecliptr/Team Shared"
+                          className="w-full h-8 px-2.5 rounded-lg border border-line-3 bg-surface text-[12.5px] text-ink focus:outline-none focus:border-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-ink-2 mb-1">
+                          Teammate replied folder / label
+                        </label>
+                        <input
+                          value={repliedFolderName}
+                          onChange={(e) => setRepliedFolderName(e.target.value)}
+                          placeholder="Ecliptr/Teammate Replied"
+                          className="w-full h-8 px-2.5 rounded-lg border border-line-3 bg-surface text-[12.5px] text-ink focus:outline-none focus:border-ink"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11.5px] font-medium text-ink-2 mb-1">
+                        Gmail Inbox move behavior
+                      </label>
+                      <select
+                        value={gmailMoveMode}
+                        onChange={(e) =>
+                          setGmailMoveMode(
+                            e.target.value as "label_only" | "move_on_reply" | "move_always",
+                          )
+                        }
+                        className="w-full h-8 px-2.5 rounded-lg border border-line-3 bg-surface text-[12.5px] text-ink focus:outline-none focus:border-ink"
+                      >
+                        <option value="label_only">
+                          Keep in Gmail Inbox &amp; apply Team Shared / Teammate Replied labels
+                        </option>
+                        <option value="move_on_reply">
+                          Move out of other teammates&apos; Gmail Inbox once someone responds
+                        </option>
+                        <option value="move_always">
+                          Always move overlapping emails out of Gmail Inbox into Team Shared folder
+                        </option>
+                      </select>
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="px-5 py-3 border-t border-line flex flex-wrap items-center justify-end gap-2">
+          <button type="button" onClick={onClose} className="ui-btn h-9 px-3.5 text-[13px]">
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving || loading}
+            className="ui-btn ui-btn-ink h-9 px-4 text-[13px] font-medium"
+          >
+            {saving ? "Saving..." : "Save & Reconcile"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

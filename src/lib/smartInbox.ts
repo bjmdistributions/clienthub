@@ -36,12 +36,38 @@ export interface SmartInboxFolders {
   drafts: number;
   fyi: number;
   answered: number;
+  team_shared?: number;
+  team_shared_needs_reply?: number;
+  team_shared_replied?: number;
+}
+
+export interface SmartInboxSyncedAccountSummary {
+  user_id: string;
+  display_name: string;
+  email: string;
+  provider: string;
+  connected: boolean;
+  last_sync_at: string;
+}
+
+export interface SmartInboxTeamSyncSummary {
+  is_admin: boolean;
+  enabled: boolean;
+  group_emails: string[];
+  auto_group_mode: "keep_and_group" | "move_to_shared_folder";
+  gmail_label_sync: boolean;
+  gmail_move_mode: "label_only" | "move_on_reply" | "move_always";
+  shared_folder_name: string;
+  replied_folder_name: string;
+  synced_accounts_count: number;
+  synced_accounts: SmartInboxSyncedAccountSummary[];
 }
 
 export interface SmartInboxBootstrap {
   account: SmartInboxAccount;
   sections: SmartInboxSection[];
   folders: SmartInboxFolders;
+  team_sync?: SmartInboxTeamSyncSummary;
 }
 
 export interface SmartInboxEntity {
@@ -49,6 +75,33 @@ export interface SmartInboxEntity {
   id: string;
   name: string;
   sub: string;
+}
+
+export interface SmartInboxOverlapRecipient {
+  user_id: string;
+  email: string;
+  name: string;
+  is_me?: boolean;
+}
+
+export interface SmartInboxOverlap {
+  cluster_id: string;
+  is_shared: boolean;
+  via_group_email: string;
+  recipients: SmartInboxOverlapRecipient[];
+  other_recipients: SmartInboxOverlapRecipient[];
+  replied: boolean;
+  replied_by_me: boolean;
+  replied_by_user_id: string;
+  replied_by_email: string;
+  replied_by_name: string;
+  replied_at: string;
+  reply_snippet: string;
+  claimed?: boolean;
+  claimed_by_me?: boolean;
+  claimed_by_user_id?: string;
+  claimed_by_name?: string;
+  claimed_at?: string;
 }
 
 export interface SmartInboxThread {
@@ -72,6 +125,7 @@ export interface SmartInboxThread {
   section_locked: boolean;
   section_reason: string;
   entity: SmartInboxEntity | null;
+  overlap?: SmartInboxOverlap | null;
 }
 
 export interface SmartInboxAttachment {
@@ -88,6 +142,8 @@ export interface SmartInboxMessage {
   in_reply_to: string;
   references_header: string;
   direction: "in" | "out";
+  is_teammate_reply?: boolean;
+  teammate_user_id?: string;
   from_email: string;
   from_name: string;
   to: string[];
@@ -116,7 +172,37 @@ export interface SmartInboxDraft {
 export interface SmartThreadDetail {
   thread: SmartInboxThread;
   messages: SmartInboxMessage[];
+  teammate_messages?: SmartInboxMessage[];
   draft: SmartInboxDraft | null;
+}
+
+export interface SmartOrgMailboxItem {
+  user_id: string;
+  display_name: string;
+  staff_email: string;
+  connected_email: string;
+  provider: string;
+  connected: boolean;
+  sync_enabled: boolean;
+  is_orgbox: boolean;
+  last_sync_at: string;
+  last_error: string;
+}
+
+export interface SmartOrgSyncAdminState {
+  enabled: boolean;
+  google_app_ready: boolean;
+  group_emails: string[];
+  auto_group_mode: "keep_and_group" | "move_to_shared_folder";
+  gmail_label_sync: boolean;
+  gmail_move_mode: "label_only" | "move_on_reply" | "move_always";
+  shared_folder_name: string;
+  replied_folder_name: string;
+  mailboxes: SmartOrgMailboxItem[];
+  stats: {
+    shared_clusters: number;
+    replied_clusters: number;
+  };
 }
 
 export interface OutgoingAttachmentInput {
@@ -128,6 +214,8 @@ export interface OutgoingAttachmentInput {
 export type ThreadActionKind =
   | "mark_answered"
   | "mark_needs_reply"
+  | "claim_thread"
+  | "unclaim_thread"
   | "mark_read"
   | "mark_unread"
   | "star"
@@ -223,6 +311,60 @@ export function entityLabel(kind: string): string {
     default:
       return "Contact";
   }
+}
+
+export function overlapSharedLabel(ov: SmartInboxOverlap | null | undefined): string {
+  if (!ov || !ov.is_shared) return "";
+  const peerNames = (ov.other_recipients ?? [])
+    .map((r) => (r.name || r.email.split("@")[0] || "").trim().split(/\s+/)[0])
+    .filter(Boolean);
+  if (peerNames.length === 1) {
+    return ov.via_group_email
+      ? `Shared w/ ${peerNames[0]} · ${ov.via_group_email.split("@")[0]}@`
+      : `Shared w/ ${peerNames[0]}`;
+  }
+  if (peerNames.length > 1) {
+    return `Shared w/ ${peerNames[0]} +${peerNames.length - 1}`;
+  }
+  if (ov.via_group_email) {
+    return `Group · ${ov.via_group_email}`;
+  }
+  return "Shared email";
+}
+
+export function overlapReplyLabel(ov: SmartInboxOverlap | null | undefined): string {
+  if (!ov || !ov.is_shared) return "";
+  if (ov.replied) {
+    if (ov.replied_by_me) return "You replied";
+    const who = (ov.replied_by_name || ov.replied_by_email.split("@")[0] || "Teammate")
+      .trim()
+      .split(/\s+/)[0];
+    return `${who} replied`;
+  }
+  if (ov.claimed) {
+    if (ov.claimed_by_me) return "Claimed by you";
+    const who = (ov.claimed_by_name || "Teammate").trim().split(/\s+/)[0];
+    return `${who} replying`;
+  }
+  return "";
+}
+
+export function effectiveInboxAttentionCount(boot: SmartInboxBootstrap | null | undefined): number {
+  if (!boot) return 0;
+  const base = boot.folders.needs_reply ?? 0;
+  if (boot.team_sync?.enabled && boot.team_sync.auto_group_mode === "move_to_shared_folder") {
+    return base + (boot.folders.team_shared_needs_reply ?? 0);
+  }
+  return base;
+}
+
+export function mergeThreadTimeline(
+  messages: SmartInboxMessage[],
+  teammateMessages?: SmartInboxMessage[],
+): SmartInboxMessage[] {
+  const peers = teammateMessages ?? [];
+  if (peers.length === 0) return messages;
+  return [...messages, ...peers].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 }
 
 export const smartInbox = {
@@ -361,4 +503,42 @@ export const smartInbox = {
 
   disconnectGoogle: () =>
     req<{ ok: boolean; bootstrap: SmartInboxBootstrap }>("POST", "/api/inbox/smart/google/disconnect", {}),
+
+  getOrgSync: () => req<SmartOrgSyncAdminState>("GET", "/api/inbox/smart/org-sync"),
+
+  saveOrgSync: (payload: {
+    enabled?: boolean;
+    group_emails?: string[] | string;
+    auto_group_mode?: "keep_and_group" | "move_to_shared_folder";
+    gmail_label_sync?: boolean;
+    gmail_move_mode?: "label_only" | "move_on_reply" | "move_always";
+    shared_folder_name?: string;
+    replied_folder_name?: string;
+    member_toggles?: Array<{ user_id: string; sync_enabled: boolean; label?: string }>;
+  }) =>
+    req<{ ok: boolean; org_sync: SmartOrgSyncAdminState; bootstrap: SmartInboxBootstrap }>(
+      "POST",
+      "/api/inbox/smart/org-sync",
+      payload,
+    ),
+
+  orgConnectGoogle: (targetUserId?: string) =>
+    req<{ url: string }>("POST", "/api/inbox/smart/org-sync/connect-google", {
+      target_user_id: targetUserId ?? "",
+    }),
+
+  orgDisconnectAccount: (userId: string) =>
+    req<{ ok: boolean; org_sync: SmartOrgSyncAdminState; bootstrap: SmartInboxBootstrap }>(
+      "POST",
+      "/api/inbox/smart/org-sync/disconnect",
+      { user_id: userId },
+    ),
+
+  orgSyncAll: () =>
+    req<{
+      ok: boolean;
+      synced: number;
+      org_sync: SmartOrgSyncAdminState;
+      bootstrap: SmartInboxBootstrap;
+    }>("POST", "/api/inbox/smart/org-sync/sync-all", {}),
 };
